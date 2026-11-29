@@ -1364,39 +1364,92 @@ class CinterForgeBedrockManager:
         key = hashlib.sha256(str(source.resolve()).encode('utf-8')).hexdigest()[:12]
         return self.run_root / 'worlds' / ('CinterForge-' + key)
 
-    def refresh_managed_world(self, source: Path) -> None:
-        """Replace an *offline* managed server copy after explicit CraftMaster update.
+    def refresh_managed_world(self, source: Path, *, retain_backup: bool = False) -> Path | None:
+        """Replace an offline managed copy after explicit CraftMaster update.
 
-        The Bedrock runtime copies curated saves to a fixed path keyed by their
-        source folder. Reusing an old copy would silently restart old blocks.
+        TestGrounds recovery retains the previous played save outside the live
+        worlds directory. Ordinary explicit conversion updates keep their
+        existing replacement behavior.
         """
         source = source.resolve(strict=True)
         destination = self._managed_world_path(source)
-        if destination.is_symlink():
-            raise RuntimeError('Refusing linked managed Bedrock world: ' + str(destination))
-        if not destination.exists():
-            return  # First launch creates it from the newly converted source.
-        # Never replace a world that Bedrock is still using.
         with self._lock:
+            if destination.parent.is_symlink() or destination.is_symlink():
+                raise RuntimeError('Refusing linked managed Bedrock world: ' + str(destination))
+            if not destination.exists():
+                return None  # First launch copies the newly converted source.
+            if not destination.is_dir():
+                raise RuntimeError('Managed Bedrock world is not a directory: ' + str(destination))
             pid, _, _ = self._live_session_locked()
             current = self._server_configuration().get('level-name', '')
             if pid is not None and current == destination.name:
                 raise RuntimeError('Stop the active Bedrock world before replacing its save')
-        fresh = destination.parent / ('craftmaster-updated-' + uuid.uuid4().hex)
-        backup = destination.parent / ('craftmaster-backup-' + uuid.uuid4().hex)
-        try:
-            self._safe_world_copy(source, fresh)
-            os.replace(destination, backup)
+            backup_root = self.run_root / 'Backups' if retain_backup else destination.parent
+            if backup_root.is_symlink():
+                raise RuntimeError('Refusing linked managed Bedrock backup directory')
+            backup_root.mkdir(parents=True, exist_ok=True)
+            fresh = destination.parent / ('craftmaster-updated-' + uuid.uuid4().hex)
+            backup = backup_root / ('craftmaster-backup-' + destination.name + '-' + uuid.uuid4().hex)
             try:
-                os.replace(fresh, destination)
-            except Exception:
-                os.replace(backup, destination)
-                raise
-            else:
+                self._safe_world_copy(source, fresh)
+                os.replace(destination, backup)
+                try:
+                    os.replace(fresh, destination)
+                except BaseException:
+                    os.replace(backup, destination)
+                    raise
+                if retain_backup:
+                    return backup
                 shutil.rmtree(backup)
-        finally:
-            if fresh.exists():
-                shutil.rmtree(fresh)
+                return None
+            finally:
+                if fresh.exists():
+                    shutil.rmtree(fresh)
+
+    def _reconcile_testgrounds_managed_world(self, converted: Path, source: Path,
+                                             digest: str, report: Callable[[str], None]) -> None:
+        """Bind the actual managed save to the verified publication before launch.
+
+        A valid world-local conversion does not prove that the separate playable
+        copy came from that publication. Never relabel an old database with a
+        new receipt, and never replace gameplay when the receipt already matches.
+        """
+        def matches(path: Path) -> bool:
+            try:
+                receipt = self._conversion_receipt(path, source)
+            except (ValueError, TypeError, AttributeError):
+                return False
+            return bool(receipt and receipt.get('archive_sha256') == digest)
+
+        if not matches(converted):
+            raise RuntimeError('World-local TestGrounds conversion does not match the verified publication')
+        target = self._managed_world_path(converted)
+        with self._lock:
+            if (target.parent.is_symlink() or target.is_symlink() or
+                    any(path.is_symlink() for path in target.rglob('*'))):
+                raise RuntimeError('Refusing linked managed TestGrounds world: ' + str(target))
+            if target.exists() and matches(target):
+                report('Managed TestGrounds matches publication; preserving gameplay')
+                return
+            if self._live_session_locked()[0] is not None:
+                raise RuntimeError('Stop Bedrock before reconciling the managed TestGrounds save')
+            if target.exists():
+                report('Managed TestGrounds receipt differs or is missing; preserving previous save before replacement')
+                backup = self.refresh_managed_world(converted, retain_backup=True)
+                report('Previous managed TestGrounds retained at: ' + str(backup))
+            else:
+                # Preserve the earlier relocation behavior only when the actual
+                # legacy playable copy, not merely its source, matches the digest.
+                legacy = self.curated_worlds / converted.name
+                old_managed = self._managed_world_path(legacy)
+                if old_managed != target and matches(legacy) and matches(old_managed):
+                    self._safe_world_copy(old_managed, target)
+                    report('Relocated matching managed TestGrounds; preserving gameplay')
+                else:
+                    self._safe_world_copy(converted, target)
+                    report('Installed verified publication into new managed TestGrounds save')
+            if not matches(target):
+                raise RuntimeError('Managed TestGrounds replacement failed publication verification')
 
     def prepare_testgrounds(self, world: dict, *, verify_server: bool = False,
                             progress: Callable[[str], None] | None = None,
@@ -1443,7 +1496,11 @@ class CinterForgeBedrockManager:
             raise RuntimeError('Published TestGrounds Bedrock conversion receipt is missing')
         self.ensure_display_server(progress=report, archive=server_archive)
         with self._craftmaster_conversion_lock:
-            converted = self._convert_java_world(world, progress=report, expected_archive_sha256=digest)
+            # TestGrounds owns reconciliation of its playable copy, including
+            # the already-imported fast path and a retained recovery backup.
+            converted = self._convert_java_world(world, progress=report, sync_managed=False,
+                                                 expected_archive_sha256=digest)
+            self._reconcile_testgrounds_managed_world(converted, source, digest, report)
         state = self.run_world(converted.name, launch=False, selected_world=world)
         target = Path(state['active_world'])
         if not (self.run_root / '.cinter/display-runtime/enabled').is_file():
