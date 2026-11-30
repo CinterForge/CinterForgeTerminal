@@ -334,8 +334,11 @@ class CinterForgeVM:
         mounts = host_mounts()
 
         def call(argv: list[str], timeout: int = 30) -> subprocess.CompletedProcess:
+            # Colima/SSH probes are noninteractive. Inheriting fd 0 shares the
+            # native PythonHost RPC pipe: SSH may consume a request or set it
+            # nonblocking, making the worker's stdin iteration end at EAGAIN.
             return subprocess.run(argv, env=env, check=False, capture_output=True,
-                                  text=True, timeout=timeout)
+                                  stdin=subprocess.DEVNULL, text=True, timeout=timeout)
 
         def guest_directory(directory: str) -> bool:
             probe = call([colima, 'ssh', '--profile', self.profile, '--', 'test', '-d', directory])

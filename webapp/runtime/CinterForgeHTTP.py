@@ -249,6 +249,7 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
                     entry.close()
             _CinterForgeGuestShells._close_owned_guest_shells(self)
             self.sessions.clear()
+            self.code_workspace.close()
             # Guest VM is application-owned, not HTTP-reload-owned.
             if self.bedrock is not None:
                 self.bedrock.stop()

@@ -129,70 +129,56 @@ async function activateCoordinator(context) {
         buildOutput
     );
 
-    // Code-OSS has built-in Markdown preview, but HTML language services are
-    // not an HTML preview. Keep a small, built-in webview-based HTML preview
-    // instead of installing another browser extension or external service.
-    // Webviews isolate authored HTML from the workbench; scripts are disabled.
-    const htmlPreviewPanels = new Map();
-    const htmlPreviewTimers = new Map();
-    const htmlPreviewName = (uri) => uri.path.split('/').pop() || 'HTML';
-    const htmlPreviewSource = (document) => document.getText();
-
-    const openHtmlPreview = async (resource) => {
-        const uri = resource && typeof resource.scheme === 'string'
-            ? resource : vscode.window.activeTextEditor?.document.uri;
-        if (!uri) {
-            vscode.window.showWarningMessage('Open an HTML document to preview it.');
-            return;
-        }
-        const document = await vscode.workspace.openTextDocument(uri);
-        if (document.languageId !== 'html' && !/\.html?$/i.test(document.uri.path)) {
-            vscode.window.showWarningMessage('HTML Preview supports .html and .htm files.');
-            return;
-        }
-        const key = document.uri.toString();
-        let panel = htmlPreviewPanels.get(key);
-        if (!panel) {
-            panel = vscode.window.createWebviewPanel(
-                'cinterforge.htmlPreview',
-                'HTML Preview: ' + htmlPreviewName(document.uri),
-                vscode.ViewColumn.Beside,
-                {
-                    enableScripts: false,
-                    localResourceRoots: [],
-                    retainContextWhenHidden: true
-                }
-            );
-            htmlPreviewPanels.set(key, panel);
-            context.subscriptions.push(panel.onDidDispose(() => {
-                htmlPreviewPanels.delete(key);
-                if (htmlPreviewTimers.has(key)) {
-                    clearTimeout(htmlPreviewTimers.get(key));
-                    htmlPreviewTimers.delete(key);
-                }
-            }));
-        }
-        panel.webview.html = htmlPreviewSource(document);
-        panel.reveal(vscode.ViewColumn.Beside, true);
+    // Preview in the existing workbench UI, using the authorized workspace FS.
+    // The standard browser webview origin is not reliable in the embedded WebKit host.
+    const previewChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('cinterforge-ifplayer-code-ui') : null;
+    let activePreview = null, previewRefresh = null;
+    const previewMime = path => ({png:'image/png',svg:'image/svg+xml',gltf:'model/gltf+json',glb:'model/gltf-binary',html:'text/html',htm:'text/html',css:'text/css',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif',bin:'application/octet-stream',woff:'font/woff',woff2:'font/woff2'}[String(path).split('.').pop().toLowerCase()] || '');
+    const openPreview = async resource => {
+        try {
+            const uri = resource && typeof resource.scheme === 'string' ? resource :
+                vscode.window.activeTextEditor?.document.uri || vscode.window.tabGroups?.activeTabGroup?.activeTab?.input?.uri;
+            if (!uri || !/\.(gltf|glb|svg|png|html?)$/i.test(uri.path)) throw new Error('Select a glTF, GLB, SVG, PNG or HTML file.');
+            if (!previewChannel) throw new Error('Workbench preview channel unavailable');
+            const document = vscode.workspace.textDocuments.find(doc => doc.uri.toString() === uri.toString());
+            const bytes = document && !/\.(png|glb)$/i.test(uri.path) ? new TextEncoder().encode(document.getText()) : await vscode.workspace.fs.readFile(uri);
+            if (bytes.length > 64*1024*1024) throw new Error('Preview file size limit exceeded');
+            const id = 'preview-'+Date.now()+'-'+Math.random().toString(36).slice(2);
+            activePreview = {id, uri, used:bytes.length, count:0};
+            previewChannel.postMessage({type:'preview-open',id,name:uri.path.split('/').pop(),mime:previewMime(uri.path),data:CinterForgeCode.encodeBase64(bytes)});
+        } catch(error) { vscode.window.showErrorMessage('Preview: '+String(error.message || error)); }
     };
-    context.subscriptions.push(vscode.commands.registerCommand(
-        'cinterforge.previewHtml', openHtmlPreview
-    ));
-    context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => {
-        const key = event.document.uri.toString();
-        if (!htmlPreviewPanels.has(key)) return;
-        if (htmlPreviewTimers.has(key)) clearTimeout(htmlPreviewTimers.get(key));
-        htmlPreviewTimers.set(key, setTimeout(() => {
-            htmlPreviewTimers.delete(key);
-            const panel = htmlPreviewPanels.get(key);
-            if (panel) panel.webview.html = htmlPreviewSource(event.document);
-        }, 250));
-    }));
-    context.subscriptions.push({dispose() {
-        for (const timer of htmlPreviewTimers.values()) clearTimeout(timer);
-        htmlPreviewTimers.clear();
-    }});
-
+    if (previewChannel) {
+        previewChannel.addEventListener('message', async event => {
+            const message=event.data || {}, current=activePreview;
+            if (!current || message.id !== current.id) return;
+            if (message.type === 'preview-close') {activePreview=null;clearTimeout(previewRefresh);return;}
+            if (message.type !== 'preview-resource') return;
+            try {
+                const rel=String(message.path || '');
+                if (!rel || /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(rel) || rel.includes('\\')) throw new Error('Only relative workspace resources are supported');
+                const clean=decodeURIComponent(rel.split(/[?#]/)[0]);
+                if (/^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(clean) || clean.includes('\\')) throw new Error('Invalid relative preview resource');
+                const mime=previewMime(clean);
+                if (!mime || mime === 'text/html') throw new Error('Unsupported preview resource '+clean);
+                if (++current.count > 128) throw new Error('Preview resource count limit exceeded');
+                const target=vscode.Uri.joinPath(current.uri, '..', clean);
+                const bytes=await vscode.workspace.fs.readFile(target);
+                current.used += bytes.length;
+                if (current.used > 64*1024*1024) throw new Error('Preview resource size limit exceeded');
+                previewChannel.postMessage({type:'preview-resource-response',id:current.id,requestId:message.requestId,mime,data:CinterForgeCode.encodeBase64(bytes)});
+            } catch(error) { previewChannel.postMessage({type:'preview-resource-response',id:current.id,requestId:message.requestId,error:String(error.message || error)}); }
+        });
+        context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => {
+            if (!activePreview || event.document.uri.toString() !== activePreview.uri.toString()) return;
+            if (!/\.(html?|svg)$/i.test(activePreview.uri.path)) return;
+            clearTimeout(previewRefresh);
+            previewRefresh=setTimeout(()=>{if(activePreview) void openPreview(activePreview.uri);},400);
+        }));
+        context.subscriptions.push({dispose(){clearTimeout(previewRefresh);previewChannel.close();}});
+    }
+    context.subscriptions.push(vscode.commands.registerCommand('cinterforge.previewFile',openPreview));
+    context.subscriptions.push(vscode.commands.registerCommand('cinterforge.previewHtml',openPreview));
 
     // The same extension is used by IFPlayer and Terminal. Only Terminal has
     // a host filesystem and native/guest development sessions. Probe the
@@ -375,10 +361,12 @@ async function activateCoordinator(context) {
 
     // cinterforge: is registered by the Code browser bootstrap before workspace
     // initialization.
-    registerSearchProviders(
-        context,
-        fileSystem
-    );
+    try {
+        registerSearchProviders(context, fileSystem);
+    } catch (error) {
+        console.error('[cinterforge] Workspace search registration failed', error);
+        vscode.window.showWarningMessage('Code-OSS workspace search: ' + (error.message || error));
+    }
 
     // Code is embedded inside IFPlayer, not a standalone browser application.
     // The host owns navigation and lifetime, so Code must not install a browser
@@ -428,7 +416,12 @@ async function activateCoordinator(context) {
 
     if (terminalHost) {
         // One shared preference in TerminalState survives WebView restarts.
-        await applyIFPlayerTheme(terminalHost.theme !== 'light');
+        try {
+            await applyIFPlayerTheme(terminalHost.theme !== 'light', context.globalState.get('cinterforge.theme.'+(terminalHost.theme === 'light'?'light':'dark')));
+        } catch (error) {
+            console.error('[cinterforge] Initial theme synchronization failed', error);
+            vscode.window.showWarningMessage('Code-OSS theme: ' + (error.message || error));
+        }
     }
 
     if (!terminalHost && typeof BroadcastChannel === 'function') {
@@ -555,7 +548,24 @@ async function activateCoordinator(context) {
         ? vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100)
         : null;
     if (themeStatus) {
-        themeStatus.text = terminalHost.theme === 'light' ? '$(color-mode) Light' : '$(color-mode) Dark';
+        const updateThemeStatus = () => {
+            const kind = vscode.window.activeColorTheme.kind;
+            const dark = kind === vscode.ColorThemeKind.Dark || kind === vscode.ColorThemeKind.HighContrast;
+            themeStatus.text = dark ? '$(color-mode) Dark' : '$(color-mode) Light';
+        };
+        updateThemeStatus();
+        context.subscriptions.push(vscode.window.onDidChangeActiveColorTheme(async () => {
+            updateThemeStatus();
+            const kind = vscode.window.activeColorTheme.kind;
+            const next = kind === vscode.ColorThemeKind.Dark || kind === vscode.ColorThemeKind.HighContrast ? 'dark' : 'light';
+            try {
+                await context.globalState.update('cinterforge.theme.'+next, vscode.workspace.getConfiguration('workbench').get('colorTheme'));
+                if (terminalHost.theme !== next) {
+                    await request('/code/command', {operation:'set-theme',theme:next});
+                    terminalHost.theme = next;
+                }
+            } catch(error) { console.error('[cinterforge] Could not persist editor theme',error); }
+        }));
         themeStatus.tooltip = 'Switch Code-OSS between dark and light themes';
         themeStatus.command = 'cinterforge.toggleColorTheme';
         themeStatus.show();
@@ -656,11 +666,13 @@ async function activateCoordinator(context) {
             'cinterforge.toggleColorTheme',
             async () => {
                 if (terminalHost) {
-                    const next = terminalHost.theme === 'light' ? 'dark' : 'light';
-                    await request('/code/command', {operation: 'set-theme', theme: next});
-                    terminalHost.theme = next;
-                    await applyIFPlayerTheme(next === 'dark');
-                    themeStatus.text = next === 'dark' ? '$(color-mode) Dark' : '$(color-mode) Light';
+                    const kind = vscode.window.activeColorTheme.kind;
+                    const dark = kind === vscode.ColorThemeKind.Dark || kind === vscode.ColorThemeKind.HighContrast;
+                    const next = dark ? 'light' : 'dark';
+                    try {
+                        await context.globalState.update('cinterforge.theme.'+(dark?'dark':'light'), vscode.workspace.getConfiguration('workbench').get('colorTheme'));
+                        await applyIFPlayerTheme(next === 'dark', context.globalState.get('cinterforge.theme.'+next));
+                    } catch(error) { vscode.window.showErrorMessage('Code-OSS theme: '+String(error.message || error)); }
                 } else {
                     themeChannel?.postMessage({type: 'request-theme'});
                 }
@@ -672,9 +684,7 @@ async function activateCoordinator(context) {
         vscode.commands.registerCommand(
             'cinterforge.compileInform',
             () => {
-                return compileInform(
-                    diagnostics
-                );
+                return terminalHost || terminalHostError ? runStoryCommand(false) : compileInform(diagnostics);
             }
         )
     );
@@ -1035,6 +1045,7 @@ async function activateCoordinator(context) {
             } else if (request.type === 'vscode-command' &&
                        typeof request.command === 'string' &&
                        /^(workbench\.|editor\.|references\.|cinterforge\.|undo$|redo$)/.test(request.command)) {
+                codeCommandChannel.postMessage({type:'code-command-ack', requestId:request.requestId});
                 void vscode.commands.executeCommand(request.command).catch(error =>
                     vscode.window.showErrorMessage('Code menu: ' + error.message));
             }
@@ -1117,7 +1128,39 @@ async function activateCoordinator(context) {
     // Build Story
     // -------------------------------------------------------------------------
 
-    const buildStory = async () => {
+    const buildStory = async (debug = false) => {
+        if (terminalHostError) throw terminalHostError;
+        if (terminalHost) {
+            buildOutput.clear();
+            diagnostics.clear();
+            buildOutput.show(false);
+            buildOutput.appendLine(debug ? '[Debug] Saving and building current story...' : '[Build] Saving and building current story...');
+            const editor = vscode.window.activeTextEditor;
+            if (!editor || editor.document.uri.scheme !== 'cinterforge') {
+                throw new Error('Open a source file in a STORY project first');
+            }
+            if (!(await vscode.workspace.saveAll(false))) throw new Error('Unable to save story source');
+            buildOutput.appendLine('[Build] Source: ' + editor.document.uri.path);
+            const start = await request('/code/command', {operation:'build-story-start', path:editor.document.uri.path});
+            buildOutput.appendLine('[Build] Accepted by Terminal: ' + start.story);
+            let cursor = 0;
+            while (true) {
+                const poll = await request('/code/command', {operation:'build-story-output', id:start.id, cursor});
+                cursor = poll.cursor;
+                if (poll.output) buildOutput.append(poll.output);
+                if (poll.state === 'passed') {
+                    buildOutput.appendLine('[Build] SUCCESS');
+                    if (debug) {
+                        buildOutput.appendLine('[Debug] Launching ' + poll.story);
+                        await request('/api/if/start', {command:poll.story});
+                    }
+                    return {ok:true};
+                }
+                if (poll.state === 'failed') throw new Error(poll.error || 'Inform build failed');
+                await new Promise(resolve => setTimeout(resolve, 400));
+            }
+        }
+
         buildOutput.clear();
         diagnostics.clear();
 
@@ -1495,11 +1538,27 @@ async function activateCoordinator(context) {
         };
     };
 
+    let storyCommandRunning = false;
+    const runStoryCommand = async (debug = false) => {
+        if (storyCommandRunning) {
+            vscode.window.showInformationMessage('A CinterForge story build is already running.');
+            return;
+        }
+        storyCommandRunning = true;
+        try {
+            return await buildStory(debug);
+        } catch (error) {
+            const message = String(error.message || error);
+            buildOutput.appendLine('[Build] FAILED: ' + message);
+            buildOutput.show(false);
+            vscode.window.showErrorMessage('CinterForge Build: ' + message);
+        } finally {
+            storyCommandRunning = false;
+        }
+    };
     context.subscriptions.push(
-        vscode.commands.registerCommand(
-            'cinterforge.buildStory',
-            buildStory
-        )
+        vscode.commands.registerCommand('cinterforge.buildStory', () => runStoryCommand(false)),
+        vscode.commands.registerCommand('cinterforge.debugStory', () => runStoryCommand(true))
     );
 
     // -------------------------------------------------------------------------
@@ -1632,27 +1691,12 @@ async function activateCoordinator(context) {
             const type =
                 event?.data?.type;
 
-            if (type === 'build-story') {
-                codeUiChannel.postMessage({
-                    type: 'build-story-state',
-                    building: true
+            if (type === 'build-story' || type === 'debug-story' ||
+                (terminalHost && type === 'menu-action' && event.data.action === 'build-story')) {
+                codeUiChannel.postMessage({type:'build-story-state', building:true, requestId:event.data.requestId});
+                void runStoryCommand(type === 'debug-story').finally(() => {
+                    codeUiChannel.postMessage({type:'build-story-state', building:false, requestId:event.data.requestId});
                 });
-                void buildStory()
-                    .catch(
-                        (error) => {
-                            vscode.window.showErrorMessage(
-                                `Build failed to start: ${error.message || error}`
-                            );
-                        }
-                    )
-                    .finally(
-                        () => {
-                            codeUiChannel.postMessage({
-                                type: 'build-story-state',
-                                building: false
-                            });
-                        }
-                    );
             }
 
             if (type === 'new-story') {
@@ -2090,9 +2134,26 @@ async function activate(context) {
         await loadClassicScripts(context);
         const coordinator = await activateCoordinator(context);
         console.info('[cinterforge-if] extension activation completed');
+        // Actual workbench registrations, not a filesystem inventory. Report once
+        // without changing the workspace, theme or language assignments.
+        void Promise.resolve().then(async () => {
+            const ids = await vscode.languages.getLanguages();
+            const extensions = vscode.extensions.all;
+            const grammars = extensions.flatMap(ext => ext.packageJSON?.contributes?.grammars || []);
+            const themes = extensions.flatMap(ext => ext.packageJSON?.contributes?.themes || []);
+            const required = ['json', 'jsonc', 'javascript', 'python', 'html', 'inform7', 'inform6'];
+            console.info('[cinterforge-if] editor registry v6 ' + JSON.stringify({
+                languages: ids.length, missingLanguages: required.filter(id => !ids.includes(id)),
+                grammars: grammars.length, missingGrammarContributions: required.filter(id => !grammars.some(g => g.language === id)),
+                themes: themes.length, informThemes: themes.filter(t => /inform/i.test(String(t.id || t.label))).map(t => t.id || t.label),
+                configuredTheme: vscode.workspace.getConfiguration('workbench').get('colorTheme'),
+                activeThemeKind: vscode.window.activeColorTheme.kind
+            }));
+        }).catch(error => console.warn('[cinterforge-if] editor registry diagnostic failed', error));
         return coordinator;
     } catch (error) {
         console.error('[cinterforge-if] extension activation failed', error);
+        vscode.window.showErrorMessage('CinterForge extension activation failed: ' + (error.message || error));
         throw error;
     }
 }

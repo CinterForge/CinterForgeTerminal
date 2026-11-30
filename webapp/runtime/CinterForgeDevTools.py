@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import ctypes
+import errno
 from collections import deque
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -582,6 +583,524 @@ def _activate_selected_devtools() -> None:
     except (OSError, RuntimeError, ValueError) as error:
         print('[DEVTOOLS] Source selected; relaunch Terminal to activate: ' +
               str(error), flush=True)
+
+
+# Server-owned RuntimeEnv; separate from CinterEnv and DevTools.
+# Producer Build and consumer Setup share the same canonical owner archive.
+# Installed applications can acquire published releases independently.
+_SERVER_DISTRIBUTION = 'https://cinterforge.ucreg.io/CinterForgeServer/Distribution/beta/Environments'
+
+
+def _server_environment_target(target: str | None = None) -> tuple[str, str]:
+    if target is not None:
+        if target not in ('mac', 'linux', 'win'):
+            raise ValueError('Invalid RuntimeEnv platform: ' + target)
+        return target, 'arm64' if target == 'mac' else 'x64'
+    system = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}.get(platform.system())
+    arch = {'arm64': 'arm64', 'aarch64': 'arm64', 'x86_64': 'x64', 'amd64': 'x64'}.get(platform.machine().lower())
+    if (system, arch) not in (('mac', 'arm64'), ('linux', 'x64'), ('win', 'x64')):
+        raise RuntimeError('No published CinterForge Server RuntimeEnv for this platform')
+    return system, arch
+
+
+def _server_environment_root(builds: Path, target: str | None = None) -> Path:
+    system, arch = _server_environment_target(target)
+    root = builds / 'CinterForgeServer' / 'Installed' / system / arch / 'RuntimeEnv'
+    for path in (root, *root.parents):
+        if path.is_symlink():
+            raise RuntimeError('Unsafe Server environment path: ' + str(path))
+        if path == builds:
+            break
+    return root
+
+
+def _server_environment_manifest(target: str | None = None) -> dict:
+    system, arch = _server_environment_target(target)
+    url = f'{_SERVER_DISTRIBUTION}/{system}/{arch}/manifest.json'
+    with urlopen(Request(url, headers={'Accept': 'application/json', 'Cache-Control': 'no-cache',
+                                       'User-Agent': 'CinterForgeTerminal-devtools/1'}), timeout=40) as response:
+        raw = response.read(8 * 1024 * 1024 + 1)
+    if len(raw) > 8 * 1024 * 1024:
+        raise RuntimeError('Server environment manifest too large')
+    doc = json.loads(raw)
+    if not isinstance(doc, dict) or not isinstance(doc.get('artifacts'), dict):
+        raise RuntimeError('Invalid published Server environment manifest')
+    entry = doc['artifacts'].get('RuntimeEnv')
+    if not isinstance(entry, dict):
+        raise RuntimeError('Published Server manifest does not contain RuntimeEnv')
+    digest = entry.get('sha256')
+    version = doc.get('version')
+    prefix = f'CinterForgeServer/Distribution/beta/Environments/{system}/{arch}'
+    if (doc.get('schema') != 'cinterforge.python-environment.distribution.v1' or
+            doc.get('channel') != 'beta' or doc.get('platform') != system or doc.get('arch') != arch or
+            doc.get('scope') != 'tested Python environments; not standalone Endstone' or
+            not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', str(version or '')) or
+            not re.fullmatch(r'[0-9a-f]{64}', str(digest or '')) or
+            type(entry.get('bytes')) is not int or entry['bytes'] <= 0 or
+            entry.get('key') != f'{prefix}/{digest}/RuntimeEnv.zip'):
+        raise RuntimeError('Invalid published Server RuntimeEnv manifest')
+    test = entry.get('test', {})
+    expected = {'schema': 'cinterforge.python-environment.test.v1', 'result': 'pass',
+                'profile': 'RuntimeEnv', 'platform': system, 'arch': arch, 'version': version,
+                'archive_sha256': digest, 'bytes': entry['bytes'],
+                'scope': 'relocated environment execution', 'standalone_endstone_accepted': False}
+    if (not isinstance(test, dict) or any(test.get(k) != v for k, v in expected.items()) or
+            not isinstance(test.get('native_status'), dict) or
+            not isinstance(test['native_status'].get('limitations'), list) or
+            not isinstance(test.get('passed_probes'), list) or not test['passed_probes']):
+        raise RuntimeError('Server RuntimeEnv has no matching published Test receipt')
+    return dict(entry, version=version, platform=system, arch=arch, origin='published-beta',
+                url='https://cinterforge.ucreg.io/' + entry['key'])
+
+
+def _server_environment_files(manifest: dict, artifact: dict) -> dict:
+    from pathlib import PurePosixPath
+    if not isinstance(manifest, dict):
+        raise RuntimeError('Invalid Server environment archive manifest')
+    inputs = manifest.get('inputs', {})
+    files = manifest.get('files')
+    if (manifest.get('schema') != 'cinterforge.python-environment.candidate.v1' or
+            manifest.get('profile') != 'RuntimeEnv' or manifest.get('version') != artifact['version'] or
+            not isinstance(inputs, dict) or inputs.get('platform') != artifact['platform'] or inputs.get('arch') != artifact['arch'] or
+            not isinstance(files, dict) or not files):
+        raise RuntimeError('Server environment archive manifest mismatch')
+    names = set()
+    for name, info in files.items():
+        parts = PurePosixPath(name).parts
+        if (not name.startswith('python/') or len(parts) < 2 or
+                '/'.join(parts) != name or '..' in parts or '\\' in name or ':' in name or
+                not isinstance(info, dict) or type(info.get('size')) is not int or info['size'] < 0 or
+                type(info.get('mode')) is not int or not 0 <= info['mode'] <= 0o777 or
+                not re.fullmatch(r'[0-9a-f]{64}', str(info.get('sha256', '')))):
+            raise RuntimeError('Unsafe Server environment member: ' + name)
+        key = name.casefold() if artifact['platform'] in ('mac', 'win') else name
+        if key in names:
+            raise RuntimeError('Server environment filename collision: ' + name)
+        names.add(key)
+    if any(any(str(parent) in names for parent in PurePosixPath(name).parents) for name in names):
+        raise RuntimeError('Server environment file/directory collision')
+    executable = 'python/python.exe' if artifact['platform'] == 'win' else 'python/bin/cinter-python'
+    if executable not in files:
+        raise RuntimeError('Server environment has no native launcher: ' + executable)
+    return files
+
+
+def _server_environment_receipt(root: Path) -> dict | None:
+    path = root / 'terminal-install.json'
+    if path.is_symlink() or not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(data, dict) or data.get('schema') != 'cinterforge.terminal.server-environment.v1':
+        raise RuntimeError('Invalid Server environment installation receipt')
+    return data
+
+
+def _server_environment_problem(root: Path, receipt: dict) -> str | None:
+    """Verify every payload file; tolerate only unlisted macOS Finder metadata."""
+    try:
+        manifest_path = root / 'manifest.json'
+        if manifest_path.is_symlink() or _file_sha256(manifest_path) != receipt['manifest_sha256']:
+            return 'manifest checksum mismatch'
+        files = _server_environment_files(json.loads(manifest_path.read_text('utf-8')), receipt['artifact'])
+        actual = set()
+        for item in root.rglob('*'):
+            rel = item.relative_to(root).as_posix()
+            if item.is_symlink():
+                return 'unexpected symbolic link: ' + rel
+            if item.is_file():
+                # Finder can write metadata even during installation. It is
+                # not a RuntimeEnv payload member. Listed files remain strict.
+                if (receipt['artifact']['platform'] == 'mac' and
+                        item.name == '.DS_Store' and rel not in files):
+                    continue
+                actual.add(rel)
+            elif not item.is_dir():
+                return 'unexpected filesystem entry: ' + rel
+        expected = set(files) | {'manifest.json', 'terminal-install.json'}
+        if actual != expected:
+            return f'inventory mismatch (missing={sorted(expected - actual)[:5]}, extra={sorted(actual - expected)[:5]})'
+        for name, info in files.items():
+            member = root / name
+            st = member.stat()
+            if st.st_size != info['size']:
+                return 'size mismatch: ' + name
+            if os.name != 'nt' and stat.S_IMODE(st.st_mode) != info['mode']:
+                return f'mode mismatch: {name} ({stat.S_IMODE(st.st_mode):o} != {info["mode"]:o})'
+            if _file_sha256(member) != info['sha256']:
+                return 'SHA-256 mismatch: ' + name
+        return None
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        return str(exc)
+
+
+def _verify_server_environment(root: Path, receipt: dict) -> bool:
+    return _server_environment_problem(root, receipt) is None
+
+
+def _existing_server_environment_problem(root: Path) -> str | None:
+    if not root.exists():
+        return None
+    try:
+        receipt = _server_environment_receipt(root)
+        return _server_environment_problem(root, receipt) if receipt else 'missing installation receipt'
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+        return str(exc)
+
+
+def _cleanup_server_environment_tree(root: Path) -> None:
+    """Dispose of a retired generated tree without invalidating an active install."""
+    for attempt in range(4):
+        try:
+            shutil.rmtree(root)
+            return
+        except OSError as exc:
+            if not root.exists() and not root.is_symlink():
+                return
+            # Finder can create .DS_Store between enumeration and rmdir.
+            if exc.errno in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT) and attempt < 3:
+                time.sleep(0.15 * (attempt + 1))
+                continue
+            print(f'[RUNTIMEENV] Cleanup incomplete; generated remainder retained at {root}: {exc}',
+                  flush=True)
+            return
+
+
+@contextmanager
+def _server_environment_workspace(parent: Path, prefix: str):
+    # Unlike TemporaryDirectory, this does not let a cleanup race mask the
+    # actual installation result or a primary extraction/verification error.
+    work = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    try:
+        yield work
+    finally:
+        _cleanup_server_environment_tree(work)
+
+
+def _replace_server_environment(candidate: Path, root: Path, receipt: dict) -> None:
+    """Publish a verified generated installation, retaining any damaged old tree."""
+    problem = _server_environment_problem(candidate, receipt)
+    if problem is not None:
+        raise RuntimeError('New RuntimeEnv verification failed: ' + problem)
+    previous_problem = _existing_server_environment_problem(root)
+    old = root.with_name(root.name + ('-retained-' if previous_problem is not None else '-previous-') + uuid.uuid4().hex)
+    if root.exists():
+        if root.is_symlink() or not root.is_dir():
+            raise RuntimeError('Unsafe existing RuntimeEnv path: ' + str(root))
+        if previous_problem is not None:
+            print('[RUNTIMEENV] Repairing generated installation: ' + previous_problem, flush=True)
+        root.replace(old)
+    try:
+        candidate.replace(root)
+    except OSError:
+        if old.exists():
+            old.replace(root)
+        raise
+    if old.exists():
+        if previous_problem is not None:
+            print('[RUNTIMEENV] Previous unverified installation retained at: ' + str(old), flush=True)
+        else:
+            _cleanup_server_environment_tree(old)
+
+
+def _stage_server_environment(archive_path: Path, root: Path, artifact: dict, *, probe: bool = True) -> None:
+    # All members are authenticated by the owner's content-addressed archive
+    # and inner inventory. No executable or source is installed from elsewhere.
+    if archive_path.stat().st_size != artifact['bytes'] or _file_sha256(archive_path) != artifact['sha256']:
+        raise RuntimeError('Server archive SHA-256 mismatch')
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with _server_environment_workspace(root.parent, 'ServerInstall-') as temp:
+        stage = temp / 'new'
+        stage.mkdir()
+        with zipfile.ZipFile(archive_path) as archive:
+            names = archive.namelist()
+            if len(names) != len(set(names)) or 'manifest.json' not in names:
+                raise RuntimeError('Server ZIP has duplicate or missing manifest')
+            raw = archive.read('manifest.json')
+            files = _server_environment_files(json.loads(raw), artifact)
+            if set(names) != set(files) | {'manifest.json'}:
+                raise RuntimeError('Server ZIP inventory mismatch')
+            for name, info in files.items():
+                member = archive.getinfo(name)
+                if (member.is_dir() or stat.S_IFMT(member.external_attr >> 16) != stat.S_IFREG or
+                        member.file_size != info['size'] or (member.external_attr >> 16) & 0o777 != info['mode']):
+                    raise RuntimeError('Invalid Server ZIP member: ' + name)
+            total, completed, last = sum(info['size'] for info in files.values()), 0, time.monotonic()
+            for name, info in files.items():
+                target = stage / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(name) as src, target.open('xb') as dst:
+                    shutil.copyfileobj(src, dst, length=4 * 1024 * 1024)
+                if _file_sha256(target) != info['sha256']:
+                    raise RuntimeError('Server member SHA-256 mismatch: ' + name)
+                target.chmod(info['mode'])
+                completed += info['size']
+                now = time.monotonic()
+                if now - last >= 2 or completed == total:
+                    print(f'[RUNTIMEENV] Install {100 * completed / max(total, 1):.1f}%', flush=True)
+                    last = now
+            (stage / 'manifest.json').write_bytes(raw)
+        receipt = {'schema': 'cinterforge.terminal.server-environment.v1', 'artifact': artifact,
+                   'manifest_sha256': hashlib.sha256(raw).hexdigest()}
+        (stage / 'terminal-install.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+        launcher = stage / ('python/python.exe' if artifact['platform'] == 'win' else 'python/bin/cinter-python')
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
+        if probe:
+            subprocess.run([str(launcher), '-B', '-c', 'import sys; print(sys.version)'],
+                           cwd=stage, env=env, stdin=subprocess.DEVNULL, check=True, timeout=60)
+        _replace_server_environment(stage, root, receipt)
+    print('[RUNTIMEENV] Installed: ' + str(root), flush=True)
+
+
+def _server_environment_current(builds: Path, artifact: dict) -> bool:
+    root = _server_environment_root(builds, artifact['platform'])
+    try:
+        receipt = _server_environment_receipt(root)
+        return bool(receipt and all(receipt.get('artifact', {}).get(k) == artifact.get(k)
+                                    for k in ('sha256', 'bytes', 'version', 'platform', 'arch')) and
+                    _verify_server_environment(root, receipt))
+    except (OSError, ValueError, TypeError, RuntimeError):
+        return False
+
+
+def _install_server_environment(builds: Path, artifact: dict) -> None:
+    root = _server_environment_root(builds)
+    if _server_environment_current(builds, artifact):
+        print('[RUNTIMEENV] Current', flush=True)
+        return
+    # A maintainer may already have the exact owner archive from Server Build.
+    # Reuse it without modifying its producer-owned file or receipt.
+    owner_archive = (builds / 'CinterForgeServer' / 'Environments' / artifact['platform'] /
+                     artifact['arch'] / 'RuntimeEnv.zip')
+    if (owner_archive.is_file() and
+            not any(path.is_symlink() for path in (owner_archive, *owner_archive.parents)) and
+            owner_archive.stat().st_size == artifact['bytes'] and
+            _file_sha256(owner_archive) == artifact['sha256']):
+        print('[DEVTOOLS] Reusing verified Server owner archive: ' + str(owner_archive), flush=True)
+        _stage_server_environment(owner_archive, root, artifact)
+        return
+    partial = root.parent / ('RuntimeEnv-' + artifact['sha256'] + '.zip.partial')
+    print('[DEVTOOLS] Downloading independently published Server RuntimeEnv', flush=True)
+    _download_public_devtools(artifact['url'], partial, length=artifact['bytes'], digest=artifact['sha256'])
+    _stage_server_environment(partial, root, artifact)
+    partial.unlink(missing_ok=True)
+
+
+def _code_environment_state() -> Path:
+    """Use the runtime owner's existing writable root, not the DevTools Source pin."""
+    raw = os.environ.get('CINTER_TERMINAL_STATE_ROOT', '')
+    root = Path(raw)
+    if not raw or not root.is_absolute() or not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
+        raise RuntimeError('RuntimeEnv requires an active local Terminal session')
+    return root.resolve(strict=True)
+
+
+def code_environment(operation: str) -> int:
+    """Manage the native RuntimeEnv independently of cross-platform DevTools."""
+    state = _code_environment_state()
+    root = _server_environment_root(state)
+    if operation == 'status':
+        receipt = _server_environment_receipt(root)
+        if receipt and _verify_server_environment(root, receipt):
+            print('RuntimeEnv: ' + str(receipt['artifact']['version']))
+            print('Location: ' + str(root))
+            print('Inform toolchain: ' + ('present; native execution checked during Test' if (root / 'python/iftoolchain/Tools/Inform7').is_dir() else 'missing; use code update'))
+        else:
+            print('RuntimeEnv: not installed or verification failed; use code install')
+        return 0
+    if operation == 'uninstall':
+        receipt = _server_environment_receipt(root)
+        if not receipt or not _verify_server_environment(root, receipt):
+            raise RuntimeError('No verified managed RuntimeEnv to uninstall; existing files preserved')
+        print('Remove RuntimeEnv only: ' + str(root), flush=True)
+        if input('Type UNINSTALL to confirm: ').strip() != 'UNINSTALL':
+            return 1
+        shutil.rmtree(root)
+        return 0
+    if operation not in ('install', 'update'):
+        raise ValueError('Unknown RuntimeEnv operation')
+    if operation == 'install':
+        receipt = _server_environment_receipt(root)
+        if receipt and _verify_server_environment(root, receipt):
+            _runtime_if_resources(root, state, 'setup')
+            print('RuntimeEnv is already installed: ' + str(root), flush=True)
+            return 0
+    local = _cached_runtime_candidate(state) if state.name == 'Builds' else None
+    artifact = local[1] if local else _server_environment_manifest()
+    if _server_environment_current(state, artifact):
+        _runtime_if_resources(root, state, 'setup')
+        print('RuntimeEnv is current: ' + str(root), flush=True)
+        return 0
+    print('Install native RuntimeEnv (no DevTools or guest VM):', flush=True)
+    print('  Location: ' + str(root), flush=True)
+    print(f'  Maximum transfer: {artifact["bytes"] / 1073741824:.2f} GiB', flush=True)
+    if input('Type INSTALL to confirm: ').strip() != 'INSTALL':
+        print('Canceled; no files changed', flush=True)
+        return 1
+    if local:
+        _stage_server_environment(local[0], root, artifact)
+    else:
+        _install_server_environment(state, artifact)
+    _runtime_if_resources(root, state, 'setup')
+    return 0
+
+
+
+def _runtime_if_resources(root: Path, storage: Path, operation: str, source: Path | None = None) -> None:
+    """Use Server's portable resource installer; no foreign executable required."""
+    bundle = root / 'python/iftoolchain'
+    server = bundle / 'CinterForgeServer'
+    receipt = _server_environment_receipt(root)
+    if not receipt or not _verify_server_environment(root, receipt):
+        raise RuntimeError('Verified RuntimeEnv required for IF Resources')
+    if not (bundle / 'ThirdPartyWebTools').is_dir():
+        raise RuntimeError('RuntimeEnv lacks Server-owned IF Resources; build/publish the current owner archive')
+    env = dict(os.environ, PYTHONPATH=str(server), PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1',
+               CINTERFORGE_IF_TOOLCHAIN_ROOT=str(bundle), CINTERFORGE_STORAGE_ROOT=str(storage.resolve()))
+    env.pop('PYTHONHOME', None)
+    env.pop('CINTERFORGE_INSTALL_STORAGE_ROOT', None)
+    code = ('from pathlib import Path; import sys; '
+            'from cf.build_cinterforge.runtime.third_party_web_tools import sync_retained_archives; '
+            'sync_retained_archives(Path(sys.argv[1]), Path(sys.argv[2]), operation=sys.argv[3], '
+            'source_storage=Path(sys.argv[4]) if sys.argv[4] else None)')
+    subprocess.run([sys.executable, '-B', '-c', code, str(server.parent), str(bundle/'ThirdPartyWebTools'),
+                    operation, str(source) if source else ''], cwd=server, env=env, check=True)
+
+
+def runtime_if_context(root: Path, storage: Path) -> tuple[Path, Path, dict]:
+    """Resolve only the staged Server-owned compiler and its packaged Python."""
+    receipt = _server_environment_receipt(root)
+    if not receipt or not _verify_server_environment(root, receipt):
+        raise RuntimeError('Verified native RuntimeEnv required; run code install or code update')
+    system, arch = _server_environment_target()
+    if (receipt['artifact']['platform'], receipt['artifact']['arch']) != (system, arch):
+        raise RuntimeError('RuntimeEnv is not native to this Terminal host')
+    bundle = root / 'python/iftoolchain'
+    server = bundle / 'CinterForgeServer'
+    tools = bundle / 'Tools'
+    home = tools / 'Inform7'
+    launcher = root / ('python/python.exe' if system == 'win' else 'python/bin/cinter-python')
+    suffix = '.exe' if system == 'win' else ''
+    def executable(folder, names):
+        for name in names:
+            for candidate in sorted(folder.rglob(name + suffix)):
+                if candidate.is_file() and (system == 'win' or os.access(candidate, os.X_OK)):
+                    return candidate
+        raise RuntimeError('RuntimeEnv is missing ' + '/'.join(names) + '; update the Server-owned RuntimeEnv')
+    if not (server / 'cf/ifserver/maintenance/story_build.py').is_file() or not any(p.is_dir() for p in home.rglob('Internal')):
+        raise RuntimeError('RuntimeEnv has no headless Inform toolchain; run code update')
+    executable(home, ('inform7', 'ni'))
+    inform6 = executable(home, ('inform6',))
+    executable(home, ('inblorb', 'cBlorb'))
+    dot = executable(tools / 'bin', ('dot',))
+    env = dict(os.environ)
+    for key in ('PYTHONHOME', 'CINTERFORGE_INSTALL_STORAGE_ROOT', 'CINTERFORGE_IF_IMMUTABLE_GRAPH_ROOT',
+                'CINTERFORGE_INFORM7_COMPILE', 'CINTERFORGE_INF7'):
+        env.pop(key, None)
+    env.update(PYTHONPATH=str(server), PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1',
+               CINTERFORGE_IF_TOOLCHAIN_ROOT=str(bundle), CINTERFORGE_STORAGE_ROOT=str(storage.resolve()),
+               CINTERFORGE_IF_BROWSER_CODE_ROOT=str(server/'cf/ifserver/resources/Code'),
+               CINTERFORGE_IF_RUNTIME_ROOT=str(tools), CINTERFORGE_INFORM_HOME=str(home),
+               CINTERFORGE_INFORM6=str(inform6), CINTERFORGE_GRAPHVIZ_DOT=str(dot),
+               CINTERFORGE_IF_ZMACHINE_BACKEND='javascript', CINTERFORGE_UPDATE_DATA_PIPELINE='1',
+               CINTERFORGE_IF_OFFLINE='1', PLAYWRIGHT_BROWSERS_PATH=str(storage/'InteractiveFiction/Intermediates/Playwright'))
+    # Native tools may have colocated shared libraries or helper executables.
+    env['PATH'] = os.pathsep.join([str(tools/'bin'), str(inform6.parent), env.get('PATH', '')])
+    return launcher, server, env
+
+
+def _runtime_owner_archive(builds: Path, target: str | None = None) -> Path:
+    system, arch = _server_environment_target(target)
+    path = builds / 'CinterForgeServer' / 'Environments' / system / arch / 'RuntimeEnv.zip'
+    if any(p.is_symlink() for p in (path, *path.parents)):
+        raise RuntimeError('Unsafe RuntimeEnv owner archive: ' + str(path))
+    return path
+
+
+def _cached_runtime_candidate(builds: Path, target: str | None = None):
+    """A single owner cache; content identity, never checkout or origin identity."""
+    archive = _runtime_owner_archive(builds, target)
+    if not archive.exists():
+        return None
+    if not archive.is_file():
+        raise RuntimeError('Invalid RuntimeEnv owner archive: ' + str(archive))
+    system, arch = _server_environment_target(target)
+    with zipfile.ZipFile(archive) as payload:
+        manifest = json.loads(payload.read('manifest.json'))
+        version = manifest.get('version')
+        if not isinstance(version, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', version):
+            raise RuntimeError('Invalid RuntimeEnv version')
+        artifact = {'version': version, 'platform': system, 'arch': arch,
+                    'sha256': _file_sha256(archive), 'bytes': archive.stat().st_size}
+        files = _server_environment_files(manifest, artifact)
+        names = payload.namelist()
+        if len(names) != len(set(names)) or set(names) != set(files) | {'manifest.json'}:
+            raise RuntimeError('RuntimeEnv owner archive inventory mismatch')
+    return archive, artifact
+
+
+def prepare_runtime_environment(builds: Path, target: str) -> None:
+    """Ordinary Terminal Setup: use owner bytes already in Builds, or acquire them."""
+    cached = _cached_runtime_candidate(builds, target)
+    if cached is None:
+        archive = _runtime_owner_archive(builds, target)
+        artifact = _server_environment_manifest(target)
+        partial = archive.with_name('RuntimeEnv-' + artifact['sha256'] + '.zip.partial')
+        _download_public_devtools(artifact['url'], partial, length=artifact['bytes'], digest=artifact['sha256'])
+        if partial.stat().st_size != artifact['bytes'] or _file_sha256(partial) != artifact['sha256']:
+            raise RuntimeError('Downloaded RuntimeEnv archive verification failed')
+        if not archive.exists():
+            partial.replace(archive)
+        else:
+            partial.unlink()
+        cached = _cached_runtime_candidate(builds, target)
+    archive, artifact = cached
+    root = _server_environment_root(builds, target)
+    if not _server_environment_current(builds, artifact):
+        _stage_server_environment(archive, root, artifact, probe=False)
+    # The platform-neutral browser resource archives are already authenticated
+    # by the Server-owned RuntimeEnv inventory. Setup alone materializes them.
+    _runtime_if_resources(root, builds, 'setup')
+    print('[RuntimeEnv Setup] Ready: ' + str(archive), flush=True)
+
+
+def build_runtime_environment(builds: Path, target: str) -> None:
+    """Ordinary Terminal Build consumes the latest cache bytes, entirely offline."""
+    cached = _cached_runtime_candidate(builds, target)
+    if cached is None:
+        raise RuntimeError(f'RuntimeEnv missing; run ./Cinter setup {target}')
+    archive, artifact = cached
+    root = _server_environment_root(builds, target)
+    if not _server_environment_current(builds, artifact):
+        raise RuntimeError(f'RuntimeEnv Setup is incomplete or changed; run ./Cinter setup {target}')
+    _runtime_if_resources(root, builds, 'verify')
+    print('[RuntimeEnv Build] Ready: ' + str(root), flush=True)
+
+
+def stage_runtime_environment(builds: Path, installed_state: Path, target: str, *, verify_only: bool = False) -> Path:
+    """Ordinary Terminal Stage copies verified unpacked Build bytes; never downloads or unzips."""
+    source = _server_environment_root(builds, target)
+    receipt = _server_environment_receipt(source)
+    if not receipt or not _verify_server_environment(source, receipt):
+        raise RuntimeError(f'RuntimeEnv Build missing or invalid; run ./Cinter build {target}')
+    artifact = receipt['artifact']
+    system, arch = _server_environment_target(target)
+    if (artifact.get('platform'), artifact.get('arch')) != (system, arch):
+        raise RuntimeError('RuntimeEnv Build has the wrong platform')
+    root = _server_environment_root(installed_state, target)
+    if _server_environment_current(installed_state, artifact):
+        _runtime_if_resources(root, installed_state, 'verify' if verify_only else 'stage', builds)
+        print('[RuntimeEnv Stage] Current: ' + str(root), flush=True)
+        return root
+    if verify_only:
+        raise RuntimeError(f'RuntimeEnv Stage missing or stale; run ./Cinter stage {target}')
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with _server_environment_workspace(root.parent, 'RuntimeEnvStage-') as work:
+        candidate = work / 'new'
+        shutil.copytree(source, candidate, copy_function=shutil.copy2)
+        _replace_server_environment(candidate, root, receipt)
+    _runtime_if_resources(root, installed_state, 'stage', builds)
+    print('[RuntimeEnv Stage] Installed: ' + str(root), flush=True)
+    return root
 
 
 def install_devtools(source_path: str | None = None, *, update: bool = False) -> int:

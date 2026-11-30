@@ -276,7 +276,9 @@ class CinterForgeHTTPRoutes:
             if _CinterForgeAssetViews.serve_voxel(self, path):
                 return
         if path.startswith('/assets-library/'):
-            if not self.server.capabilities.get('assets') and not path.startswith('/assets-library/packs/'):
+            editor_viewer = path in ('/assets-library/vendor/babylon.js',
+                                     '/assets-library/vendor/babylonjs.loaders.min.js') and self._code_authorized()
+            if not self.server.capabilities.get('assets') and not path.startswith('/assets-library/packs/') and not editor_viewer:
                 self._json(404, {'error': 'Not found'})
                 return
             if _CinterForgeAssetViews.serve(self, path):
@@ -522,7 +524,7 @@ class CinterForgeHTTPRoutes:
         if path.startswith('/if/player/'):
             from html import escape
             name = path[len('/if/player/'):]
-            if name not in _CinterForgeIF._if_catalog():
+            if name not in _CinterForgeIF._if_server_catalog(self.server):
                 self._json(404, {'error':'Unknown IF title'})
                 return
             # Child WebView owns its interpreter; unloading the frame stops it.
@@ -1536,7 +1538,7 @@ class CinterForgeHTTPRoutes:
                 return
             if route in ('/api/if/start','/api/if/stop'):
                 command = str(body.get('command',''))
-                if command not in _CinterForgeIF._if_catalog():
+                if command not in _CinterForgeIF._if_server_catalog(self.server):
                     raise ValueError('Unknown story filename command')
                 source = body.get('session_id')
                 if source is not None:

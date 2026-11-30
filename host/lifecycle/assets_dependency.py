@@ -165,7 +165,59 @@ def voxel_browser_ready(builds: Path) -> bool:
         return False
 
 
+def _cleanup_generated_dependency_tree(root: Path) -> None:
+    """Cleanup must not invalidate an already activated generated dependency."""
+    for attempt in range(4):
+        try:
+            shutil.rmtree(root)
+            return
+        except FileNotFoundError:
+            if not root.exists() and not root.is_symlink():
+                return
+        except OSError as exc:
+            if attempt == 3:
+                print(f'[TERMINAL ASSETS] Retained obsolete generated tree {root}: {exc}', flush=True)
+                return
+        if attempt < 3:
+            time.sleep(0.25 * (attempt + 1))
+    print(f'[TERMINAL ASSETS] Retained obsolete generated tree {root}', flush=True)
+
+
 def _copy_dependency_snapshot(source: Path, clone: Path, commit: str) -> None:
+    """Prepare the new snapshot before retiring the old disposable Builds copy."""
+    if clone.is_symlink():
+        raise RuntimeError("Refusing symlinked dependency Build input")
+    if clone.exists() and not clone.is_dir():
+        raise RuntimeError("Invalid dependency Build input: " + str(clone))
+    clone.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=clone.name + '-replacement-', dir=clone.parent))
+    candidate, retired = work / 'candidate', work / 'retired'
+    preserve = False
+    try:
+        _populate_dependency_snapshot(source, candidate, commit)
+        if clone.is_symlink():
+            raise RuntimeError("Refusing symlinked dependency Build input")
+        if clone.exists():
+            clone.rename(retired)
+        try:
+            candidate.rename(clone)
+        except BaseException:
+            if retired.exists():
+                try:
+                    if clone.exists() or clone.is_symlink():
+                        raise RuntimeError("Dependency destination appeared during replacement")
+                    retired.rename(clone)
+                except BaseException:
+                    preserve = True
+                    print(f'[TERMINAL ASSETS] Previous source retained at {retired}', flush=True)
+                    raise
+            raise
+    finally:
+        if not preserve:
+            _cleanup_generated_dependency_tree(work)
+
+
+def _populate_dependency_snapshot(source: Path, clone: Path, commit: str) -> None:
     """Build from the actual worktree, not just its last committed tree.
 
     Only the disposable Builds copy is modified. Git-ignored output and
@@ -177,7 +229,7 @@ def _copy_dependency_snapshot(source: Path, clone: Path, commit: str) -> None:
     if clone.is_symlink():
         raise RuntimeError("Refusing symlinked dependency Build input")
     if clone.exists():
-        shutil.rmtree(clone)
+        raise RuntimeError("Dependency snapshot candidate already exists")
     clone.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "clone", "--no-hardlinks", "--no-checkout", str(source), str(clone)], check=True)
     # Establish HEAD/index for version-aware build tools without checking out a

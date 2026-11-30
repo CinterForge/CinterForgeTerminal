@@ -118,7 +118,7 @@ def _owned_qemu_pids(env: dict[str, str], sdk: Path) -> list[int]:
     binary = str(sdk / 'mac/qemu/bin/qemu-system-x86_64')
     state = str(Path(env['LIMA_HOME']) / ('colima-' + _CinterForgeSettings.PROFILE))
     listing = subprocess.run(['/bin/ps', '-ww', '-axo', 'pid=,command='],
-                             check=False, text=True, capture_output=True, timeout=15)
+                             check=False, text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
     if listing.returncode:
         raise RuntimeError('Cannot inspect owned QEMU processes: ' + listing.stderr[-300:])
     found = []
@@ -143,7 +143,7 @@ def _verify_owned_qemu_stopped(env: dict[str, str], sdk: Path) -> None:
         return
     lima = str(sdk / 'mac/lima/bin/limactl')
     result = subprocess.run([lima, 'stop', '--force', 'colima-' + _CinterForgeSettings.PROFILE],
-                            env=env, check=False, text=True, capture_output=True, timeout=60)
+                            env=env, check=False, text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
     if result.returncode:
         print('[DEVTOOLS] Lima force-stop t returned ' + str(result.returncode) + ': ' +
               (result.stderr or result.stdout).strip()[-500:], flush=True)
@@ -197,7 +197,7 @@ def stop_runtime_vm(*, setup_sdk: Path | None = None) -> None:
     docker = str(sdk / 'mac/env/bin/docker')
     with _CinterForgeRuntimeBootstrap._CINTERFORGE_VM.managed_vm_lock(env):
         status = subprocess.run([colima, 'status', _CinterForgeSettings.PROFILE], env=env,
-                                check=False, stdout=subprocess.DEVNULL,
+                                check=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, timeout=25)
         if status.returncode == 0:
             engine = _CinterForgeContainers._docker_call(docker, env, 'info', '--format', '{{.ServerVersion}}', timeout=20)
@@ -212,7 +212,7 @@ def stop_runtime_vm(*, setup_sdk: Path | None = None) -> None:
                 listing = subprocess.run(
                     [colima, 'ssh', '--profile', _CinterForgeSettings.PROFILE, '--', 'docker', 'ps',
                      '--format', '{{.Names}}|{{.Label "io.cinterforge.terminal"}}'],
-                    env=env, check=False, text=True, capture_output=True, timeout=35)
+                    env=env, check=False, text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=35)
                 if listing.returncode == 0:
                     for row in listing.stdout.splitlines():
                         name, sep, owner = row.partition('|')
@@ -223,7 +223,7 @@ def stop_runtime_vm(*, setup_sdk: Path | None = None) -> None:
                         removed = subprocess.run(
                             [colima, 'ssh', '--profile', _CinterForgeSettings.PROFILE, '--',
                              'docker', 'stop', '--time', '5', name],
-                            env=env, check=False, text=True, capture_output=True, timeout=45)
+                            env=env, check=False, text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=45)
                         if removed.returncode:
                             raise RuntimeError('Cannot stop owned container ' + name +
                                                ': ' + (removed.stderr or removed.stdout).strip()[:240])
@@ -286,7 +286,7 @@ def reboot_runtime_guests(component: str) -> dict:
             restarted = False
             for service in services:
                 check = subprocess.run([colima, 'ssh', '--profile', _CinterForgeSettings.PROFILE, '--', *service],
-                                       env=env, text=True, capture_output=True,
+                                       env=env, text=True, stdin=subprocess.DEVNULL, capture_output=True,
                                        timeout=120, check=False)
                 if check.returncode == 0:
                     restarted = True

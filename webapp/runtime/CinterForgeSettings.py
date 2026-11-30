@@ -162,7 +162,7 @@ CODEOSS_OBSERVER = r"""<script nonce="cinterforge">
     if (ready) return;
     const workbench=document.querySelector('.monaco-workbench');
     if (workbench && workbench.querySelector('.part, .monaco-grid-view')) {
-      ready=true;report('ready');
+      ready=true;observer.disconnect();report('ready');
     }
   };
   window.addEventListener('error', event => {
@@ -181,8 +181,8 @@ CODEOSS_OBSERVER = r"""<script nonce="cinterforge">
     check();
     setTimeout(() => {
       if (!ready) report('timeout',lastError || 'Workbench DOM did not initialize');
-      observer.disconnect();
-    },12000);
+      // Keep observing: a slow first launch may still become ready.
+    },60000);
   };
   if (document.readyState==='loading') document.addEventListener('DOMContentLoaded',started,{once:true});
   else started();

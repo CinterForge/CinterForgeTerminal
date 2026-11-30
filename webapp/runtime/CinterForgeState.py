@@ -137,19 +137,84 @@ def _infinitemac_media_url() -> dict:
     }
 
 
-def _if_catalog() -> dict:
+def _if_project_command(project_name: str) -> str:
+    # Match the Server-owned University registry alias. Preserve existing
+    # project commands for all other discovered local stories.
+    return 'craftu' if project_name.casefold() == 'story-craftmaster-university' else project_name.casefold()
+
+
+def _if_project_dirs(storage: Path | None, workspace_roots=()) -> list[Path]:
+    """Read existing project roots only; never create developer Builds at runtime."""
+    roots = []
+    for workspace in workspace_roots:
+        workspace = Path(workspace).resolve()
+        for candidate in (workspace / 'Builds', workspace):
+            projects = candidate / 'InteractiveFiction/Projects'
+            if (projects.is_dir() and not any(part.is_symlink() for part in
+                    (candidate, candidate / 'InteractiveFiction', projects)) and
+                    projects.resolve().is_relative_to(workspace) and
+                    projects.resolve() not in roots):
+                roots.append(projects.resolve())
+    if storage is not None:
+        projects = Path(storage) / 'InteractiveFiction/Projects'
+        if (projects.is_dir() and not any(part.is_symlink() for part in
+                (Path(storage), projects.parent, projects)) and
+                projects.resolve().is_relative_to(Path(storage).resolve()) and projects.resolve() not in roots):
+            roots.append(projects.resolve())
+    return roots
+
+
+def _if_local_projects(storage: Path | None, workspace_roots=()) -> list[Path]:
+    return [project for root in _if_project_dirs(storage, workspace_roots)
+            for project in sorted(root.glob('STORY-*'))
+            if project.is_dir() and not project.is_symlink()
+            and re.fullmatch(r'STORY-[A-Za-z0-9][A-Za-z0-9_-]*', project.name)]
+
+
+def _if_catalog(storage: Path | None = None, workspace_roots=(), preferred_projects=()) -> dict:
     from runtime import CinterForgeSettings as _CinterForgeSettings
     data = json.loads((_CinterForgeSettings.ASSETS / 'data/if_titles.json').read_text(encoding='utf-8'))
     if data.get('schema') != 'cinterforge.terminal.external-if-titles.v1' or len(data.get('titles', [])) != 16:
         raise RuntimeError('Incomplete Terminal IF title manifest')
-    return {Path(item['file']).stem:item for item in data['titles']}
+    result = {Path(item['file']).stem:item for item in data['titles']}
+    projects = _if_local_projects(storage, workspace_roots)
+    # A successful explicit editor build takes precedence over other copies of
+    # the same project, but only while still in an authorized project root.
+    preferred = [p for p in preferred_projects if p in projects]
+    for project in dict.fromkeys([*preferred, *projects]):
+        story = project / 'Story'
+        if not story.is_dir() or story.is_symlink():
+            continue
+        candidates = [p for p in sorted(story.iterdir()) if p.is_file() and not p.is_symlink()
+                      and p.suffix.casefold() in ('.z3','.z5','.z8','.zblorb')]
+        if len(candidates) != 1:
+            continue
+        key = _if_project_command(project.name)
+        if key in result:
+            continue
+        title = 'CraftMaster University' if key == 'craftu' else project.name[6:].replace('-', ' ')
+        result[key] = {'title': title, 'file': candidates[0].name,
+                       'command': key, 'project': project.name, 'project_root': str(project)}
+    return result
+
+
+def _if_server_catalog(server) -> dict:
+    workspace = getattr(server, 'code_workspace', None)
+    if workspace is not None:
+        return workspace.story_catalog()
+    return _if_catalog(getattr(server, 'mutable_builds', None))
 
 
 def _if_story(server, name: str) -> bytes:
-    item = _if_catalog().get(name)
-    if not item or not server.bedrock or not server.bedrock.steamapps:
-        raise FileNotFoundError('IF game or Steam library unavailable: '+name)
-    root = server.bedrock.steamapps / 'common/CinterForge/InteractiveFiction/Titles' / name
+    item = _if_server_catalog(server).get(name)
+    if not item:
+        raise FileNotFoundError('IF game unavailable: '+name)
+    if item.get('project'):
+        root = Path(item['project_root']) / 'Story'
+    else:
+        if not server.bedrock or not server.bedrock.steamapps:
+            raise FileNotFoundError('Steam library unavailable: '+name)
+        root = server.bedrock.steamapps / 'common/CinterForge/InteractiveFiction/Titles' / name
     path = root / item['file']
     if root.is_symlink() or path.is_symlink() or not path.is_file() or path.stat().st_size > 32*1024*1024:
         raise FileNotFoundError('Install the game first: '+name+' install')
@@ -178,7 +243,7 @@ def _if_story(server, name: str) -> bytes:
 
 
 def _if_save_path(server, name: str, *, screen=None) -> Path:
-    if name not in _if_catalog():
+    if name not in _if_server_catalog(server):
         raise ValueError('Unknown IF title')
     steam = getattr(getattr(server, 'bedrock', None), 'steamapps', None)
     if not steam:

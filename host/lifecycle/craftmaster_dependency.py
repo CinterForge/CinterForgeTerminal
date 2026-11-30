@@ -51,6 +51,11 @@ def _digest(path: Path) -> str:
     return h.hexdigest()
 
 
+def _has_pe_header(path: Path) -> bool:
+    with path.open('rb') as stream:
+        return stream.read(2) == b'MZ'
+
+
 def _git_output(target: Path, *args: str) -> str:
     return subprocess.check_output(['git', '-C', str(target), *args],
                                    text=True, stderr=subprocess.STDOUT).strip()
@@ -1123,7 +1128,7 @@ def _verified_windows_runtime(builds: Path, binary: Path) -> tuple[Path, dict[st
     for name, digest in files.items():
         file = root / name
         if (not file.is_file() or file.is_symlink() or
-                file.open('rb').read(2) != b'MZ' or _digest(file) != digest):
+                not _has_pe_header(file) or _digest(file) != digest):
             raise RuntimeError('CraftMaster Windows DLL missing/corrupt: ' + name)
     return root, files
 
@@ -1146,7 +1151,7 @@ def verify_packaged_windows_runtime(folder: Path, binary: Path) -> None:
             raise RuntimeError('Invalid installed CraftMaster Windows DLL receipt')
         file = binary.parent / name
         if (file.is_symlink() or not file.is_file() or
-                file.open('rb').read(2) != b'MZ' or _digest(file) != digest):
+                not _has_pe_header(file) or _digest(file) != digest):
             raise RuntimeError('Installed CraftMaster Windows DLL missing/corrupt: ' + name)
 
 

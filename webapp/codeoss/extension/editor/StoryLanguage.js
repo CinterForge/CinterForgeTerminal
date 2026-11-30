@@ -30,6 +30,7 @@
         if (path.endsWith('.gltf')) language = 'json';
         else if (path.endsWith('.zil')) language = 'zil';
         else if (path.endsWith('.inf')) language = 'inform6';
+        else if (path.endsWith('.ni')) language = 'inform7';
         if (!language || document.languageId === language) return;
         void vscode.languages.setTextDocumentLanguage(document, language).catch((error) => {
             console.error(`[cinterforge] failed to assign ${language} language`, error);

@@ -42,6 +42,9 @@ class CinterForgeCodeWorkspace:
 
     def __init__(self, writable_root: Path, *, system: str):
         self.system = system
+        self.writable_root = writable_root.resolve()
+        self.build_job = None
+        self.preferred_story_projects = {}
         self.lock = threading.RLock()
         self.state_file = writable_root / 'CinterForgeTerminal/CodeOSS/workspace.json'
         self.home = self._user_home()
@@ -192,9 +195,144 @@ class CinterForgeCodeWorkspace:
         subprocess.Popen(command, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def story_catalog(self):
+        from runtime.CinterForgeState import _if_catalog
+        with self.lock:
+            return _if_catalog(self.writable_root, [root for _, root in self.roots],
+                               self.preferred_story_projects.values())
+
+    def _story_projects(self):
+        from runtime.CinterForgeState import _if_local_projects
+        return [p for p in _if_local_projects(self.writable_root, [root for _, root in self.roots])
+                if (p / 'Source').is_dir() and not (p / 'Source').is_symlink()]
+
+    def _story_project(self, body):
+        from runtime.CinterForgeState import _if_project_command
+        projects = self._story_projects()
+        if body.get('story'):
+            query = str(body['story']).casefold()
+            matches = [p for p in projects if query in (_if_project_command(p.name), p.name.casefold(),
+                       p.name[6:].casefold(), p.name[6:].replace('-', ' ').casefold())]
+            if len(matches) > 1:
+                preferred = self.preferred_story_projects.get(_if_project_command(matches[0].name))
+                if preferred in matches:
+                    matches = [preferred]
+        else:
+            source = self._path(str(body.get('path') or '/'))
+            if source is None or not source.is_file():
+                raise FileNotFoundError('Select an existing Inform source file in the workspace')
+            matches = [p for p in projects if source.is_relative_to(p / 'Source')]
+        if len(matches) != 1:
+            raise ValueError('Select one STORY project in the authorized workspace or installed Projects folder; '
+                             'open its source file if more than one copy exists')
+        return matches[0]
+
+    def _start_story_build(self, body):
+        if self.build_job and self.build_job['state'] == 'running':
+            raise RuntimeError('An Inform build is already running')
+        project = self._story_project(body)
+        from runtime.CinterForgeState import _if_project_command
+        storage = project.parents[2]
+        log_root = self.writable_root / 'Run/CinterForgeTerminal/IFBuild'
+        log_root.mkdir(parents=True, exist_ok=True)
+        job = {'id': uuid.uuid4().hex, 'story': _if_project_command(project.name), 'state': 'running',
+               'error': '', 'process': None, 'cancelled': False}
+        job['log'] = log_root / (job['id'] + '.log')
+        job['log'].touch(exist_ok=False)
+        self.build_job = job
+
+        def run():
+            from runtime.CinterForgeDevTools import _server_environment_root, runtime_if_context, _runtime_if_resources
+            try:
+                with job['log'].open('w', encoding='utf-8') as output:
+                    output.write('[Build] ' + project.name + '\n'); output.flush()
+                    root = _server_environment_root(self.writable_root)
+                    output.write('[Build] Project: ' + str(project) + '\n'); output.flush()
+                    _runtime_if_resources(root, storage, "verify")
+                    launcher, server, env = runtime_if_context(root, storage)
+                    # Resolve the alias with Server's existing discovery contract, not a Terminal registry.
+                    code = ('from pathlib import Path; import sys; '
+                            'from cf.ifserver.data.world_data import story_alias; '
+                            'from cf.ifserver.maintenance.story_build import run; '
+                            'p=Path(sys.argv[1]); run(Path(sys.argv[2]),story_alias(p.name,p.name[6:].replace("-"," ")))')
+                    with self.lock:
+                        if job['cancelled']:
+                            raise RuntimeError('Build cancelled')
+                        options = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
+                        job['process'] = subprocess.Popen([str(launcher), '-B', '-u', '-c', code, str(project), str(server.parent)],
+                            cwd=server, env=env, stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **options)
+                    try:
+                        result = job['process'].wait(timeout=3600)
+                    except subprocess.TimeoutExpired:
+                        self._stop_build_process(job)
+                        raise RuntimeError('Inform build exceeded one hour')
+                    if result:
+                        raise RuntimeError(f'Server story build failed (exit {result}); see compiler output')
+                    if not (project/'Story').is_dir():
+                        raise RuntimeError('Server story build did not produce Story output')
+                    with self.lock:
+                        self.preferred_story_projects[job['story']] = project
+                        job['state'] = 'passed'
+            except Exception as error:
+                with job['log'].open('a', encoding='utf-8') as output:
+                    output.write('[Build] FAILED: ' + str(error) + '\n')
+                with self.lock:
+                    job['state'], job['error'] = 'failed', str(error)
+        threading.Thread(target=run, name='inform-build', daemon=True).start()
+        return {'id': job['id'], 'story': job['story'], 'state': 'running'}
+
+    def _stop_build_process(self, job):
+        import signal
+        job['cancelled'] = True
+        process = job.get('process')
+        if process and process.poll() is None:
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+            else:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            process.wait(timeout=10)
+
+    def close(self):
+        with self.lock:
+            if self.build_job and self.build_job['state'] == 'running':
+                self._stop_build_process(self.build_job)
+
+    def _story_build_output(self, body):
+        job = self.build_job
+        if not job or body.get('id') != job['id']:
+            raise ValueError('Unknown story build')
+        cursor = int(body.get('cursor', 0))
+        if not 0 <= cursor <= job['log'].stat().st_size:
+            raise ValueError('Invalid build output cursor')
+        with job['log'].open('rb') as output:
+            output.seek(cursor)
+            data = output.read(65536)
+            # Do not split a UTF-8 code point across successive polls.
+            if data and job['state'] == 'running':
+                cut = data.rfind(b'\n') + 1
+                if cut:
+                    data = data[:cut]
+                elif len(data) < 65536:
+                    data = b''
+        next_cursor = cursor + len(data)
+        return {'state': job['state'] if next_cursor >= job['log'].stat().st_size else 'running',
+                'cursor': next_cursor, 'output': data.decode('utf-8', errors='replace'),
+                'error': job['error'], 'story': job['story']}
+
     def operation(self, body: dict) -> dict:
         operation = body.get('operation')
         with self.lock:
+            if operation == 'story-catalog':
+                return {'stories': {key: {k: v for k, v in entry.items() if k != 'project_root'}
+                                    for key, entry in self.story_catalog().items() if entry.get('project')}}
+            if operation == 'build-story-start':
+                return self._start_story_build(body)
+            if operation == 'build-story-output':
+                return self._story_build_output(body)
             if operation in ('host-stat', 'host-read-file', 'host-read-directory',
                              'reveal-host', 'reveal-workspace'):
                 raw = body.get('path', '')

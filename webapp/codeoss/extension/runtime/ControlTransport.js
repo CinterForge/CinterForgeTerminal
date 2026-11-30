@@ -116,6 +116,9 @@
         //
         // This is control transport only. Workspace files continue through the
         // bootstrap filesystem provider.
+        if (C.terminalHostEnabled && path === '/api/if/start') {
+            return terminalParentRequest('host-request', path, body || {}, method, 12000);
+        }
         const terminalEndpoint = path === '/code/command' ||
             path.startsWith('/host/code-shell-');
         // Prefer the verified Terminal host before the file: IFPlayer bridge.

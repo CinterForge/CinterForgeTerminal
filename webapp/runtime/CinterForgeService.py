@@ -125,6 +125,10 @@ def _watch_native_http_parent(parent_pid: int, parent_handle=None) -> None:
     else:
         while os.getppid() == parent_pid:
             time.sleep(0.1)
+    try:
+        print("PythonHost native owner exited; stopping orphaned worker", file=sys.stderr, flush=True)
+    except OSError:
+        pass  # Diagnostics must never interfere with orphan cleanup.
     server = _server
     if server is not None:
         def cleanup():

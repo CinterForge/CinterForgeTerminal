@@ -135,7 +135,7 @@ def _install_shell_commands(root: Path, system: str, env: dict[str, str]) -> Pat
     python = str(Path(sys.executable).resolve())
     functions = '\n'.join(
         f'{name}() {{ {shlex.quote(python)} {shlex.quote(str(cli))} --terminal-cli {name} "$@"; }}'
-        for name in ('help', 'play', 'devtools', 'debugger', 'bedrock', 'java', 'minecraft', 'lagomorph', 'infinite-mac', 'wargames', 'setpass', 'code', 'htmlmenus', 'craftmaster', 'joshua', 'infinitemac'))
+        for name in ('help', 'play', 'build', 'devtools', 'debugger', 'bedrock', 'java', 'minecraft', 'lagomorph', 'infinite-mac', 'wargames', 'setpass', 'code', 'htmlmenus', 'craftmaster', 'joshua', 'infinitemac'))
     permitted = set(env.get('CINTER_TERMINAL_ALLOWED_COMMANDS', '').split(','))
     functions += '\n' + '\n'.join(
         f'function {name} {{ {shlex.quote(python)} {shlex.quote(str(cli))} --terminal-cli {name} "$@"; }}'
@@ -162,7 +162,8 @@ def _install_shell_commands(root: Path, system: str, env: dict[str, str]) -> Pat
             story_names.append(stem)
     if len(set(short_names)) != 16:
         raise RuntimeError('Duplicate short IF commands')
-    story_names = list(dict.fromkeys(story_names))
+    # Server's authored University alias is discovered by the host at execution.
+    story_names = list(dict.fromkeys([*story_names, 'craftu']))
     reserved = {'help', 'play', 'devtools', 'debugger', 'bedrock', 'java', 'minecraft',
                 'lagomorph', 'infinite-mac', 'wargames', 'games', 'stories',
                 'install', 'craftmaster', 'assets', 'discord', 'joshua',

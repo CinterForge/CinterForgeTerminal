@@ -92,6 +92,17 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def verify_staged_runtime_environment(root: Path, target: str) -> None:
+    """Verify installed native toolchain availability; real story compilation belongs in Code."""
+    sys.path.insert(0, str(REPO / 'webapp'))
+    from runtime.CinterForgeDevTools import runtime_if_context
+    # This resolver checks the sealed environment and native compiler binaries,
+    # Inform rules, GraphViz and the existing Server-owned build entry point.
+    # Do not compile a synthetic story or start an interpreter in this Test.
+    runtime_if_context(root, root.parents[4])
+    print('[RuntimeEnv Test] Verified native Inform toolchain; real story Build/Debug acceptance is in Code-OSS', flush=True)
+
+
 def verify_staged_asset_modules(app: Path, target: str, release: str) -> None:
     """Verify this platform's installed Assets code against current authored source.
 
@@ -222,7 +233,11 @@ def run_staged_java_smoke(builds: Path, app: Path, target: str, release: str) ->
     python = embedded/'Python/Environments/mac/arm64/cinterterminalenv/bin/python'
     command = [str(python),'-B',str(data/'java_server.py'),'serve',*common,'--check']
     from host.windows.windows_environment import _run as streamed_run
-    result = streamed_run(command,cwd=scratch,timeout=900,output_log=logs/'serve.log')
+    print('[JAVA SMOKE] Checking native server readiness; log: ' + str(logs/'serve.log'), flush=True)
+    result = streamed_run(command,cwd=scratch,timeout=900,quiet=True,output_log=logs/'serve.log')
+    if result.returncode:
+        print((result.stdout or '')[-4000:], flush=True)
+        print('[JAVA SMOKE] FAILED; full log: ' + str(logs/'serve.log'), flush=True)
     result.check_returncode()
     report = {'status':'PASS','target':target,'world':str(world),
               'source':provenance['source'], 'fixture_mcworld_sha256':provenance['mcworld_sha256'],
@@ -595,6 +610,7 @@ class RealStagedSystemSmoke(unittest.TestCase):
         from host.lifecycle.unpacked_release import _load
         cls.release = HOST_RELEASE
         cls.receipt = _load(cls.builds, cls.release)
+        cls.full_release = os.environ.get('CINTER_TEST_FULL_RELEASE') == '1'
         if 'mac' not in cls.receipt['targets']:
             raise RuntimeError('Mac smoke requires Mac Build receipt; run Build + Stage')
 
@@ -603,10 +619,10 @@ class RealStagedSystemSmoke(unittest.TestCase):
         from host.lifecycle.unpacked_release import status_four
         from host.lifecycle.universal_package import FOUR_TARGETS
         self.assertLessEqual(set(self.receipt['targets']), set(FOUR_TARGETS))
-        status = status_four(self.builds)
+        status = status_four(self.builds, targets=('mac',))
         for target, report in self.receipt['targets'].items():
-            if target == 'devtools':
-                continue  # shared Builds/Toolchains is never Steam-staged
+            if target != 'mac':
+                continue  # Other platforms have their own explicit Test phases.
             with self.subTest(target=target):
                 self.assertEqual(report['file_count'], len(report['files']))
                 self.assertGreater(report['bytes'], 0)
@@ -652,7 +668,7 @@ class RealStagedSystemSmoke(unittest.TestCase):
         from host.lifecycle.unpacked_release import status_four
         from host.lifecycle.universal_package import APP_ROOTS
         inspect_staged_app(self.builds)
-        stage = status_four(self.builds)
+        stage = status_four(self.builds, targets=('mac',))
         location = stage['targets']['mac']
         self.assertTrue(location['steam_receipt_matches'],
                         'Cannot launch an unverified Steam Stage Mac application')
@@ -707,6 +723,8 @@ class RealStagedSystemSmoke(unittest.TestCase):
 
     def test_10_real_guest_bash_vnc_and_clean_qemu_shutdown(self):
         """Exercise actual PTYs/viewers and verify MSI evidence in the same VM lifetime."""
+        if not self.full_release:
+            self.skipTest('Shared Linux/Windows guest acceptance runs in test all')
         result = run_managed_guest_acceptance(self.builds, require_msi='win' in self.receipt['targets'])
         self.assertEqual(result['status'], 'passed')
         self.assertTrue(all(value == 'passed' for value in result['checks'].values()))
@@ -715,7 +733,9 @@ class RealStagedSystemSmoke(unittest.TestCase):
         """Read actual Linux/Windows binary headers from the Steam Stage."""
         from host.lifecycle.unpacked_release import status_four
         from host.lifecycle.universal_package import APP_ROOTS
-        stages = status_four(self.builds)['targets']
+        if not self.full_release:
+            self.skipTest('Foreign executable acceptance runs in their explicit Test phases')
+        stages = status_four(self.builds, targets=('linux', 'win'))['targets']
         for target, magic, exe in (
             ('linux', b'\x7fELF', 'CinterForge Terminal'),
             ('win', b'MZ', 'CinterForge Terminal.exe'),

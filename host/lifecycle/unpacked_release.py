@@ -571,7 +571,8 @@ def _check_stage_files(root: Path, files: dict[str, dict], target: str) -> str |
     return None
 
 
-def status_four(builds: Path, *, release: str | None = None, steamapps: Path | None = None) -> dict:
+def status_four(builds: Path, *, release: str | None = None, steamapps: Path | None = None,
+                targets: tuple[str, ...] = ('mac', 'linux', 'win')) -> dict:
     up = _up()
     release = release or up.HOST_RELEASE
     builds = builds.resolve()
@@ -584,7 +585,9 @@ def status_four(builds: Path, *, release: str | None = None, steamapps: Path | N
     except (OSError, RuntimeError, ValueError):
         steam = None
     states = {}
-    for target in ('mac', 'linux', 'win'):
+    if not targets or len(set(targets)) != len(targets) or not set(targets) <= set(up.APP_TARGETS):
+        raise ValueError('Invalid Stage status targets')
+    for target in targets:
         info = record.get('targets', {}).get(target, {})
         root = up._steam_release_path(steam, target, release) if steam else None
         reason = None
@@ -638,7 +641,8 @@ def status_four(builds: Path, *, release: str | None = None, steamapps: Path | N
             'steam_destination': str(steam / 'common/CinterForge/Applications') if steam else None,
             'targets': states,
             'complete_build_receipt': set(up.APP_TARGETS) <= set(record.get('targets', {})),
-            'complete_stage_receipt': all(s['steam_receipt_matches'] for s in states.values())}
+            'complete_stage_receipt': set(up.APP_TARGETS) <= set(states) and
+                                      all(s['steam_receipt_matches'] for s in states.values())}
 
 
 def prepare_publish_packages(builds: Path, *, release: str | None = None,

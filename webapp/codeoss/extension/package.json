@@ -42,7 +42,10 @@
     "onCommand:cinterforge.openMacLauncher",
     "onCommand:cinterforge.openWindowsLauncher",
     "onCommand:cinterforge.openLinuxLauncher",
-    "onCommand:cinterforge.previewHtml"
+    "onCommand:cinterforge.previewHtml",
+    "onCommand:cinterforge.debugStory",
+    "onLanguage:inform7",
+    "onCommand:cinterforge.previewFile"
   ],
   "contributes": {
     "commands": [
@@ -84,27 +87,27 @@
       },
       {
         "command": "cinterforge.newStory",
-        "title": "New Story…"
+        "title": "New Story\u2026"
       },
       {
         "command": "cinterforge.importStory",
-        "title": "Import Story…"
+        "title": "Import Story\u2026"
       },
       {
         "command": "cinterforge.loadStory",
-        "title": "Open Story…"
+        "title": "Open Story\u2026"
       },
       {
         "command": "cinterforge.openFolder",
-        "title": "CinterForge: Open Local Folder…"
+        "title": "CinterForge: Open Local Folder\u2026"
       },
       {
         "command": "cinterforge.openWorkspace",
-        "title": "CinterForge: Open Local Workspace…"
+        "title": "CinterForge: Open Local Workspace\u2026"
       },
       {
         "command": "cinterforge.openHostLog",
-        "title": "CinterForge: Open Host Log or File…"
+        "title": "CinterForge: Open Host Log or File\u2026"
       },
       {
         "command": "cinterforge.revealInHostOS",
@@ -125,6 +128,14 @@
       {
         "command": "cinterforge.previewHtml",
         "title": "CinterForge: Preview HTML to Side"
+      },
+      {
+        "command": "cinterforge.debugStory",
+        "title": "CinterForge: Build and Play Story"
+      },
+      {
+        "command": "cinterforge.previewFile",
+        "title": "CinterForge: Preview File"
       }
     ],
     "configuration": {
@@ -207,6 +218,11 @@
           "command": "cinterforge.revealInHostOS",
           "when": "resourceScheme == cinterforge || resourceScheme == cinterforge-host",
           "group": "navigation@30"
+        },
+        {
+          "command": "cinterforge.previewFile",
+          "when": "resourceExtname =~ /\\.(gltf|glb|svg|png|html?)$/i",
+          "group": "navigation@35"
         }
       ],
       "editor/title/context": [
@@ -223,8 +239,18 @@
           "group": "navigation@30"
         },
         {
-          "command": "cinterforge.previewHtml",
-          "when": "resourceLangId == html",
+          "command": "cinterforge.buildStory",
+          "when": "resourceScheme == cinterforge && (resourceLangId == inform7 || resourceLangId == inform6)",
+          "group": "navigation@40"
+        },
+        {
+          "command": "cinterforge.debugStory",
+          "when": "resourceScheme == cinterforge && (resourceLangId == inform7 || resourceLangId == inform6)",
+          "group": "navigation@41"
+        },
+        {
+          "command": "cinterforge.previewFile",
+          "when": "resourceExtname =~ /\\.(gltf|glb|svg|png|html?)$/i",
           "group": "navigation@35"
         }
       ],
@@ -233,12 +259,27 @@
           "command": "cinterforge.revealInHostOS",
           "when": "resourceScheme == cinterforge || resourceScheme == cinterforge-host",
           "group": "navigation@30"
+        },
+        {
+          "command": "cinterforge.previewFile",
+          "when": "resourceExtname =~ /\\.(gltf|glb|svg|png|html?)$/i",
+          "group": "navigation@35"
         }
       ],
       "editor/title": [
         {
-          "command": "cinterforge.previewHtml",
-          "when": "resourceLangId == html",
+          "command": "cinterforge.buildStory",
+          "when": "resourceScheme == cinterforge && (resourceLangId == inform7 || resourceLangId == inform6)",
+          "group": "navigation@40"
+        },
+        {
+          "command": "cinterforge.debugStory",
+          "when": "resourceScheme == cinterforge && (resourceLangId == inform7 || resourceLangId == inform6)",
+          "group": "navigation@41"
+        },
+        {
+          "command": "cinterforge.previewFile",
+          "when": "resourceExtname =~ /\\.(gltf|glb|svg|png|html?)$/i",
           "group": "navigation@35"
         }
       ]

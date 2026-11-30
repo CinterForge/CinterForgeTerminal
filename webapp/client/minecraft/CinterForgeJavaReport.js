@@ -5,10 +5,12 @@
 (() => {
   'use strict';
   const bedrock = document.getElementById('server');
-  const toolbar = document.querySelector('.toolbar');
+  const toolbar = bedrock?.parentElement;
   if (!bedrock || !toolbar || document.documentElement.hasAttribute('data-hosted')) return;
   const java = document.createElement('button');
   java.id = 'java-server'; java.type = 'button'; java.disabled = true; java.textContent = 'Start Java';
+  // The owner report nests the server button in its server-control group.
+  // insertBefore requires the reference node to be a direct child.
   toolbar.insertBefore(java, bedrock);
   const notice = document.getElementById('notice');
   const endpoint = '/api/bedrock/report/java';

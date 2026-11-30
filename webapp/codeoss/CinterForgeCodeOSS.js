@@ -57,6 +57,7 @@ CinterForgeState.codeCommands = typeof BroadcastChannel === 'function'
 
   // Original source lines 304–304
 CinterForgeState.codeCommandSerial = 0;
+CinterForgeState.pendingCodeCommands = new Map();
 
   // Original source lines 305–306
 CinterForgeState.codeIsActive = () => CinterForgeState.activeTab?.profileId === 'codeoss' &&
@@ -87,13 +88,26 @@ CinterForgeState.sendCodeCommand = function sendCodeCommand(type, data = {}) {
       CinterForgeState.notice('Code-OSS commands are not ready yet; see Server Log if startup fails');
       return false;
     }
-    CinterForgeState.codeCommands.postMessage({type, ...data, requestId: ++CinterForgeState.codeCommandSerial});
+    const requestId = ++CinterForgeState.codeCommandSerial;
+    if (type === 'vscode-command') {
+      const timer = setTimeout(() => {
+        CinterForgeState.pendingCodeCommands.delete(requestId);
+        CinterForgeState.notice('Code-OSS did not acknowledge ' + data.command + '; see the Extension Host log');
+      }, 8000);
+      CinterForgeState.pendingCodeCommands.set(requestId, timer);
+    }
+    CinterForgeState.codeCommands.postMessage({type, ...data, requestId});
     return true;
   };
 
   // Original source lines 338–377
 if (CinterForgeState.codeCommands) CinterForgeState.codeCommands.onmessage = async event => {
     const message = event.data || {};
+    if (message.type === 'code-command-ack') {
+      clearTimeout(CinterForgeState.pendingCodeCommands.get(message.requestId));
+      CinterForgeState.pendingCodeCommands.delete(message.requestId);
+      return;
+    }
     if (message.type === 'open-launcher') {
       if (['mac', 'win', 'linux'].includes(message.platform) &&
           CinterForgeState.terminalActionEnabled('launcher:' + message.platform) &&
@@ -122,7 +136,7 @@ if (CinterForgeState.codeCommands) CinterForgeState.codeCommands.onmessage = asy
       const path = String(message.path || '');
       // Only the existing Code-OSS filesystem and shell contracts can cross
       // this UI bridge; it is not an arbitrary privileged HTTP proxy.
-      if (path !== '/code/command' &&
+      if (path !== '/code/command' && path !== '/api/if/start' &&
           !/^\/host\/code-shell-(open|close|close-owner|write|resize|output)(?:\?[^#]*)?$/.test(path))
         throw new Error('Unsupported Code-OSS host operation');
       const payload = message.method === 'GET' ? await CinterForgeState.api(path) : await CinterForgeState.api(path, message.body || {});
@@ -134,7 +148,8 @@ if (CinterForgeState.codeCommands) CinterForgeState.codeCommands.onmessage = asy
   };
 
   // Original source lines 379–379
-CinterForgeState.codeUrl = '/codeoss/out/vs/code/browser/workbench/workbench.html';
+CinterForgeState.codeAssetRoot = '/codeoss/current-v6';
+CinterForgeState.codeUrl = CinterForgeState.codeAssetRoot + '/out/vs/code/browser/workbench/workbench.html';
 
   // Original source lines 380–380
 CinterForgeState.codeLoad = 0;
@@ -174,8 +189,8 @@ window.addEventListener('message', event => {
 
   // Original source lines 417–432
 CinterForgeState.checkCodeAssets = async stamp => {
-    for (const url of [CinterForgeState.codeUrl, '/codeoss/out/vs/code/browser/workbench/workbench.js',
-      '/codeoss/out/nls.messages.js']) {
+    for (const url of [CinterForgeState.codeUrl, CinterForgeState.codeAssetRoot + '/out/vs/code/browser/workbench/workbench.js',
+      CinterForgeState.codeAssetRoot + '/out/nls.messages.js']) {
       try {
         const response = await fetch(url, { method: 'HEAD', cache: 'no-store' });
         if (stamp !== CinterForgeState.codeLoad) return;

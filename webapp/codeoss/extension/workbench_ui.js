@@ -60,6 +60,148 @@
         channel.postMessage(payload);
     }
 
+    // Terminal's native Build/Debug buttons must receive an acknowledgement
+    // from the extension worker, or report activation failure visibly.
+    var buildRequestSerial = 0;
+    var pendingBuildRequests = new Map();
+    function requestTerminalBuild(debug) {
+        if (!channel) { window.alert('CinterForge extension channel unavailable'); return; }
+        var requestId = 'build-' + Date.now() + '-' + (++buildRequestSerial);
+        var timer = setTimeout(function () {
+            pendingBuildRequests.delete(requestId);
+            window.alert('CinterForge Build received no response from the editor extension. Open the Extension Host log.');
+        }, 8000);
+        pendingBuildRequests.set(requestId, timer);
+        post(debug ? 'debug-story' : 'build-story', {requestId:requestId});
+    }
+    if (channel) channel.addEventListener('message', function (event) {
+        var data = event.data || {};
+        if (data.type !== 'build-story-state' || !pendingBuildRequests.has(data.requestId)) return;
+        clearTimeout(pendingBuildRequests.get(data.requestId));
+        pendingBuildRequests.delete(data.requestId);
+    });
+
+    // One workbench-owned preview pane. No external preview extension, CDN or
+    // privileged execution of authored HTML. All selected files use workspace FS.
+    var previewPane = null, previewCleanup = null, previewId = '', previewSerial = 0;
+    var previewPending = new Map(), babylonLoad = null;
+    var previewNonce = document.currentScript?.nonce || 'cinterforge';
+    function closePreview() {
+        if (previewCleanup) { previewCleanup(); previewCleanup = null; }
+        if (previewPane) { previewPane.remove(); previewPane = null; }
+        previewId = '';
+        for (const pending of previewPending.values()) { clearTimeout(pending.timer); pending.reject(new Error('Preview closed')); }
+        previewPending.clear();
+    }
+    function previewBytes(value) {
+        const binary = atob(value), bytes = new Uint8Array(binary.length);
+        for (let i=0; i<binary.length; i++) bytes[i]=binary.charCodeAt(i);
+        return bytes;
+    }
+    function previewText(value) { return new TextDecoder().decode(previewBytes(value)); }
+    function previewData(mime,data) { return 'data:'+mime+';base64,'+data; }
+    function previewResource(id,path) {
+        if (/^data:/i.test(path)) return Promise.resolve({url:path});
+        if (id !== previewId) return Promise.reject(new Error('Preview closed'));
+        const requestId='preview-res-'+(++previewSerial);
+        return new Promise((resolve,reject)=>{
+            const timer=setTimeout(()=>{previewPending.delete(requestId);reject(new Error('Resource timed out: '+path));},15000);
+            previewPending.set(requestId,{resolve,reject,timer});
+            post('preview-resource',{id,requestId,path});
+        });
+    }
+    function loadPreviewBabylon() {
+        if (babylonLoad) return babylonLoad;
+        const load = path => new Promise((resolve,reject)=>{
+            const script=document.createElement('script');script.src=path;script.nonce=previewNonce;
+            script.onload=resolve;script.onerror=()=>{script.remove();reject(new Error('Local Babylon resource unavailable: '+path));};
+            document.head.appendChild(script);
+        });
+        babylonLoad=(async()=>{
+            if (!window.BABYLON) await load('/assets-library/vendor/babylon.js');
+            if (!BABYLON.SceneLoader.IsPluginForExtensionAvailable('.gltf')) await load('/assets-library/vendor/babylonjs.loaders.min.js');
+            if (!BABYLON.SceneLoader.IsPluginForExtensionAvailable('.gltf')) throw new Error('Local glTF loader unavailable');
+        })().catch(error=>{babylonLoad=null;throw error;});
+        return babylonLoad;
+    }
+    async function previewHtmlContent(message, body) {
+        // Parse into an inert template, resolve ordinary local media/styles through
+        // the selected workspace, then render inside an opaque script-free iframe.
+        const template=document.createElement('template');template.innerHTML=previewText(message.data);
+        const fragment=template.content;
+        fragment.querySelectorAll('script,iframe,object,embed,base,meta[http-equiv]').forEach(node=>node.remove());
+        const issues=[];
+        fragment.querySelectorAll('[srcset]').forEach(node=>node.removeAttribute('srcset'));
+        fragment.querySelectorAll('a[href],area[href]').forEach(node=>{if(!node.getAttribute('href').startsWith('#'))node.removeAttribute('href');});
+        for (const node of fragment.querySelectorAll('img[src],source[src],video[poster],link[href]')) {
+            const attr=node.hasAttribute('src')?'src':node.hasAttribute('poster')?'poster':'href';
+            const value=node.getAttribute(attr);
+            if (node.tagName==='LINK' && node.rel.toLowerCase()!=='stylesheet') {node.remove();continue;}
+            try {
+                const resource=await previewResource(message.id,value);
+                node.setAttribute(attr,resource.url);
+            } catch(error) {node.removeAttribute(attr);issues.push(value+': '+error.message);}
+        }
+        const frame=document.createElement('iframe');frame.setAttribute('sandbox','');
+        frame.style.cssText='width:100%;height:100%;border:0;background:white;';
+        const csp="default-src 'none'; img-src data:; style-src 'unsafe-inline' data:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'";
+        frame.srcdoc='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+csp+'">'+template.innerHTML;
+        if (message.id!==previewId) return;
+        body.replaceChildren(frame);
+        if (issues.length) {const warning=document.createElement('div');warning.textContent='Some local resources could not be previewed: '+issues.join('; ');warning.style.cssText='padding:6px;overflow:auto;max-height:20%;';body.prepend(warning);}
+    }
+    async function previewModel(message, body) {
+        await loadPreviewBabylon();
+        let file;
+        if (message.mime==='model/gltf+json') {
+            const model=JSON.parse(previewText(message.data));
+            for (const entry of [...(model.buffers || []),...(model.images || [])]) {
+                if (entry.uri && !/^data:/i.test(entry.uri)) entry.uri=(await previewResource(message.id,entry.uri)).url;
+            }
+            file=new File([JSON.stringify(model)],message.name,{type:'model/gltf+json'});
+        } else file=new File([previewBytes(message.data)],message.name,{type:'model/gltf-binary'});
+        if (message.id!==previewId) return;
+        const canvas=document.createElement('canvas');canvas.style.cssText='width:100%;height:100%;display:block;touch-action:none;';body.replaceChildren(canvas);
+        const engine=new BABYLON.Engine(canvas,true), scene=new BABYLON.Scene(engine);
+        const resize=()=>engine.resize(); const observer=new ResizeObserver(resize);observer.observe(canvas);
+        previewCleanup=()=>{observer.disconnect();engine.stopRenderLoop();scene.dispose();engine.dispose();};
+        await BABYLON.SceneLoader.AppendAsync('',file,scene,undefined,message.mime==='model/gltf+json'?'.gltf':'.glb');
+        if (message.id!==previewId) return;
+        // Fit the existing asset geometry, without changing any model transforms.
+        const meshes=scene.meshes.filter(mesh=>mesh.getTotalVertices()>0);
+        if (!meshes.length) throw new Error('Model contains no renderable mesh');
+        let min=new BABYLON.Vector3(Infinity,Infinity,Infinity), max=new BABYLON.Vector3(-Infinity,-Infinity,-Infinity);
+        meshes.forEach(mesh=>{mesh.computeWorldMatrix(true);const bounds=mesh.getBoundingInfo().boundingBox;min=BABYLON.Vector3.Minimize(min,bounds.minimumWorld);max=BABYLON.Vector3.Maximize(max,bounds.maximumWorld);});
+        const center=min.add(max).scale(.5), radius=Math.max(max.subtract(min).length(),.1);
+        const camera=new BABYLON.ArcRotateCamera('previewCamera',-Math.PI/4,Math.PI/3,radius*1.4,center,scene);
+        camera.minZ=Math.max(radius/10000,.001);camera.maxZ=Math.max(radius*30,100);camera.wheelDeltaPercentage=.01;camera.attachControl(canvas,true);scene.activeCamera=camera;
+        if (!scene.lights.length) new BABYLON.HemisphericLight('previewLight',new BABYLON.Vector3(0,1,0),scene);
+        engine.runRenderLoop(()=>scene.render());resize();
+    }
+    async function showPreview(message) {
+        closePreview();previewId=message.id;
+        const pane=document.createElement('section');previewPane=pane;
+        pane.setAttribute('aria-label','File Preview');pane.style.cssText='position:fixed;right:0;top:36px;bottom:24px;width:57%;z-index:10000;display:flex;flex-direction:column;background:var(--vscode-editor-background,#202020);color:var(--vscode-editor-foreground,#eee);border-left:1px solid var(--vscode-panel-border,#777);box-shadow:0 0 12px #0005;';
+        const header=document.createElement('div');header.style.cssText='display:flex;align-items:center;gap:8px;padding:8px;border-bottom:1px solid var(--vscode-panel-border,#777);';
+        const title=document.createElement('strong');title.textContent='Preview: '+message.name+(message.mime==='text/html'?' (static)':'');title.style.flex='1';header.appendChild(title);
+        const close=document.createElement('button');close.textContent='Close';close.onclick=()=>{post('preview-close',{id:previewId});closePreview();};header.appendChild(close);pane.appendChild(header);
+        const body=document.createElement('div');body.style.cssText='flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;align-items:stretch;';body.textContent='Loading preview...';pane.appendChild(body);document.body.appendChild(pane);
+        try {
+            if (message.mime==='text/html') await previewHtmlContent(message,body);
+            else if (message.mime==='image/png' || message.mime==='image/svg+xml') {
+                const image=document.createElement('img');image.alt=message.name;image.style.cssText='width:100%;height:100%;object-fit:contain;';image.onerror=()=>{body.textContent='Image could not be decoded';};image.src=previewData(message.mime,message.data);body.replaceChildren(image);
+            } else await previewModel(message,body);
+        } catch(error) {if (message.id===previewId) {if (previewCleanup) {previewCleanup();previewCleanup=null;}body.textContent='Preview failed: '+String(error.message || error);}}
+    }
+    if (channel) channel.addEventListener('message',event=>{
+        const message=event.data || {};
+        if (message.type==='preview-open') void showPreview(message);
+        if (message.type!=='preview-resource-response' || message.id!==previewId) return;
+        const pending=previewPending.get(message.requestId);if (!pending) return;
+        clearTimeout(pending.timer);previewPending.delete(message.requestId);
+        if (message.error) pending.reject(new Error(message.error));else pending.resolve({url:previewData(message.mime,message.data)});
+    });
+
     /* ---------- CinterForge activity-bar logo menu ---------- */
     var cinterForgeMenu = null;
     var cinterForgeMenuButton = null;
@@ -174,7 +316,8 @@
                     return;
                 }
                 closeCinterForgeMenu();
-                post('menu-action',{action:action});
+                if (action === 'build-story' && isTerminalWrapperHost()) requestTerminalBuild(false);
+                else post('menu-action',{action:action});
             });
             menu.appendChild(row);
         });
@@ -230,8 +373,9 @@
             openCinterForgeMenu(button);
         }, true);
         var compactMenu = activity.querySelector('.menubar.compact,.menubar-menu-button,.menubar');
-        if (compactMenu) activity.insertBefore(button, compactMenu);
-        else activity.insertBefore(button, activity.firstChild);
+        while (compactMenu && compactMenu.parentNode !== activity) compactMenu = compactMenu.parentNode;
+        var before = compactMenu && compactMenu.parentNode === activity ? compactMenu : activity.firstChild;
+        activity.insertBefore(button, before && before.parentNode === activity ? before : null);
     }
     document.addEventListener('pointerdown', function (event) {
         if (cinterForgeMenu && !cinterForgeMenu.contains(event.target) && !cinterForgeMenuButton?.contains?.(event.target)) closeCinterForgeMenu();
@@ -300,8 +444,10 @@
         var nodes = document.querySelectorAll('[aria-label^="Run and Debug"]');
         for (var i = 0; i < nodes.length; i += 1) {
             var node = nodes[i]; if (node.getAttribute('data-cinterforge-build-bound') === '1') continue;
-            node.setAttribute('data-cinterforge-build-bound','1'); node.setAttribute('aria-label','Build Story'); node.setAttribute('title','Build Story');
-            node.addEventListener('click', function (event) { event.preventDefault(); event.stopImmediatePropagation(); post('menu-action', {action:'build-story'}); }, true);
+            var nativeTerminal = isTerminalWrapperHost();
+            var label = nativeTerminal ? 'Build and Play Story' : 'Build Story';
+            node.setAttribute('data-cinterforge-build-bound','1'); node.setAttribute('aria-label',label); node.setAttribute('title',label);
+            node.addEventListener('click', function (event) { event.preventDefault(); event.stopImmediatePropagation(); if (isTerminalWrapperHost()) requestTerminalBuild(true); else post('menu-action', {action:'build-story'}); }, true);
         }
     }
     function apply() { installCinterForgeMenu(); bindBuildIcon(); installZMachinePanelTab(); }
@@ -351,5 +497,5 @@
     document.addEventListener('DOMContentLoaded',apply,{once:true});
     [0, 100, 300, 750, 1500, 3000].forEach(function (delay) { setTimeout(apply,delay); });
     window.addEventListener('load',apply,{once:true});
-    console.info('[CinterForge Code UI] workbench customization loaded current-source-v5');
+    console.info('[CinterForge Code UI] workbench customization loaded current-source-v6');
 }());

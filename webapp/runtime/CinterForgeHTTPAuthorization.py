@@ -154,7 +154,10 @@ class CinterForgeHTTPAuthorization:
         map_document = (same_origin_frame and ctype.startswith('text/html') and
                         urlsplit(self.path).path.startswith('/craftmaster-map/'))
         self.send_header('Referrer-Policy', 'same-origin' if map_document else 'no-referrer')
-        images = "img-src 'self' data:; " if map_document else ''
+        # CraftMaster's owner report also embeds its two brand images as data URLs.
+        report_document = (same_origin_frame and ctype.startswith('text/html') and
+                           urlsplit(self.path).path == '/bedrock-report/index.html')
+        images = "img-src 'self' data:; " if (map_document or report_document) else ''
         self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; " + images + "connect-src 'self' ws://*:20303; frame-src 'self' https://infinitemac.org; object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
         self.end_headers()
         try:
@@ -183,6 +186,10 @@ class CinterForgeHTTPAuthorization:
             return False
         if is_code:
             rel = path[len('/codeoss/'):]
+            # A fresh URL namespace bypasses workbench assets cached by older
+            # Terminal builds. The same verified static tree remains authoritative.
+            if rel.startswith('current-v6/'):
+                rel = rel[len('current-v6/'):]
             if not rel or '\\' in rel or '..' in Path(rel).parts or Path(rel).is_absolute():
                 self._json(400, {'error': 'unsafe Code path'})
                 return True
@@ -255,11 +262,17 @@ class CinterForgeHTTPAuthorization:
                 return True
             status = 206
         ctype = mimetypes.guess_type(file.name)[0] or 'application/octet-stream'
+        if is_code:
+            # Do not depend on the platform MIME database for browser modules
+            # or TextMate's Oniguruma WebAssembly streaming loader.
+            ctype = {'.wasm': 'application/wasm', '.js': 'text/javascript',
+                     '.mjs': 'text/javascript'}.get(file.suffix.lower(), ctype)
         self.send_response(status)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(end - start + 1))
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Cache-Control', 'private, max-age=3600')
+        # Stable local URLs must not retain a previous application build.
+        self.send_header('Cache-Control', 'no-store' if is_code else 'private, max-age=3600')
         if is_code:
             # VS Code's Web worker needs a broader CSP than the control shell.
             self.send_header('X-Frame-Options', 'SAMEORIGIN')

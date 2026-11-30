@@ -104,7 +104,9 @@ setInterval(async () => {
           await CinterForgeState.activateTab(existing);
         }
       } else await CinterForgeState.openSession('codeoss');
-    } catch (_) { /* Service may be closing. */ }
+    } catch (error) {
+      CinterForgeState.notice('Code-OSS: ' + String(error.message || error));
+    }
   }, 850);
 
   // Original source lines 3123–3129

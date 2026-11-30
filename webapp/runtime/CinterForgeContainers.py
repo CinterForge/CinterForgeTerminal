@@ -96,7 +96,7 @@ def _guest_workspace() -> Path | None:
 
 def _docker_call(docker: str, env: dict[str, str], *args: str, timeout: int = 90) -> subprocess.CompletedProcess:
     return subprocess.run([docker, *args], env=env, check=False, text=True,
-                          capture_output=True, timeout=timeout)
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
 
 
 def _guest_container_failure_evidence(docker: str, env: dict[str, str], name: str) -> str:

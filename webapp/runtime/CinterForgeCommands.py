@@ -59,7 +59,8 @@ from runtime.CinterForgeGuest import CinterForgeGuestSupervisor
 # are added according to the running Host's DevTools and external grants.
 HELP = '''Commands:
   games                         List of playable games
-  play <title>                  Launch a game (play is optional)'''
+  play <title>                  Launch a game (play is optional)
+  build <story>                 Build an authored Inform project'''
 
 GAMES_HELP = '''Games:
   joshua                        WarGames (JOSHUA) simulator'''
@@ -71,10 +72,13 @@ DEBUGGER_HELP = '''debugger [open|status|help]
   debugger help        Show this help
 '''
 
-CODE_HELP = '''code [open|status|help]
+CODE_HELP = '''code [open|status|install|update|uninstall|help]
   code                      Open the CinterForge Code editor
   code open                 Same as code
-  code status               Show whether the code editor is enabled
+  code status               Show editor and native RuntimeEnv status
+  code install              Install native RuntimeEnv (no DevTools or VM)
+  code update               Update native RuntimeEnv
+  code uninstall            Remove verified managed RuntimeEnv only
   code help                 Show this help
   code open <workspace>     Open the specified workspace in the CinterForge Code editor
 '''
@@ -126,10 +130,10 @@ JAVA_HELP = '''java [command]
 
 DEVTOOLS_HELP = '''devtools [install|update|uninstall|version|list|report|help]
     devtools                          Ask to start installed DevTools or install them
-    devtools install <path/to/source>  Install a local Developer Tools source tree
-    devtools update                    Update the installed Developer Tools to the latest staged version
-    devtools uninstall                 Remove the installed Developer Tools
-    devtools version                   Show the installed Developer Tools version
+    devtools install <path/to/source>  Install cross-platform DevTools
+    devtools update                    Update cross-platform DevTools
+    devtools uninstall                 Remove verified managed DevTools files
+    devtools version                   Show installed DevTools version
     devtools list                      List managed media utilities for all three platforms
     devtools report                    Show the installed Developer Tools version and staged version
     devtools help                      Show this help
@@ -182,9 +186,9 @@ def _visible_help(capabilities: dict[str, bool], *, devtools_installed: bool,
             lines.append('  assets                        Manage the Assets library. See assets help')
         if capabilities.get('discord'):
             lines.append('  discord                       Open a Discord Session. See discord help')
+    lines.append('  code                          Open CinterForge Code. See code help')
     if devtools_installed:
-        lines.extend(('  code                          Open CinterForge Code. See code help',
-                      '  debugger                      Debug the current WebView. See debugger help'))
+        lines.append('  debugger                      Debug the current WebView. See debugger help')
     lines.extend(('  Other commands                Run in the real OS shell (zsh, bash, or PowerShell).', ''))
     return '\n'.join(lines)
 
@@ -241,6 +245,16 @@ def _cli_if_catalog():
         if command in result:
             raise RuntimeError('Duplicate short IF command: ' + command)
         result[command] = entry
+    from runtime.CinterForgeState import _if_catalog
+    state = os.environ.get('CINTER_TERMINAL_STATE_ROOT')
+    if state:
+        if os.environ.get('CINTER_TERMINAL_URL') and os.environ.get('CINTER_TERMINAL_TOKEN'):
+            local = _api('/code/command', body={'operation': 'story-catalog'})['stories']
+        else:
+            local = _if_catalog(Path(state))
+        for key, entry in local.items():
+            if entry.get('project') and key not in result:
+                result[key] = entry
     return result
 
 
@@ -309,6 +323,8 @@ def _if_root():
 
 def _if_path(name, entry):
     # The short public command must never rename installed story files or saves.
+    if entry.get('project'):
+        return Path(os.environ['CINTER_TERMINAL_STATE_ROOT']) / 'InteractiveFiction/Projects' / entry['project'] / 'Story' / entry['file']
     return _if_root() / Path(entry['file']).stem / entry['file']
 
 
@@ -318,8 +334,20 @@ def _if_command(name, operation, entry, *, path=None):
     import shutil
     import subprocess
     import tempfile
+    # Local authored stories are already owned by the host project catalog.
+    # Do not download or guess their installed path; the host verifies the bytes.
+    if entry.get('project') and operation == 'play' and path is None:
+        body = {'command': entry['command']}
+        source = os.environ.get('CINTER_TERMINAL_SESSION_ID', '')
+        if re.fullmatch(r'[0-9a-f]{32}', source):
+            body['session_id'] = source
+        result = _api('/api/if/start', body=body)
+        print(f'{name}: opening interactive fiction tab; close the tab to stop')
+        return 0 if result.get('requested') else 1
     path = _if_path(name, entry) if path is None else Path(path)
     if operation == 'install':
+        if entry.get('project'):
+            raise RuntimeError('Build the authored project before playing: ' + entry['title'])
         if path.is_symlink() or path.parent.is_symlink():
             raise RuntimeError('Refusing linked story installation path')
         if path.is_file():
@@ -372,7 +400,7 @@ def _if_command(name, operation, entry, *, path=None):
             if result:
                 return result
         # HTTP IF sessions and their autosaves retain the original story identity.
-        body = {'command': Path(entry['file']).stem}
+        body = {'command': entry['command'] if entry.get('project') else Path(entry['file']).stem}
         source = os.environ.get('CINTER_TERMINAL_SESSION_ID', '')
         if re.fullmatch(r'[0-9a-f]{32}', source):
             body['session_id'] = source
@@ -682,7 +710,7 @@ def execute(args: list[str]) -> int:
         elif len(option) == 1 and option[0] in ('infinitemac', 'infinite-mac'):
             print('infinitemac — Open a searchable gallery of Macintosh, NeXTSTEP and BeOS emulators.')
             print('Select a thumbnail to open that machine in a new Session tab.')
-        elif len(option) == 1 and (option[0] in ('craftmaster', 'bedrock', 'java', 'devtools', 'setpass') or option[0] in ('debugger', 'code') and bool(_api('/api/status').get('devtools_installed'))
+        elif len(option) == 1 and (option[0] in ('craftmaster', 'bedrock', 'java', 'devtools', 'setpass', 'code') or option[0] == 'debugger' and bool(_api('/api/status').get('devtools_installed'))
                                    or option[0] == 'assets'
                                    or option[0] == 'discord' and capabilities.get('discord')):
             print({'debugger': DEBUGGER_HELP, 'bedrock': BEDROCK_HELP, 'java': JAVA_HELP, 'craftmaster': CRAFTMASTER_HELP,
@@ -791,7 +819,7 @@ def execute(args: list[str]) -> int:
             'session_id': os.environ.get('CINTER_TERMINAL_SESSION_ID', '')})
         print('HTML menus: ' + ('visible' if state['show'] else 'hidden'), flush=True)
         return 0
-    if args[0] in ('code', 'debugger') and not _api('/api/status').get('devtools_installed'):
+    if args[0] == 'debugger' and not _api('/api/status').get('devtools_installed'):
         print('Install DevTools to use ' + args[0], file=sys.stderr)
         return 2
     if args[0] == 'code':
@@ -799,13 +827,14 @@ def execute(args: list[str]) -> int:
             print(CODE_HELP)
             return 0
         if args[1:] == ['status']:
-            status = _api('/api/status')
-            print('CinterForge Code:', 'enabled' if status.get('devtools_installed') else 'disabled')
-            return 0
+            print('CinterForge Code: available (no guest VM required)')
+            return _CinterForgeDevTools.code_environment('status')
+        if len(args) == 2 and args[1] in ('install', 'update', 'uninstall'):
+            return _CinterForgeDevTools.code_environment(args[1])
         # Use the same host workspace and theme store as the Code-OSS UI.
         # Bash has already parsed quoted POSIX paths into a single argument.
         operation = {'session_id': os.environ.get('CINTER_TERMINAL_SESSION_ID', '')}
-        usage = 'Usage: code [run | mode light|dark | open "<absolute path>"]'
+        usage = 'Usage: code [run | mode light|dark | open "<absolute path>" | status | install | update | uninstall]'
         if len(args) == 1 or args[1:] in (['run'], ['open']):
             operation['operation'] = 'run'
         elif len(args) == 3 and args[1] == 'mode' and args[2] in ('light', 'dark'):
@@ -981,6 +1010,20 @@ def execute(args: list[str]) -> int:
         return 0
     if command in ('joshua', 'wargames') and not options:
         return _launch_wargames()
+    if command == 'build':
+        selected = ' '.join(options).strip()
+        if not selected:
+            print('Usage: build <story>', file=sys.stderr)
+            return 2
+        job = _api('/code/command', body={'operation': 'build-story-start', 'story': selected})
+        cursor = 0
+        while True:
+            result = _api('/code/command', body={'operation': 'build-story-output', 'id': job['id'], 'cursor': cursor})
+            print(result.get('output', ''), end='', flush=True)
+            cursor = result['cursor']
+            if result['state'] != 'running':
+                return 0 if result['state'] == 'passed' else 1
+            time.sleep(0.4)
     if command == 'stories':
         if options:
             print('Usage: stories', file=sys.stderr)
@@ -1006,7 +1049,7 @@ def execute(args: list[str]) -> int:
         commands.update({name.casefold(): name for name in stories})
         # Preserve existing filename-stem commands as optional legacy aliases.
         commands.update({Path(entry['file']).stem.casefold(): name
-                         for name, entry in stories.items()})
+                         for name, entry in stories.items() if not entry.get('project')})
         commands.update({name.casefold(): name for name in games})
         commands['wargames'] = 'joshua'  # Catalog's legacy key is an alias, not a CLI handler.
         by_title = {entry['title'].casefold(): name for name, entry
@@ -1015,6 +1058,8 @@ def execute(args: list[str]) -> int:
             for alias in entry.get('aliases', []):
                 by_title[alias.casefold()] = name
         by_title['wargames (joshua)'] = 'joshua'
+        if 'craftu' in stories:
+            commands['story-craftmaster-university'] = 'craftu'
         name = commands.get(selected.casefold()) or by_title.get(selected.casefold())
         if name is None:
             print('Unknown game/story: ' + selected + '. Type games to see the available commands.', file=sys.stderr)
@@ -1023,10 +1068,10 @@ def execute(args: list[str]) -> int:
         return execute([name])
     # Easter egg: deliberately not listed in help, menu commands, or CLI usage.
     stories = _cli_if_catalog()
-    story_entry = stories.get(command)
+    story_entry = stories.get('craftu' if command == 'story-craftmaster-university' else command)
     if story_entry is None:
         story_entry = next((entry for entry in stories.values()
-                            if Path(entry['file']).stem == command), None)
+                            if not entry.get('project') and Path(entry['file']).stem == command), None)
     if story_entry is not None and not options:
         return _if_command(story_entry.get('command', Path(story_entry['file']).stem),
                            'play', story_entry)

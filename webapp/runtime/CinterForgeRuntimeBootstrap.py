@@ -316,7 +316,7 @@ def _app_devtools_progress(message: str) -> None:
     """One progress message to native console and persistent in-app Server Log."""
     from runtime import CinterForgeService as _CinterForgeService
     line = '[DEVTOOLS] ' + message
-    print(line, flush=True)
+    print(line, file=sys.stderr, flush=True)
     app = _CinterForgeService._server
     if app is not None and not app._stopping:
         try:
@@ -335,7 +335,7 @@ def _run_checked(command: list[str], env: dict[str, str], *, title: str,
     """
     import selectors
     from runtime import CinterForgeService as _CinterForgeService
-    print('[DEVTOOLS] ' + title, flush=True)
+    print('[DEVTOOLS] ' + title, file=sys.stderr, flush=True)
     app = _CinterForgeService._server
     def report(message: str) -> None:
         if app is not None and not app._stopping:
@@ -372,7 +372,7 @@ def _run_checked(command: list[str], env: dict[str, str], *, title: str,
         # agent/serial logs. Server Log remains a live, readable summary.
         with ((archive / 'colima-start.log').open('wb') if archive is not None
               else open(os.devnull, 'wb')) as raw_log, subprocess.Popen(
-                  command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                  command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                   env=env, bufsize=0) as process:
             assert process.stdout is not None
             with selectors.DefaultSelector() as selector:
@@ -414,7 +414,7 @@ def _run_checked(command: list[str], env: dict[str, str], *, title: str,
                             raw_log.write(chunk)
                             raw_log.flush()
                             message = chunk.decode('utf-8', errors='replace')
-                            print(message, end='', flush=True)
+                            print(message, end='', file=sys.stderr, flush=True)
                             # The native worker's stdout is not the persistent
                             # Server Log. Mirror Colima errors there so a stuck
                             # splash is diagnosable from the installed app.
@@ -423,7 +423,7 @@ def _run_checked(command: list[str], env: dict[str, str], *, title: str,
                         if time.monotonic() - last_heartbeat >= 15:
                             elapsed = int(time.monotonic() - started)
                             heartbeat = '[DEVTOOLS] WORKING ' + title + ' (' + str(elapsed) + 's)'
-                            print(heartbeat, flush=True)
+                            print(heartbeat, file=sys.stderr, flush=True)
                             report(heartbeat)
                             last_heartbeat = time.monotonic()
                     returncode = process.wait(timeout=max(1, remaining))

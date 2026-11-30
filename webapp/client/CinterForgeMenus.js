@@ -51,7 +51,8 @@ CinterForgeState.requestCodeServiceMenus = function requestCodeServiceMenus() {
   // Original source lines 2339–2351
 CinterForgeState.terminalActionEnabled = function terminalActionEnabled(kind) {
     if (kind === 'mac') return CinterForgeState.platform === 'mac';
-    if (kind === 'code') return CinterForgeState.platform !== 'mac' || (CinterForgeState.devtoolsInstalled && CinterForgeState.guestReady.size > 0);
+    // Code-OSS is a staged native web application, not a guest terminal.
+    if (kind === 'code') return true;
     if (kind === 'win') return CinterForgeState.platform === 'win' ||
       (CinterForgeState.platform === 'mac' && CinterForgeState.devtoolsInstalled && CinterForgeState.guestReady.has('win'));
     if (kind === 'linux') return CinterForgeState.platform === 'linux' ||
@@ -75,7 +76,7 @@ CinterForgeState.codeTerminalKinds = Object.freeze({
 
   // Original source lines 2360–2367
   CinterForgeState.devToolsRequestable = kind => CinterForgeState.platform === 'mac' &&
-    (kind === 'code' || kind === 'win' || kind === 'linux' ||
+    (kind === 'win' || kind === 'linux' ||
      kind === 'launcher:win' || kind === 'launcher:linux');
 
 CinterForgeState.terminalItems = function terminalItems() {
@@ -222,8 +223,15 @@ window.CinterMenuDispatch = async function(action) {
       return window.CinterTerminalNewTab(kind);
     }
     if (!CinterForgeState.codeIsActive() || !action.startsWith('code:') || !CinterForgeState.codeServiceActions.has(action)) return;
+    const command = action.slice(5);
+    // Route our registered story/theme commands through the existing Terminal
+    // extension bridge, rather than relying on stock task/debug dispatch.
+    if (['cinterforge.buildStory', 'cinterforge.debugStory', 'cinterforge.compileInform',
+         'cinterforge.toggleColorTheme'].includes(command)) {
+      return CinterForgeState.sendCodeCommand('vscode-command', {command});
+    }
     CinterForgeState.codeFrame.contentWindow?.postMessage({
-      type: 'cinterforge-codeoss-menu-run', action: action.slice(5)
+      type: 'cinterforge-codeoss-menu-run', action: command
     }, window.location.origin);
   };
 

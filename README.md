@@ -57,7 +57,7 @@ Type `craftmaster` (or `craftmaster report`) to open the CraftMaster-owned illus
 
 ### Open Code-OSS and work on local projects
 
-Type `code` to open the Code-OSS development workbench. Work with local folders and workspaces, edit and save source files, and use integrated **real** Mac, Windows or Linux shells when their execution environments are available. The editor and game experiences share one native application, without turning a terminal theme into a simulated operating system.
+Type `code` to open the Code-OSS development workbench without DevTools or a guest VM. Use `code status`, `code install`, `code update` and `code uninstall` to manage the optional native RuntimeEnv separately from the cross-platform SDK. The current RuntimeEnv publication does not yet include the headless Inform compiler toolchain. Work with local folders and workspaces, edit and save source files, and use integrated **real** Mac, Windows or Linux shells when their execution environments are available. The editor and game experiences share one native application, without turning a terminal theme into a simulated operating system.
 
 ### Build and distribute across platforms
 
@@ -129,3 +129,7 @@ CinterForge Terminal source, external game media, historical operating-system im
 ### CraftMaster Atlas editing boundary
 
 At runtime Terminal serves the same manifest-verified CraftMaster 0.2.0 Atlas/renderer/vocabulary resources from its staged dependency, and uses the existing map provider for annotations and player operations. `GET MapCapabilities.json` checks the server-issued map's actual source against the platform's Java save root and canonical world ID. `POST MapPlayers.json` uses the existing map token/origin and login checks, requires login for non-loopback player writes, serializes against the Bedrock/CraftMaster operation lock, and delegates to the verified native provider. Missing/incompatible provider resources, nonlocal worlds or busy world operations fail explicitly; no alternate NBT implementation or server is introduced.
+
+### Native RuntimeEnv iteration
+
+Server owns the independent RuntimeEnv lifecycle (`./Cinter setup runtimeenv mac`, `./Cinter build runtimeenv mac`, `./Cinter stage runtimeenv mac`). Terminal uses its ordinary `./Cinter setup mac`, `./Cinter build mac`, `./Cinter stage mac` commands. Setup uses `../Builds/CinterForgeServer/Environments/mac/arm64/RuntimeEnv.zip` if present, otherwise downloads the verified published RuntimeEnv into that exact location. Build reads the latest owner archive offline, whether built locally or downloaded, and Stage copies the verified unpacked runtime into the existing Steam TerminalState. After a local Server rebuild, ordinary Terminal Build and Stage pick up the changed archive without rerunning Setup or contacting Cloudflare for RuntimeEnv. Windows and Linux use their own platform/architecture cache paths. RuntimeEnv remains separately published; a standalone retail Terminal can acquire it using `code install`. There is no extra Terminal lifecycle target, CinterEnv change or Inform compiler migration in this drop.

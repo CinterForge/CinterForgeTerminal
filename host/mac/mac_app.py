@@ -696,17 +696,21 @@ def accept_native_ui(builds: Path, *, launcher: Path | None = None,
         follower = threading.Thread(target=follow_native, name='cinter-installed-ui-log', daemon=True)
         follower.start()
         try:
-            code = process.wait(timeout=240)
-        except subprocess.TimeoutExpired as error:
-            process.terminate()
             try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=10)
+                code = process.wait(timeout=240)
+            except subprocess.TimeoutExpired as error:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+                follower.join(timeout=10)
+                raise RuntimeError('Installed native Mac UI timed out; see ' + str(evidence)) from error
             follower.join(timeout=10)
-            raise RuntimeError('Installed native Mac UI timed out; see ' + str(evidence)) from error
-        follower.join(timeout=10)
+        finally:
+            if process.stdout is not None:
+                process.stdout.close()
     output = ''.join(messages)
     if (code or
             'TERMINAL_UI_PASS ready=1 museum=mac-plus terminal=vt100-terminal callback=native' not in output or

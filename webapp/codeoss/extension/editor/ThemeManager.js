@@ -24,11 +24,27 @@
     // Translate IFPlayer's boolean theme state into Code-OSS's concrete built-in theme.
     // Avoid writing configuration when it already matches to prevent unnecessary
     // workbench theme churn and configuration events.
-    async function applyIFPlayerTheme(dark) {
-        const desiredTheme = dark ? 'Default Dark Modern' : 'Default Light Modern';
-        const workbenchConfig = vscode.workspace.getConfiguration('workbench');
-        if (String(workbenchConfig.get('colorTheme') || '') !== desiredTheme) {
-            await workbenchConfig.update('colorTheme', desiredTheme, vscode.ConfigurationTarget.Global);
+    async function applyIFPlayerTheme(dark, preferredId) {
+        const config = vscode.workspace.getConfiguration('workbench');
+        const current = String(config.get('colorTheme') || '');
+        const themes = vscode.extensions.all.flatMap(extension =>
+            (extension.packageJSON?.contributes?.themes || []).map(theme => ({...theme,
+                extensionId: extension.id, settingsId: theme.id || theme.label})));
+        const mode = theme => dark ? ['vs-dark','hc-black'].includes(theme.uiTheme) : ['vs','hc-light'].includes(theme.uiTheme);
+        const selected = themes.find(theme => theme.settingsId === current);
+        const kind = vscode.window.activeColorTheme.kind;
+        const actualDark = kind === vscode.ColorThemeKind.Dark || kind === vscode.ColorThemeKind.HighContrast;
+        // Preserve a real user-selected theme, including the existing Inform theme.
+        if (selected && mode(selected) && actualDark === dark) return;
+        const inform = theme => /inform/i.test(String(theme.extensionId)+' '+String(theme.settingsId));
+        const preferred = themes.find(theme => theme.settingsId === preferredId && mode(theme)) ||
+            (selected && inform(selected) ? themes.find(theme => inform(theme) && mode(theme)) : null);
+        const suffix = dark ? '/dark_modern.json' : '/light_modern.json';
+        const stock = themes.find(theme => theme.extensionId === 'vscode.theme-defaults' && String(theme.path || '').endsWith(suffix));
+        const desired = preferred || (selected && mode(selected) ? selected : stock) || themes.find(theme => mode(theme));
+        if (!desired?.settingsId || String(desired.settingsId).startsWith('%')) throw new Error('No registered '+(dark?'dark':'light')+' Code-OSS theme');
+        if (current !== desired.settingsId || actualDark !== dark) {
+            await config.update('colorTheme', desired.settingsId, vscode.ConfigurationTarget.Global);
         }
     }
 

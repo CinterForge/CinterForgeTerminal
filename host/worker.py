@@ -78,6 +78,7 @@ def main(argv=None) -> int:
         except Exception as error:
             send({'id': request.get('id') if isinstance(request, dict) else None,
                   'error': {'message': str(error), 'type': type(error).__name__}})
+    print("PythonHost RPC input closed (EOF); worker exiting", file=sys.stderr, flush=True)
     return 0
 
 

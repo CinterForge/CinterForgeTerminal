@@ -942,8 +942,8 @@
         void CinterForgeState.checkCodeAssets(stamp);
         setTimeout(() => {
           if (stamp === CinterForgeState.codeLoad && !CinterForgeState.codeReady)
-            CinterForgeState.codeFailure(CinterForgeState.codeLastError || 'No ready signal from staged Code-OSS after 12 seconds');
-        }, 12500);
+            CinterForgeState.codeFailure(CinterForgeState.codeLastError || 'No ready signal from staged Code-OSS after 60 seconds');
+        }, 60500);
       }
     } else {
       const existing = tab && CinterForgeState.emulatorFrames.get(tab.key);

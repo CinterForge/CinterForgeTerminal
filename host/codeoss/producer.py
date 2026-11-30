@@ -102,7 +102,7 @@ def validate_codeoss_web(web: Path) -> None:
     scanner_output = web / "out" / "vs" / "workbench" / "services" / "extensionManagement" / "browser" / "builtinExtensionsScannerService.js"
     scanner_candidates = [scanner_output, web / "out" / "vs" / "code" / "browser" / "workbench" / "workbench.js"]
     scanner_compiled = any(
-        candidate.is_file() and "vscode-workbench-builtin-extensions" in candidate.read_text(encoding="utf-8")
+        candidate.is_file() and "CinterForge staged built-in extension inventory is empty" in candidate.read_text(encoding="utf-8")
         for candidate in scanner_candidates
     )
     if not scanner_compiled:
@@ -116,6 +116,23 @@ def validate_codeoss_web(web: Path) -> None:
         )
     if 'cinterforge.newWindowsTerminal' not in (web / 'out/vs/code/browser/workbench/workbench.js').read_text(encoding='utf-8'):
         raise RuntimeError('Compiled Code-OSS Terminal menu lacks the CinterForge command actions; rebuild through Build')
+    # Extension manifests may contain literal template syntax (for example
+    # configuration snippets). Validate that data independently, then audit
+    # only the actual HTML/bootstrap for unresolved server template tokens.
+    inventory_matches = list(re.finditer(
+        r'<meta\s+id="vscode-workbench-builtin-extensions"\s+data-settings="([^"]+)"\s*/?>',
+        text,
+    ))
+    if len(inventory_matches) != 1:
+        raise RuntimeError("Code-OSS static workbench must contain exactly one built-in inventory")
+    inventory_match = inventory_matches[0]
+    try:
+        inventory = json.loads(html.unescape(inventory_match.group(1)))
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError("Code-OSS built-in inventory JSON is invalid") from exc
+    if inventory != _staged_builtin_inventory(web):
+        raise RuntimeError("Code-OSS built-in inventory does not match staged extensions; rebuild through Build")
+    text = text[:inventory_match.start()] + text[inventory_match.end():]
     if "{{" in text:
         raise RuntimeError(f"Code - OSS static workbench has unresolved template substitutions: {workbench}")
     # The web workbench revives folderUri with URI.revive(), not URI.parse().
@@ -433,28 +450,34 @@ def _patch_codeoss_terminal_menus(source: Path) -> None:
 
 
 def _patch_builtin_extension_scanner(source: Path) -> None:
-    """Allow packaged CinterForge built-ins to be declared by the static workbench.
-
-    Upstream production Web builds inline their stock built-in extension manifests and
-    ignore the DOM manifest used by development builds.  A file:// consumer cannot
-    discover CinterForge through additionalBuiltinExtensions because that path first
-    fetches package.json from a file: URI.  Append the static DOM declarations to the
-    already-inlined stock list instead; HTTP and file:// then use the same system-
-    extension scanner and no manifest fetch is required.
-    """
+    """Use the exact staged web extension inventory, not the pre-prune compiled list."""
     target = source / "src" / "vs" / "workbench" / "services" / "extensionManagement" / "browser" / "builtinExtensionsScannerService.ts"
     if not target.is_file():
         raise RuntimeError(f"Code - OSS built-in extension scanner source is missing: {target}")
     text = target.read_text(encoding="utf-8")
-    marker = "// CINTERFORGE_STATIC_BUILTIN_EXTENSIONS_V1"
+    marker = "// CINTERFORGE_STATIC_BUILTIN_EXTENSIONS_V2"
     if marker in text:
         return
     anchor = "\t\t\t\tthis.builtinExtensionsPromises = bundledExtensions.map(async e => {"
     if anchor not in text:
         raise RuntimeError(f"Code - OSS built-in extension scanner anchor changed upstream: {target}")
-    patch = """\t\t\t\t// CINTERFORGE_STATIC_BUILTIN_EXTENSIONS_V1\n\t\t\t\t// Production Web normally ignores the DOM built-in list. CinterForge's\n\t\t\t\t// packaged extension is declared there so file:// never has to fetch a\n\t\t\t\t// package manifest before the extension host can start.\n\t\t\t\tconst cinterForgeBuiltinElement = mainWindow.document.getElementById('vscode-workbench-builtin-extensions');\n\t\t\t\tconst cinterForgeBuiltinSettings = cinterForgeBuiltinElement?.getAttribute('data-settings');\n\t\t\t\tif (cinterForgeBuiltinSettings) {\n\t\t\t\t\ttry { bundledExtensions.push(...JSON.parse(cinterForgeBuiltinSettings)); } catch { /* fail validation later if malformed */ }\n\t\t\t\t}\n\n"""
+    old_marker = "\t\t\t\t// CINTERFORGE_STATIC_BUILTIN_EXTENSIONS_V1"
+    if old_marker in text:
+        start = text.index(old_marker)
+        end = text.index(anchor, start)
+        text = text[:start] + text[end:]
+    patch = """\t\t\t\t// CINTERFORGE_STATIC_BUILTIN_EXTENSIONS_V2
+\t\t\t\tconst cinterForgeBuiltinElement = mainWindow.document.getElementById('vscode-workbench-builtin-extensions');
+\t\t\t\tconst cinterForgeBuiltinSettings = cinterForgeBuiltinElement?.getAttribute('data-settings');
+\t\t\t\tif (cinterForgeBuiltinSettings) {
+\t\t\t\t\tconst staged = JSON.parse(cinterForgeBuiltinSettings);
+\t\t\t\t\tif (!Array.isArray(staged) || !staged.length) { throw new Error('CinterForge staged built-in extension inventory is empty'); }
+\t\t\t\t\tbundledExtensions.splice(0, bundledExtensions.length, ...staged);
+\t\t\t\t}
+
+"""
     target.write_text(text.replace(anchor, patch + anchor, 1), encoding="utf-8")
-    _log("patched upstream built-in extension scanner for packaged static extensions")
+    _log("patched upstream built-in scanner to register the exact staged extension inventory")
 
 
 
@@ -1121,7 +1144,7 @@ def _is_cinterforge_runtime_extension(name: str, manifest: dict) -> bool:
     if normalized & {"programming languages", "formatters", "linters"}:
         return True
     contributes = manifest.get("contributes")
-    if isinstance(contributes, dict) and any(contributes.get(key) for key in ("languages", "grammars")):
+    if isinstance(contributes, dict) and any(contributes.get(key) for key in ("languages", "grammars", "themes", "iconThemes", "productIconThemes")):
         return True
     return False
 
@@ -1203,8 +1226,14 @@ def _prune_static_web_runtime(staging: Path) -> dict[str, int]:
             # Authored/build metadata is not consumed by the packaged extension.
             # Compiled browser entrypoints, contribution assets, grammars, themes,
             # snippets, WASM and localization remain untouched.
+            # Some authored themes or grammars may live under a directory
+            # otherwise considered source-only. Retain those contributions.
+            contributes = manifest.get("contributes") or {}
+            runtime_paths = [Path(item[field]) for kind, field in (("languages", "configuration"), ("grammars", "path"), ("themes", "path"), ("iconThemes", "path"), ("productIconThemes", "path"), ("snippets", "path"))
+                             for item in contributes.get(kind, []) if isinstance(item.get(field), str)]
             for junk in ("src", "test", "tests", "__tests__", "preview-src", ".vscode"):
-                _rmtree_generated_strict(child / junk)
+                if not any(rel.parts and rel.parts[0] == junk for rel in runtime_paths):
+                    _rmtree_generated_strict(child / junk)
             for junk_name in (
                 "package-lock.json", "tsconfig.json", "tsconfig.browser.json",
                 "tsconfig.tsbuildinfo", "tsconfig.browser.tsbuildinfo",
@@ -1514,6 +1543,48 @@ def _refresh_extension_host_csp_hash(web: Path) -> None:
         raise RuntimeError(f"Code - OSS extension-host CSP hash layout changed upstream: {iframe}")
     iframe.write_text(text.replace(hashes[0], f"'sha256-{digest}'", 1), encoding="utf-8")
 
+def _staged_builtin_inventory(web: Path) -> list[dict]:
+    """Build the scanner's records from shipped manifests and check declarative assets."""
+    records = []
+    identities = set()
+    language_ids = set()
+    theme_count = 0
+    theme_modes = set()
+    grammar_ids = set()
+    for path in sorted((web / "extensions").glob("*/package.json")):
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        if not _is_web_extension_manifest(manifest):
+            continue
+        identity = (str(manifest.get("publisher", "vscode")) + "." + str(manifest.get("name", ""))).casefold()
+        if identity in identities:
+            raise RuntimeError(f"Duplicate staged Code-OSS extension: {identity}")
+        identities.add(identity)
+        contributions = manifest.get("contributes") or {}
+        for kind, field in (("languages", "configuration"), ("grammars", "path"), ("themes", "path"), ("iconThemes", "path"), ("productIconThemes", "path"), ("snippets", "path")):
+            for contribution in contributions.get(kind, []):
+                if kind == "languages":
+                    language_ids.add(contribution.get("id"))
+                elif kind == "grammars":
+                    grammar_ids.add(contribution.get("language"))
+                elif kind == "themes":
+                    theme_count += 1
+                    theme_modes.add(contribution.get("uiTheme"))
+                rel = contribution.get(field)
+                if not rel:
+                    continue
+                target = (path.parent / rel).resolve()
+                if not target.is_relative_to(path.parent.resolve()) or not target.is_file():
+                    raise RuntimeError(f"Code-OSS missing {kind} contribution: {path.parent.name}:{rel}")
+        catalog = path.parent / "package.nls.json"
+        nls = json.loads(catalog.read_text(encoding="utf-8")) if catalog.is_file() else {}
+        records.append({"extensionPath": path.parent.name, "packageJSON": manifest, "packageNLS": nls})
+    required = {"json", "jsonc", "javascript", "python", "html", "inform7", "inform6", "zil"}
+    if (not required <= language_ids or not required <= grammar_ids or
+            not theme_modes.intersection({"vs-dark", "hc-black"}) or not theme_modes.intersection({"vs", "hc-light"})):
+        raise RuntimeError(f"Code-OSS staged languages/grammars/themes incomplete: languages={sorted(required-language_ids)} grammars={sorted(required-grammar_ids)} themes={theme_count}")
+    return records
+
+
 def _render_static_workbench(web: Path) -> None:
     """Turn upstream's server-rendered workbench template into our static page."""
     workbench = web / "out" / "vs" / "code" / "browser" / "workbench" / "workbench.html"
@@ -1536,11 +1607,7 @@ def _render_static_workbench(web: Path) -> None:
             except (OSError, json.JSONDecodeError) as exc:
                 raise RuntimeError(f"Invalid staged Code - OSS extension manifest: {manifest_path}") from exc
             staged_manifests[extension_dir] = manifest
-            if _is_web_extension_manifest(manifest) and extension_dir.name == "cinterforge-if":
-                # Stock Code - OSS built-ins are discovered by Code itself. Only
-                # CinterForge's external web extension belongs in the additional
-                # built-in list; duplicating stock extensions causes noisy duplicate
-                # discovery and risks duplicate activation.
+            if _is_web_extension_manifest(manifest):
                 builtin_extension_paths.append("../../../../../extensions/" + extension_dir.name)
 
     # The static REH workbench does not receive the desktop product bootstrap
@@ -1610,11 +1677,8 @@ def _render_static_workbench(web: Path) -> None:
     cinterforge_manifest = staged_manifests.get(extension_root / "cinterforge-if")
     if not isinstance(cinterforge_manifest, dict):
         raise RuntimeError("CinterForge staged extension manifest is missing before static workbench rendering")
-    # Match the proven maintainer Web artifact: only CinterForge's external
-    # extension is supplied through the static DOM. Stock Code - OSS extensions
-    # (including github-authentication) remain owned by the compiled production
-    # scanner's bundled list; duplicating them here masks stale compiled products.
-    builtin_dom = [{"extensionPath": "cinterforge-if", "packageJSON": cinterforge_manifest, "packageNLS": {}}]
+    # One inventory replaces the compiled list: no pruned or duplicate extensions.
+    builtin_dom = _staged_builtin_inventory(web)
     dynamic_extensions = (
         "<meta id=\"vscode-workbench-builtin-extensions\" data-settings=\""
         + html.escape(json.dumps(builtin_dom, separators=(",", ":")), quote=True)
