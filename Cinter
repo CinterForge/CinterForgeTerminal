@@ -352,7 +352,19 @@ def _reboot_running_terminal(component: str) -> int:
 
 
 def _runtime_environment_for_apps(phase: str, targets: tuple[str, ...]) -> None:
-    """Use the Server-owned runtime in the existing application lifecycle."""
+    """Install the independent Server RuntimeEnv only for this native host.
+
+    Cross-built Terminal applications do not contain RuntimeEnv. Their native
+    hosts acquire it independently (code install). Extracting Linux's archive
+    onto a case-insensitive Mac volume loses distinct terminfo files.
+    """
+    native = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}.get(platform.system())
+    foreign = tuple(target for target in targets if target != native)
+    if foreign:
+        print('[RuntimeEnv] Independent native installation on target host: ' + ', '.join(foreign), flush=True)
+    targets = tuple(target for target in targets if target == native)
+    if not targets:
+        return
     if str(REPO / 'webapp') not in sys.path:
         sys.path.insert(0, str(REPO / 'webapp'))
     from runtime.CinterForgeDevTools import (prepare_runtime_environment,
@@ -367,7 +379,7 @@ def _runtime_environment_for_apps(phase: str, targets: tuple[str, ...]) -> None:
             build_runtime_environment(BUILDS, target)
         elif phase in ('stage', 'test'):
             root = stage_runtime_environment(BUILDS, state, target, verify_only=phase == 'test')
-            if phase == 'test' and target == {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}.get(platform.system()):
+            if phase == 'test':
                 from host.lifecycle.test import verify_staged_runtime_environment
                 verify_staged_runtime_environment(root, target)
         else:

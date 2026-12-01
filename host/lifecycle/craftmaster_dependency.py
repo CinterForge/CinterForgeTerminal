@@ -236,7 +236,7 @@ def acquire_published_craftmaster(builds: Path, targets: tuple[str, ...]) -> Non
             candidate = scratch / 'Stage'
             candidate.mkdir()
             _extract_published_stage(archive, candidate)
-            staged_craftmaster(builds, target, candidate=candidate)
+            staged_craftmaster(builds, target, candidate=candidate, verify_download=True)
             manifest = candidate / 'manifest.json'
             if json.loads(manifest.read_text('utf-8')).get('version') != entry['version']:
                 raise RuntimeError('Published CraftMaster Stage version mismatch')
@@ -671,15 +671,17 @@ def _source_roots(builds: Path) -> tuple[Path, Path]:
     return tuple(dependency_source(builds, name) for name in SOURCES)
 
 
-def _mac_lifecycle(builds: Path, action: str) -> None:
+def _host_lifecycle(builds: Path, action: str, target: str = 'mac') -> None:
     source, leveldb = _source_roots(builds)
-    if platform.system() != 'Darwin':
+    if target not in TARGETS:
+        raise ValueError('Unexpected CraftMaster host platform: ' + target)
+    if action != 'stage' and (target != 'mac' or platform.system() != 'Darwin'):
         raise RuntimeError('Mac CraftMaster native target requires Xcode/macOS')
     env = dict(_host_environment(builds),
                CINTER_LEVELDB_SOURCE=str(leveldb), CINTER_CRAFTMASTER_SKIP_WORLD_SETUP='1')
     from host.lifecycle.setup_progress import progress_step
-    with progress_step('CraftMaster mac ' + action, prefix='[CRAFTMASTER]'):
-        subprocess.run([sys.executable, '-B', str(source / 'Cinter'), action, 'mac'],
+    with progress_step('CraftMaster ' + target + ' ' + action + ' (host)', prefix='[CRAFTMASTER]'):
+        subprocess.run([sys.executable, '-B', str(source / 'Cinter'), action, target],
                        cwd=source, env=env, check=True)
 
 
@@ -727,6 +729,10 @@ def _guest_lifecycle(builds: Path, action: str, target: str, *, docker: str | No
     """
     if target not in ('linux', 'win'):
         raise ValueError('Unexpected CraftMaster guest platform: ' + target)
+    if action == 'stage':
+        if acceptance is not None or test_python is not None:
+            raise RuntimeError('Guest acceptance inputs are only valid for Test')
+        return _host_lifecycle(builds, action, target)
     source, leveldb = _source_roots(builds)
     if action in ('setup', 'build'):
         # Data acquisition and mapping generation are host-owned, respectively
@@ -885,7 +891,7 @@ def setup_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
         if target == 'mac':
             if guest:
                 raise RuntimeError('Mac CraftMaster cannot compile in the Linux guest')
-            _mac_lifecycle(builds, 'setup')
+            _host_lifecycle(builds, 'setup')
         else:
             if not guest:
                 raise RuntimeError('Linux/Windows CraftMaster Setup requires the managed AMD64 guest')
@@ -976,8 +982,11 @@ def build_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
         # Build and internal Stage are delegated to the owner. Terminal's
         # public Stage later installs only the completed Terminal application.
         for action in ('build', 'stage'):
-            if target == 'mac':
-                _mac_lifecycle(builds, action)
+            # Stage is platform-independent assembly of completed Build outputs.
+            # Keep file copies and directory replacement on the filesystem owner,
+            # not across the emulated guest's host bind mounts.
+            if target == 'mac' or action == 'stage':
+                _host_lifecycle(builds, action, target)
             else:
                 _guest_lifecycle(builds, action, target, docker=docker)
         if target == 'win':
@@ -990,8 +999,9 @@ def build_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
         print('[CRAFTMASTER BUILD] PASS new native target ' + target, flush=True)
 
 
-def staged_craftmaster(builds: Path, target: str, *, candidate: Path | None = None) -> Path:
-    """Verify the identical native Stage layout for local or published output."""
+def staged_craftmaster(builds: Path, target: str, *, candidate: Path | None = None,
+                       verify_download: bool = False) -> Path:
+    """Locate the owner Stage. Full byte verification belongs to download/assembly."""
     if target not in TARGETS:
         raise ValueError('Unsupported CraftMaster target: ' + target)
     if candidate is None and not _local_craftmaster(builds):
@@ -1020,30 +1030,25 @@ def staged_craftmaster(builds: Path, target: str, *, candidate: Path | None = No
                     'data/bedrock_testgrounds/scripts/main.js', 'data/BedrockReport/views/BedrockReport.html',
                     'data/BedrockReport/client/minecraft/CinterForgeBedrockReport.js'} <= set(files):
                 raise RuntimeError('Stage lacks restored Bedrock mappings or the Java publication installer; rebuild CraftMaster')
-            expected = {'manifest.json', *files}
-            # Re-evaluate the manifest and all file bytes, not merely a receipt
-            # or directory existence. Never accept symlinks or extra files.
-            observed = set()
-            for item in root.rglob('*'):
-                if item.is_symlink():
-                    raise RuntimeError('Stage contains a symlink: ' + str(item))
-                if item.is_file():
-                    observed.add(item.relative_to(root).as_posix())
-                elif not item.is_dir():
-                    raise RuntimeError('Stage contains a nonregular entry')
-            if observed != expected and not (candidate is None and observed == expected | {'publication.json'}):
-                raise RuntimeError('Stage inventory differs from manifest')
-            for name, digest in files.items():
-                relative = Path(name)
-                if (not isinstance(name, str) or not name or relative.is_absolute()
-                        or '..' in relative.parts or '\\' in name or
-                        not isinstance(digest, str) or len(digest) != 64):
-                    raise RuntimeError('Unsafe Stage file member: ' + str(name))
-                file = root / relative
-                if not file.is_file() or _digest(file) != digest:
-                    raise RuntimeError('Stage file hash mismatch: ' + name)
+            # The owner manifest defines the payload. Finder metadata, Python
+            # caches and other unlisted entries are not distribution inputs.
+            # Only fresh archive extraction needs an exact inventory audit.
+            if verify_download:
+                expected = {'manifest.json', *files}
+                observed = set()
+                for item in root.rglob('*'):
+                    if item.is_symlink() or not (item.is_file() or item.is_dir()):
+                        raise RuntimeError('Unsafe downloaded Stage entry: ' + str(item))
+                    if item.is_file():
+                        observed.add(item.relative_to(root).as_posix())
+                if observed != expected:
+                    raise RuntimeError('Downloaded Stage inventory differs from manifest')
+                for name, file in craftmaster_stage_files(root, files).items():
+                    if name != 'manifest.json' and _digest(file) != files[name]:
+                        raise RuntimeError('Stage file hash mismatch: ' + name)
             binary = root / 'bin' / ('CinterForgeCraftMaster.exe' if target == 'win' else 'CinterForgeCraftMaster')
-            if not binary.is_file() or binary.stat().st_size < 1024 or binary.relative_to(root).as_posix() not in files:
+            if (binary.is_symlink() or binary.parent.is_symlink() or not binary.is_file()
+                    or binary.stat().st_size < 1024 or binary.relative_to(root).as_posix() not in files):
                 raise RuntimeError('CraftMaster binary missing from Stage receipt')
             if target != 'win' and os.name != 'nt' and not os.access(binary, os.X_OK):
                 raise RuntimeError('CraftMaster Unix executable permissions missing')
@@ -1061,6 +1066,30 @@ def staged_craftmaster(builds: Path, target: str, *, candidate: Path | None = No
                        'Run the owning local Build or Terminal Setup for published artifacts. '
                        + '; '.join(problems))
 
+
+
+def craftmaster_stage_files(root: Path, files: dict | None = None) -> dict[str, Path]:
+    """Enumerate declared payload members, never walk the owner Stage tree."""
+    manifest = root / 'manifest.json'
+    if manifest.is_symlink() or not manifest.is_file():
+        raise RuntimeError('Missing regular CraftMaster Stage manifest')
+    if files is None:
+        files = json.loads(manifest.read_text('utf-8')).get('files')
+    if not isinstance(files, dict) or not files:
+        raise RuntimeError('Stage has no file inventory')
+    result = {'manifest.json': manifest}
+    for name, digest in files.items():
+        if (not isinstance(name, str) or not name or '\\' in name or ':' in name
+                or any(part in ('', '.', '..') for part in name.split('/'))
+                or name.split('/')[0] not in ('bin', 'data')
+                or not isinstance(digest, str) or len(digest) != 64
+                or any(ch not in '0123456789abcdef' for ch in digest)):
+            raise RuntimeError('Unsafe Stage file member: ' + str(name))
+        file = root / name
+        if not file.is_file() or file.resolve() != file.absolute():
+            raise RuntimeError('Missing or linked declared Stage member: ' + name)
+        result[name] = file
+    return result
 
 
 def _windows_runtime_root(builds: Path) -> Path:
@@ -1177,6 +1206,7 @@ def craftmaster_minecraft_files(data: Path) -> dict[str, Path]:
         raise RuntimeError('CraftMaster Stage lacks the required Bedrock hosting interface: '
                            + ', '.join(sorted(required - exports))
                            + '; rebuild the local owner or publish an updated CraftMaster package')
+    declared = json.loads((data.parent / 'manifest.json').read_text('utf-8'))['files']
     files = {'runtime/' + name: data / name for name in (
         'CinterForgeBedrockAccess.py', 'CinterForgeBedrockProperties.py')}
     # Use the actual owner report, not a second authored desktop copy.
@@ -1188,14 +1218,20 @@ def craftmaster_minecraft_files(data: Path) -> dict[str, Path]:
     for pack in ('bedrock_status_bridge', 'bedrock_terminal_resources', 'bedrock_testgrounds'):
         if not (data / pack / 'manifest.json').is_file():
             raise RuntimeError('CraftMaster Stage missing ' + pack)
-        files.update({p.relative_to(data).as_posix(): p for p in (data / pack).rglob('*') if p.is_file()})
+        prefix = 'data/' + pack + '/'
+        members = {name: digest for name, digest in declared.items() if name.startswith(prefix)}
+        if prefix + 'manifest.json' not in members:
+            raise RuntimeError('CraftMaster Stage manifest missing ' + pack)
+        files.update({name.removeprefix('data/'): source
+                      for name, source in craftmaster_stage_files(data.parent, members).items()
+                      if name != 'manifest.json'})
     return files
 
 def packaged_craftmaster_assets(builds: Path, target: str, prefix: str) -> dict[str, Path]:
     """Return prevalidated regular files for Terminal Build's existing inventory."""
     stage = staged_craftmaster(builds, target)
-    assets = {prefix + '/' + file.relative_to(stage).as_posix(): file
-              for file in sorted(stage.rglob('*')) if file.is_file()}
+    assets = {prefix + '/' + name: file
+              for name, file in craftmaster_stage_files(stage).items()}
     if target == 'win':
         root, files = _verified_windows_runtime(builds, stage / 'bin/CinterForgeCraftMaster.exe')
         assets[prefix + '/windows-runtime.json'] = root / 'manifest.json'

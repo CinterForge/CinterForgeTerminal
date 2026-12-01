@@ -237,7 +237,7 @@ def _stage_complete_resources(builds: Path, app: Path) -> None:
     # Copy its verified, *unsigned* native Mac closure into the actual app
     # before codesign. Never leave a previous signed CraftMaster executable
     # or obsolete data member behind when reconciling a reused .app directory.
-    from host.lifecycle.craftmaster_dependency import (staged_craftmaster,
+    from host.lifecycle.craftmaster_dependency import (staged_craftmaster, craftmaster_stage_files,
                                                         verify_embedded_craftmaster)
     craftmaster_stage = staged_craftmaster(builds, 'mac')
     embedded_craftmaster = payload / 'CinterForgeCraftMaster/mac'
@@ -247,7 +247,10 @@ def _stage_complete_resources(builds: Path, app: Path) -> None:
         if not embedded_craftmaster.is_dir():
             raise RuntimeError('Embedded CraftMaster path is not a directory')
         shutil.rmtree(embedded_craftmaster)
-    _copy_runtime_tree(craftmaster_stage, embedded_craftmaster)
+    for name, source in craftmaster_stage_files(craftmaster_stage).items():
+        destination = embedded_craftmaster / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
     verify_embedded_craftmaster(app, 'mac')
     # Build uses the already-provisioned Code-OSS Web tree but must package
     # CURRENT authored extension source. Setup's verified upstream build cache
