@@ -87,6 +87,10 @@ CRAFTMASTER_HELP = '''craftmaster [command|world]
   craftmaster                   Open the Java and Bedrock worlds report
   craftmaster report            Open the same report
   craftmaster <world>           Convert a Java world and open its live map
+  craftmaster setup content local|interserver|beta|release
+                                Verify and install published University content
+  craftmaster publish content local|interserver|beta|release
+                                Build and distribute authored University content
   craftmaster help              Show these commands
   java help                     Java server commands
   bedrock help                  Bedrock server commands
@@ -595,6 +599,50 @@ def _packaged_craftmaster() -> Path:
     return binary
 
 
+def _craftmaster_content_command(action, target):
+    from runtime import CinterForgeDevTools as devtools
+    if not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}',target):
+        raise ValueError('Invalid content distribution target')
+    if action=='publish':
+        builds=devtools._devtools_builds_root()
+        repo=builds.parent/'cinterforge-craftmaster'
+        launcher=repo/'Cinter'
+        if launcher.is_symlink() or not launcher.is_file():
+            raise RuntimeError('Select the CraftMaster authoring checkout beside Builds')
+        env=dict(os.environ,CINTER_BUILDS_ROOT=str(builds),PYTHONDONTWRITEBYTECODE='1')
+        # Guest PTYs have a managed HOME; use the actual selected user's existing config.
+        from runtime.assets import CinterForgeAssetCloudflare as cloudflare
+        config=cloudflare._config_path()
+        if config.is_file(): env['CINTERFORGE_CLOUDFLARE_CONFIG']=str(config)
+        return subprocess.call([sys.executable,'-B',str(launcher),action,'content',target],cwd=str(repo),env=env)
+    state=Path(os.environ.get('CINTER_TERMINAL_STATE_ROOT',''))
+    if not state.is_absolute() or state.resolve()!=state or not state.is_dir():
+        raise RuntimeError('Missing trusted Terminal state root')
+    engine=_packaged_craftmaster().parent.parent/'data'
+    manifest=json.loads((engine.parent/'manifest.json').read_text('utf-8'))
+    for name in ('minecraft_data.py','world_artifacts.py','craftu_construct.py','java_server.py'):
+        file=engine/name
+        if file.is_symlink() or hashlib.sha256(file.read_bytes()).hexdigest()!=manifest['files'].get('data/'+name):
+            raise RuntimeError('Packaged content installer integrity failure: '+name)
+    local_directory=''; url=''
+    if target=='local':
+        # Prefer the local copy in Terminal state; otherwise read an explicitly selected Assets library.
+        directory=state/'Assets/CraftUContent'
+        if not (directory/'catalog.json').is_file():
+            try: directory=_assets_root_for_session()/'CraftUContent'
+            except RuntimeError: pass
+        local_directory=str(directory)
+    elif target not in ('beta','release'):
+        url=os.environ.get('CINTER_CRAFTMASTER_INTERSERVER_URL','')
+        if not url:
+            from runtime.assets import CinterForgeAssetCloudflare as cloudflare
+            config=cloudflare._config_path()
+            entry=json.loads(config.read_text('utf-8')).get('deployments',{}).get(target,{}) if config.is_file() else {}
+            host=entry.get('publicHost') or entry.get('host')
+            if isinstance(host,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,252}',host): url='https://'+host
+    return subprocess.call([sys.executable,'-B',str(engine/'minecraft_data.py'),'setup-content',str(state),target,local_directory,url])
+
+
 def _bedrock_request_with_progress(world_name: str, path: str, body: dict) -> dict:
     """Stream conversion/download status while the host creates the Bedrock tab.
 
@@ -771,6 +819,11 @@ def execute(args: list[str]) -> int:
         if args[1:] in (['help'], ['--help'], ['-h']):
             print(CRAFTMASTER_HELP)
             return 0
+        if len(args)>=3 and args[1] in ('setup','publish') and args[2]=='content':
+            if len(args)!=4:
+                print('Usage: craftmaster setup|publish content local|interserver|beta|release',file=sys.stderr)
+                return 2
+            return _craftmaster_content_command(args[1],args[3])
         # A world name opens the native incremental conversion and its live
         # Zoomify map in a separate tab. Retain the original CLI passthrough
         # for flags and subcommands such as worlds, players and convert.
