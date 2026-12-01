@@ -471,62 +471,11 @@ def server_test_fixture(builds: Path) -> tuple[Path, dict]:
     return root, receipt
 
 
-def read_native_test_fixture_receipt(path: Path) -> dict:
-    """Read the native-install binding; never promote an unverified snapshot."""
-    repair = 'run ./Cinter setup testgrounds (world-only Setup)'
-    if path.is_symlink() or not path.is_file():
-        raise RuntimeError('TestGrounds fixture receipt missing; ' + repair)
-    receipt = json.loads(path.read_text('utf-8'))
-    entry = receipt.get('catalog_entry')
-    if (receipt.get('schema') != 'cinterforge.terminal.server-fixture.v1' or
-            receipt.get('name') != SERVER_TEST_NAME or receipt.get('channel') != 'beta' or
-            not isinstance(entry, dict) or not entry.get('folder') or not entry.get('sha256') or
-            receipt.get('source') != 'beta publication ' + str(entry['sha256']) or
-            not isinstance(receipt.get('installed_java'), str) or not receipt['installed_java']):
-        raise RuntimeError('TestGrounds native install receipt missing or outdated; ' + repair)
-    return receipt
-
-
-class NativeTestGroundsMismatch(RuntimeError):
-    """The native playable save no longer matches the published fixture."""
-
-
-def _verify_installed_testgrounds(artifacts, installed: Path, entry: dict, receipt: dict) -> None:
-    """Bind the Setup snapshot to the existing verified native publication.
-
-    Compare publisher hashes, not the possibly played Java save's current bytes.
-    Neither this check nor a receipt upgrade replaces local gameplay.
-    """
-    publication_path = installed / artifacts.INSTALL_RECEIPT
-    manifest_path = installed / artifacts.PACKAGE_MANIFEST
-    for path in (publication_path, manifest_path):
-        if (not path.is_file() or any(p.is_symlink() for p in (path, *path.parents))):
-            raise RuntimeError('Installed beta TestGrounds artifact missing or linked: ' + str(path))
-    publication = json.loads(publication_path.read_text('utf-8'))
-    manifest = json.loads(manifest_path.read_text('utf-8'))
-    export = manifest.get('conversion_export', SERVER_TEST_NAME)
-    if export not in (SERVER_TEST_NAME, installed.name):
-        raise RuntimeError('Invalid published TestGrounds conversion export name: ' + str(export))
-    archive = installed / 'CinterForge/Worlds' / export / (export + '.mcworld')
-    if (not archive.is_file() or any(p.is_symlink() for p in (archive, *archive.parents))):
-        raise RuntimeError('Installed beta TestGrounds archive missing or linked: ' + str(archive))
-    record = manifest.get('files', {}).get(archive.relative_to(installed).as_posix(), {})
-    if (publication.get('schema') != 'cinterforge.craftmaster.java-install.v1' or
-            publication.get('world') != SERVER_TEST_NAME or publication.get('channel') != 'beta' or
-            publication.get('folder') != entry['folder'] or publication.get('sha256') != entry['sha256'] or
-            publication.get('java_files') != receipt['java_files'] or
-            manifest.get('schema') != 'cinterforge.craftmaster.java-package.v1' or
-            manifest.get('world') != SERVER_TEST_NAME or manifest.get('folder') != entry['folder'] or
-            record.get('sha256') != receipt['mcworld_sha256'] or
-            _digest(archive) != receipt['mcworld_sha256']):
-        raise NativeTestGroundsMismatch('Installed beta TestGrounds does not match the verified fixture: ' + str(installed))
-
-
 def prepare_server_test_fixture(builds: Path, *, require_native: bool = False) -> None:
-    """Acquire the verified beta smoke world; ordinary Setup preserves played saves.
+    """Acquire the published disposable fixture; ordinary Setup never touches saves.
 
-    The immutable snapshot is still required. Explicit world-only Setup and
-    native acceptance remain strict about the installed publication binding.
+    Explicit world-only Setup may still install the requested playable world,
+    using the owner's normal preservation policy. Test does not depend on it.
     """
     artifacts = _world_artifacts(builds)
     print('[SERVER FIXTURE] Checking beta ' + SERVER_TEST_NAME, flush=True)
@@ -540,32 +489,15 @@ def prepare_server_test_fixture(builds: Path, *, require_native: bool = False) -
     except (OSError, ValueError, RuntimeError, KeyError):
         pass
     else:
-        installed = _host_saves_root(builds) / entry['folder']
-        if (receipt['source'] == provenance and
-                artifacts.installed_world_current(installed, entry, allow_exact_local=True)):
-            try:
-                _verify_installed_testgrounds(artifacts, installed, entry, receipt)
-            except NativeTestGroundsMismatch as error:
-                if require_native:
-                    raise
-                # The verified snapshot is current, but a developer may have
-                # reconverted the native world. Do not overwrite its export,
-                # alter its receipts, or certify the changed save for Test.
-                print('[SERVER FIXTURE] WARNING: ' + str(error), flush=True)
-                print('[SERVER FIXTURE] Preserving local save; reusing verified cached snapshot. '
-                      'Native Bedrock Test requires a matching publication.', flush=True)
-                return
-            # Older Setup snapshots have the verified Java and MCWorld bytes
-            # but no binding to the actual native install. Only upgrade when
-            # the existing native publication independently matches them.
-            binding = {'catalog_entry': entry, 'installed_java': str(installed.resolve())}
-            if any(receipt.get(key) != value for key, value in binding.items()):
-                receipt.update(binding)
-                with tempfile.TemporaryDirectory(prefix='Receipt-', dir=root.parent) as temp:
-                    updated = Path(temp) / 'fixture.json'
-                    updated.write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-                    os.replace(updated, root / 'fixture.json')
-                print('[SERVER FIXTURE] Upgraded existing verified native install binding', flush=True)
+        if receipt['source'] == provenance:
+            if receipt.get('catalog_entry') != entry:
+                receipt['catalog_entry'] = entry
+                pending = root / 'fixture.json.part'
+                pending.write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+                os.replace(pending, root / 'fixture.json')
+            if require_native:
+                artifacts.install_catalog_world(_host_saves_root(builds), SERVER_TEST_NAME,
+                                                entry, 'beta', report=lambda line: print(line, flush=True))
             print('[SERVER FIXTURE] Reusing verified ' + str(root) + ' (' + provenance + ')', flush=True)
             return
     root = builds / 'Acceptance/CinterForgeTerminal/TestGrounds'
@@ -585,32 +517,24 @@ def prepare_server_test_fixture(builds: Path, *, require_native: bool = False) -
         record = manifest['files'].get(archive.relative_to(world).as_posix())
         if not record or not archive.is_file() or _digest(archive) != record['sha256']:
             raise RuntimeError('Published TestGrounds lacks its verified Bedrock conversion')
-        # Install the same verified publication in the normal native Java saves
-        # directory. Test and the installed app must resolve the same source.
-        installed = artifacts.install_catalog_world(
-            _host_saves_root(builds), SERVER_TEST_NAME, entry, 'beta',
-            report=lambda line: print(line, flush=True),
-            download=lambda target: shutil.copy2(package, target))
-        selected = (world, archive, artifacts.java_content_hashes(world), record['sha256'], provenance)
-        world, archive, files, digest, provenance = selected
-        _verify_installed_testgrounds(artifacts, installed, entry,
-                                     {'java_files': files, 'mcworld_sha256': digest})
-        print('[SERVER FIXTURE] Copying verified Java and Bedrock saves: ' + provenance, flush=True)
+        files = artifacts.java_content_hashes(world)
         for relative in files:
             target = pending / 'Java' / artifacts.safe_member(relative)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(world / relative, target)
         shutil.copy2(archive, pending / 'TestGrounds.mcworld')
         if (artifacts.java_content_hashes(pending / 'Java') != files or
-                _digest(pending / 'TestGrounds.mcworld') != digest):
+                _digest(pending / 'TestGrounds.mcworld') != record['sha256']):
             raise RuntimeError('Server fixture source changed during copy')
         (pending / 'fixture.json').write_text(json.dumps({
             'schema': 'cinterforge.terminal.server-fixture.v1', 'name': SERVER_TEST_NAME,
-            'source': provenance, 'channel': 'beta', 'java_files': files, 'mcworld_sha256': digest,
-            'catalog_entry': entry, 'installed_java': str(installed.resolve()),
+            'source': provenance, 'channel': 'beta', 'java_files': files,
+            'mcworld_sha256': record['sha256'], 'catalog_entry': entry,
         }, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+        if require_native:
+            artifacts.install_catalog_world(_host_saves_root(builds), SERVER_TEST_NAME, entry, 'beta',
+                report=lambda line: print(line, flush=True), download=lambda target: shutil.copy2(package, target))
         if root.exists():
-            # Only replace this generated snapshot, never the source save.
             retired = Path(temp) / 'Retired'
             root.rename(retired)
             try:
@@ -622,6 +546,7 @@ def prepare_server_test_fixture(builds: Path, *, require_native: bool = False) -
             pending.rename(root)
     server_test_fixture(builds)
     print('[SERVER FIXTURE] Verified reusable snapshot: ' + str(root), flush=True)
+
 
 def setup_receipts_present(builds: Path, targets: tuple[str, ...]) -> bool:
     """Ask the owning lifecycle to validate current shared data hashes.
@@ -885,6 +810,9 @@ def setup_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
                     arch=owner.native_target()[1] if target == 'mac' else 'x64',
                     offline=(target == 'mac'), setup_mac_builds=builds if target == 'mac' else None)
         return
+    if setup_receipts_present(builds, targets):
+        print('[CRAFTMASTER SETUP] CURRENT owner Setup: ' + ", ".join(targets), flush=True)
+        return
     for target in targets:
         if target not in TARGETS:
             raise ValueError('Unknown CraftMaster target: ' + target)
@@ -917,7 +845,7 @@ def setup_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
 
 def build_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
                       docker: str | None = None) -> None:
-    """Build changed local native dependencies; never compile a published product."""
+    """Reuse owner outputs; bootstrap only missing local native dependencies."""
     if not _local_craftmaster(builds):
         identities = craftmaster_source_identity(builds, setup=True)
         for target in targets:
@@ -934,69 +862,50 @@ def build_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
             print('[CRAFTMASTER BUILD] Using verified published ' + target + ': ' + str(stage), flush=True)
         return
     owner_root = builds / 'CinterForgeCraftMaster'
-    receipt_root = builds / 'CinterForgeTerminal/Dependencies/CraftMaster'
-    receipt_root.mkdir(parents=True, exist_ok=True)
-    sources = craftmaster_source_identity(builds)
     for target in targets:
         if target not in TARGETS:
             raise ValueError('Unknown CraftMaster target: ' + target)
-        receipt = receipt_root / ('build-' + target + '.json')
-        if receipt.is_symlink():
-            raise RuntimeError('Unsafe dependency receipt: ' + str(receipt))
-        setup = owner_root / 'Setup' / (target + '.json')
-        # Require the owner Setup and record the existing Terminal Setup
-        # fingerprint, including the verified toolchain closure. A changed
-        # setup, source revision or wrapper invalidates the prior reuse gate.
-        scopes = ('win', 'all') if target == 'win' else ('all',)
-        cache = next((builds / 'Intermediates/CinterForgeTerminal/SetupCache' / (scope + '.json')
-                      for scope in scopes if (builds / 'Intermediates/CinterForgeTerminal/SetupCache' / (scope + '.json')).is_file()), None)
-        if not setup.is_file() or cache is None:
-            raise RuntimeError('CraftMaster requires successful Terminal Setup for ' + target)
-        setup_cache = json.loads(cache.read_text(encoding='utf-8'))
-        if setup_cache.get('craftmaster_sources') != craftmaster_source_identity(builds, setup=True):
-            raise RuntimeError('CraftMaster local source selection changed after Setup; rerun Terminal Setup')
-        inputs = {'sources': sources, 'setup_sha256': _digest(setup),
-                  'terminal_setup_sha256': _digest(cache), 'integration_sha256': _digest(Path(__file__))}
-
-        def record():
-            stage = staged_craftmaster(builds, target)
-            built = owner_root / 'Build' / target / 'receipt.json'
-            result = {'inputs': inputs, 'build_sha256': _digest(built),
-                      'stage_sha256': _digest(stage / 'manifest.json')}
-            if target == 'win':
-                runtime, _ = _verified_windows_runtime(builds, stage / 'bin/CinterForgeCraftMaster.exe')
-                result['windows_runtime_sha256'] = _digest(runtime / 'manifest.json')
-            return result
-
-        if receipt.is_file():
-            try:
-                if json.loads(receipt.read_text(encoding='utf-8')) == record():
-                    print('[CRAFTMASTER BUILD] CURRENT ' + target + ': verified dependency outputs', flush=True)
-                    continue
-            except (OSError, ValueError, KeyError, RuntimeError):
-                pass
-        print('[CRAFTMASTER BUILD] DIRTY ' + target + ': source, inputs or outputs changed', flush=True)
-        if not setup_receipts_present(builds, (target,)):
-            raise RuntimeError('CraftMaster owner Setup is no longer current for ' + target)
-        receipt.unlink(missing_ok=True)
-        # Build and internal Stage are delegated to the owner. Terminal's
-        # public Stage later installs only the completed Terminal application.
-        for action in ('build', 'stage'):
-            # Stage is platform-independent assembly of completed Build outputs.
-            # Keep file copies and directory replacement on the filesystem owner,
-            # not across the emulated guest's host bind mounts.
-            if target == 'mac' or action == 'stage':
-                _host_lifecycle(builds, action, target)
+        # The owner Build receipt is authoritative, not Terminal's Setup
+        # timestamp, source metadata, or integration implementation. A local
+        # CraftMaster source change must be built by its owning lifecycle.
+        # Bootstrap missing owner outputs only; a newer owner Build restages
+        # without running the compiler again.
+        built = owner_root / 'Build' / target / 'receipt.json'
+        try:
+            build = json.loads(built.read_text(encoding='utf-8'))
+            binary = built.parent / ('CinterForgeCraftMaster.exe' if target == 'win' else 'CinterForgeCraftMaster')
+            if (build.get('schema') != 'cinterforge.craftmaster.build.v2' or
+                    build.get('platform') != target or build.get('filename') != binary.name or
+                    not isinstance(build.get('resources'), dict) or
+                    binary.stat().st_size != build.get('bytes') or _digest(binary) != build.get('sha256')):
+                raise RuntimeError('Missing or incomplete owner Build')
+        except (OSError, ValueError, RuntimeError, TypeError):
+            if not setup_receipts_present(builds, (target,)):
+                raise RuntimeError('CraftMaster owner Setup is required for ' + target)
+            print('[CRAFTMASTER BUILD] Missing owner Build ' + target + '; bootstrapping', flush=True)
+            if target == 'mac':
+                _host_lifecycle(builds, 'build', target)
             else:
-                _guest_lifecycle(builds, action, target, docker=docker)
+                _guest_lifecycle(builds, 'build', target, docker=docker)
+            build = json.loads(built.read_text(encoding='utf-8'))
+        expected = {'data/' + name: digest for name, digest in build['resources'].items()}
+        expected['bin/' + build['filename']] = build['sha256']
+        expected.update({'bin/' + name: digest for name, digest in build.get('runtime_dlls', {}).items()})
+        try:
+            stage = staged_craftmaster(builds, target)
+            manifest = json.loads((stage / 'manifest.json').read_text(encoding='utf-8'))
+            if (manifest.get('build_sha256') != build['sha256'] or
+                    manifest.get('version') != build.get('version') or manifest['files'] != expected):
+                raise RuntimeError('Owner Stage does not describe latest Build')
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            _host_lifecycle(builds, 'stage', target)
+            stage = staged_craftmaster(builds, target)
         if target == 'win':
-            _build_windows_runtime(builds)
-        if craftmaster_source_identity(builds) != sources:
-            raise RuntimeError('CraftMaster source changed during Build')
-        pending = receipt.with_suffix('.part')
-        pending.write_text(json.dumps(record(), indent=2, sort_keys=True) + '\n', encoding='utf-8')
-        pending.replace(receipt)
-        print('[CRAFTMASTER BUILD] PASS new native target ' + target, flush=True)
+            try:
+                _verified_windows_runtime(builds, stage / 'bin/CinterForgeCraftMaster.exe')
+            except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+                _build_windows_runtime(builds)
+        print('[CRAFTMASTER BUILD] CURRENT ' + target + ': using owner Build/Stage', flush=True)
 
 
 def staged_craftmaster(builds: Path, target: str, *, candidate: Path | None = None,

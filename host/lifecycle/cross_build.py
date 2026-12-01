@@ -86,7 +86,6 @@ def build(builds: Path) -> dict:
     if builds.name != 'Builds' or not builds.is_dir():
         raise ValueError('Expected sibling Builds')
     from host.windows.windows_environment import WindowsCrossEnvironment
-    from host.windows.win_cross import smoke
     from host.lifecycle.webview import (provision as provision_webview,
                               provision_webview2, upstream_windows_toolchain)
     repo = Path(__file__).resolve().parents[2]
@@ -101,11 +100,6 @@ def build(builds: Path) -> dict:
         try:
             cross = WindowsCrossEnvironment(builds).ensure()
             report.update(provider=cross.provider, cross_image=cross.image)
-            # A successful image install is not compiler acceptance: run the tools.
-            versions = cross.version_probes(repo)
-            report['toolchain_versions'] = versions
-            smoke(builds, executor=cross)
-            report['wine_console_smoke'] = 'passed'
             webview = provision_webview(builds)
             sdk = provision_webview2(builds)
             official = webview / 'cmake/toolchains/x86_64-w64-mingw32.cmake'
@@ -152,28 +146,7 @@ def build(builds: Path) -> dict:
             # import a different MinGW closure from the GUI launcher. Inspect
             # and stage all three PE targets using the existing DLL resolver.
             report['runtime_dlls'] = stage_cross(builds, cross, out, (sample, exe, shared))
-            work = builds / 'Run/CinterForgeTerminal/WindowsCross/Acceptance'
-            work.mkdir(parents=True, exist_ok=True)
-            marker = work / 'windows-wine-acceptance-marker.txt'
-            marker.write_text('Actual Windows sample launch under Wine\n', encoding='utf-8')
-            # Both PE binaries have to be run, not merely --help or a C-only probe.
-            listing = _run(['wine', cross.path(sample), '--probe'], work, transcript, cross)
-            for required in ('CINTER_SAMPLE_BEGIN platform=windows',
-                             'CINTER_SAMPLE_DIRECTORY_PASS platform=windows', marker.name):
-                if required not in listing:
-                    raise RuntimeError(f'Wine Windows sample directory evidence missing: {required}')
-            report['wine_sample_directory'] = 'passed'
-            # Wine is a Windows PE execution smoke, not a reliable host for
-            # Microsoft's WebView2 browser. Validate the compiled Terminal CLI
-            # here; the native Windows machine owns graphical callback testing.
-            terminal_cli = _run(['wine', cross.path(exe), '--help'], work,
-                                transcript, cross)
-            if 'CinterForgeTerminal --python ' not in terminal_cli:
-                raise RuntimeError('Windows Terminal CLI failed under Wine')
-            report.update(wine_terminal_cli='passed',
-                          wine_sample_webview_js='not-run-native-windows-required',
-                          wine_terminal_webview_js='not-run-native-windows-required',
-                          status='passed')
+            report.update(status='passed', execution='cross-compile; execution acceptance belongs to Test')
             return report
         except Exception as exc:
             report['error'] = str(exc)

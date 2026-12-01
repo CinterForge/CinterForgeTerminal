@@ -1944,21 +1944,6 @@ def provision_codeoss(repo_root: Path | None = None, *, force: bool = False) -> 
     return result
 
 
-def _code_output_inventory(web: Path) -> str:
-    """Detect missing/changed output members without rereading the full Web tree."""
-    if not web.is_dir():
-        raise RuntimeError("Code Web output is missing")
-    digest = hashlib.sha256()
-    for item in sorted(web.rglob("*")):
-        if item.is_symlink():
-            raise RuntimeError("Unexpected link in Code Web output: " + str(item))
-        if item.is_file():
-            meta = item.stat()
-            digest.update(os.fsencode(item.relative_to(web)) + b"\0")
-            digest.update(f"{meta.st_size}:{meta.st_mtime_ns}:{meta.st_ctime_ns}".encode() + b"\0")
-    return digest.hexdigest()
-
-
 def ensure_codeoss(repo_root: Path | None = None, *, refresh: bool = False, force: bool = False) -> dict[str, Any]:
     """Build only: compile changed maintained fork and stage the browser adapter."""
     from host.lifecycle.assets_dependency import _copy_dependency_snapshot
@@ -1977,7 +1962,7 @@ def ensure_codeoss(repo_root: Path | None = None, *, refresh: bool = False, forc
            "commit": commit, "source_fingerprint": fingerprint, "adapter": adapter, "extension": extension}
     try:
         existing = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if not force and all(existing.get(k) == v for k,v in key.items()) and existing.get("output_inventory") == _code_output_inventory(web) and codeoss_is_installed(repo):
+        if not force and all(existing.get(k) == v for k,v in key.items()) and codeoss_is_installed(repo):
             _log("unchanged Code fork and valid Web output; skipping compilation")
             return existing
     except (OSError, ValueError, RuntimeError):
@@ -2010,7 +1995,7 @@ def ensure_codeoss(repo_root: Path | None = None, *, refresh: bool = False, forc
     _stage_web(source, web)
     if _selected_code(repo)[2] != fingerprint:
         raise RuntimeError("Code source changed during Build; rerun Build")
-    result = {**key, "version": json.loads((selected / "package.json").read_text(encoding="utf-8"))["version"], "web": str(web), "output_inventory": _code_output_inventory(web)}
+    result = {**key, "version": json.loads((selected / "package.json").read_text(encoding="utf-8"))["version"], "web": str(web)}
     _write_code_receipt(manifest_path, result)
     return result
 

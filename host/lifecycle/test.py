@@ -10,7 +10,7 @@
 #   _run: Run run for this module.
 #   _sha256: Handle sha256 through this component's established interfaces.
 #   test_linuxkit: Handle test linuxkit through this component's established interfaces.
-#   _test_installed_testgrounds: Exercise the normal installed TestGrounds preparation.
+#   _test_disposable_testgrounds: Exercise the normal installed TestGrounds preparation.
 #   run_managed_guest_acceptance: Run run managed guest acceptance for this module.
 #   _run_with_guest_test_environment: Run run with guest test environment for this module.
 #   RepositoryContractSmoke: class responsible for repositorycontractsmoke
@@ -24,7 +24,7 @@
 The Test phase consumes completed Setup, Build and Stage artifacts. Only
 Mac performs native Minecraft hosting checks; foreign targets verify owner
 inputs without repeating a server under Wine/QEMU. Bedrock acceptance uses the installed application's normal TestGrounds preparation
-path. Other worlds and previously prepared gameplay are untouched.
+path with an isolated fixture. Personal saves are never used.
 """
 from __future__ import annotations
 
@@ -249,7 +249,7 @@ def run_staged_java_smoke(builds: Path, app: Path, target: str, release: str) ->
 
 
 def test_linuxkit(repo: Path, *, offline: bool = False) -> None:
-    """Exercise the installed application's TestGrounds installer on the actual save."""
+    """Exercise the installed application using an isolated TestGrounds fixture."""
     repo = repo.resolve()
     if not (repo / 'Cinter').is_file():
         raise RuntimeError(f'Expected CinterForgeTerminal checkout: {repo}')
@@ -291,8 +291,8 @@ def test_linuxkit(repo: Path, *, offline: bool = False) -> None:
             result = Path(temp) / 'InstalledWorld.json'
             helper = ('import sys; from pathlib import Path; '
                       'sys.path.append(sys.argv[1]); '
-                      'from host.lifecycle.test import _test_installed_testgrounds; '
-                      '_test_installed_testgrounds(*map(Path, sys.argv[2:]))')
+                      'from host.lifecycle.test import _test_disposable_testgrounds; '
+                      '_test_disposable_testgrounds(*map(Path, sys.argv[2:]))')
             _run([str(python), '-B', '-u', '-c', helper, str(repo), str(embedded),
                   str(root), str(fixture / 'fixture.json'), str(result)], cwd=service)
             evidence['installed_bedrock'] = json.loads(result.read_text('utf-8'))
@@ -303,58 +303,93 @@ def test_linuxkit(repo: Path, *, offline: bool = False) -> None:
     finally:
         receipt.write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     print(f'[CFOS LinuxKit Test] Evidence: {receipt}', flush=True)
-    print('[BEDROCK TEST] PASS installed TestGrounds; native Rosetta, NetherNet, list, stop, exit verified', flush=True)
+    print('[BEDROCK TEST] PASS disposable TestGrounds; native Rosetta, NetherNet, list, stop, exit verified', flush=True)
 
 
-def _test_installed_testgrounds(embedded: Path, builds: Path, fixture_receipt: Path, result: Path) -> None:
-    """Offline acceptance of the staged runtime, using the Setup-verified publication.
-
-    No new world/server copy is created for acceptance. Explicit Setup consent
-    and its cached official ZIP permit the same normal package installation on
-    a clean developer machine without downloading during Test.
-    """
-    import zipfile
+def _test_disposable_testgrounds(embedded: Path, builds: Path, fixture_receipt: Path, result: Path) -> None:
+    """Run the real staged runtime without discovering or modifying playable saves."""
+    import uuid
     from runtime.CinterForgeBedrock import CinterForgeBedrockManager
-    from host.lifecycle.craftmaster_dependency import (craftmaster_bedrock_module,
-        read_native_test_fixture_receipt, _verify_installed_testgrounds, _world_artifacts)
-    receipt = read_native_test_fixture_receipt(fixture_receipt)
+    from host.lifecycle.craftmaster_dependency import craftmaster_bedrock_module, server_test_fixture
+    fixture, receipt = server_test_fixture(builds)
+    if fixture_receipt != fixture / 'fixture.json':
+        raise RuntimeError('Unexpected acceptance fixture path')
     entry = receipt['catalog_entry']
+    folder = entry['folder']
+    if not isinstance(folder, str) or Path(folder).name != folder or folder in ('', '.', '..'):
+        raise RuntimeError('Unsafe fixture folder')
+    # A unique application ID gives the acceptance process and its native
+    # watchdog a separate Run root. The official package cache is test-owned.
+    normal = CinterForgeBedrockManager(embedded, 'mac', user_install=True)
+    if normal._live_session_locked()[0] is not None:
+        raise RuntimeError('Stop the installed Bedrock server before native Bedrock acceptance')
+    previous = os.environ.get('CPH_APP_ID')
+    os.environ['CPH_APP_ID'] = 'CinterForgeAcceptance-' + uuid.uuid4().hex[:20]
     manager = CinterForgeBedrockManager(embedded, 'mac', user_install=True)
-    if manager.app != 'CinterForgeTerminal':
-        raise RuntimeError('TestGrounds acceptance must use the normal Terminal server root')
-    if manager._live_session_locked()[0] is not None:
-        raise RuntimeError('Stop the installed Bedrock server before running TestGrounds acceptance')
-    source = manager._java_saves_destination() / entry['folder']
-    if source.resolve() != Path(receipt['installed_java']).resolve():
-        raise RuntimeError('TestGrounds Setup and installed runtime disagree on the Java saves root')
-    _verify_installed_testgrounds(_world_artifacts(builds), source, entry, receipt)
-    publication = source / 'CinterForge/InstalledPublication.json'
-    if (not publication.is_file() or publication.is_symlink() or
-            json.loads(publication.read_text('utf-8')).get('sha256') != entry['sha256']):
-        raise RuntimeError('Installed TestGrounds publication does not match Setup; run ./Cinter setup testgrounds')
-    java = next((item for item in manager.list_java_worlds()
-                 if Path(item['path']) == source.resolve()), None)
-    if java is None:
-        raise RuntimeError('Installed TestGrounds Java save is not discoverable: ' + str(source))
-    export = manager.java_world_export_name(java)
-    archive = manager.craftmaster_output_root(java) / 'Worlds' / export / (export + '.mcworld')
-    if not archive.is_file() or archive.is_symlink() or _sha256(archive) != receipt['mcworld_sha256']:
-        raise RuntimeError('Installed TestGrounds MCWorld does not match verified Setup input')
-    if not manager.accepted():
-        if not craftmaster_bedrock_module(builds, 'CinterForgeLifecycleBedrock').CinterForgeLifecycleBedrock(builds, 'mac').accepted():
-            raise PermissionError('Bedrock EULA consent missing; rerun interactive Setup')
-        manager.accept(True)
-    cached = builds / 'CinterForgeCraftMaster/Server/Bedrock/Downloads/bedrock-server-linux.zip'
-    state = manager.prepare_testgrounds(java, verify_server=True, server_archive=cached,
-                                        progress=lambda line: print(line, flush=True))
-    proof = state['testgrounds']
-    if (proof['archive_sha256'] != receipt['mcworld_sha256'] or not proof['graceful_stop'] or
-            not proof['native_server_verified'] or state['running']):
-        raise RuntimeError('Installed TestGrounds native acceptance proof incomplete')
-    result.write_text(json.dumps({'source_world': state['source_world'], 'active_world': state['active_world'],
-                                  'mcworld_sha256': proof['archive_sha256'], 'fixture': proof['fixture'],
-                                  'fixture_previously_installed': state['fixture_previously_installed']},
-                                 indent=2) + '\n', encoding='utf-8')
+    try:
+        with tempfile.TemporaryDirectory(prefix='Bedrock-', dir=fixture.parent) as temp:
+            scratch = Path(temp)
+            saves = scratch / 'Saves'
+            source = saves / folder
+            shutil.copytree(fixture / 'Java', source)
+            # Isolate policy, access records, logs and discovery as well as
+            # the world. The official package cache is also test-owned.
+            manager.root = scratch / 'Server'
+            manager.curated_worlds = manager.root / 'CuratedWorlds'
+            manager.package_dir = fixture.parent / 'BedrockPackages' / manager.target
+            manager.package = manager.package_dir / 'current'
+            manager.logs_root = builds / 'Logs/CinterForgeTerminal/BedrockAcceptance' / manager.app
+            manager.install_log = manager.logs_root / 'bedrock-install.log'
+            manager.properties = type(manager.properties)(manager.root, manager.run_root, manager.package)
+            manager.access = type(manager.access)(manager.root, manager.run_root,
+                live=lambda: manager._live_session_locked()[0] is not None,
+                send=manager._access_send, event=manager._access_event,
+                command=manager._bridge_host_command)
+            manager._java_world_roots = lambda: [saves]
+            manager._java_saves_destination = lambda: saves
+            manager._default_world_roots = lambda: []
+            java = next(item for item in manager.list_java_worlds() if Path(item['path']) == source)
+            export = manager.java_world_export_name(java)
+            data = source / 'CinterForge'
+            relative = 'CinterForge/Worlds/' + export + '/' + export + '.mcworld'
+            archive = source / relative
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(fixture / 'TestGrounds.mcworld', archive)
+            # These receipts describe only the copy of Setup's verified fixture,
+            # never any installed or reconverted player world.
+            (data / 'InstalledPublication.json').write_text(json.dumps({
+                'schema': 'cinterforge.craftmaster.java-install.v1', 'world': receipt['name'],
+                'channel': 'beta', 'folder': folder, 'sha256': entry['sha256'],
+                'java_files': receipt['java_files']}), encoding='utf-8')
+            (data / 'PublishedPackage.json').write_text(json.dumps({
+                'schema': 'cinterforge.craftmaster.java-package.v1', 'world': receipt['name'],
+                'folder': folder, 'conversion_export': export,
+                'files': {relative: {'sha256': receipt['mcworld_sha256']}}}), encoding='utf-8')
+            if not (normal.accepted() or craftmaster_bedrock_module(builds, 'CinterForgeLifecycleBedrock').CinterForgeLifecycleBedrock(builds, 'mac').accepted()):
+                raise PermissionError('Bedrock EULA consent missing; rerun interactive Setup')
+            manager.accept(True)
+            cached = builds / 'CinterForgeCraftMaster/Server/Bedrock/Downloads/bedrock-server-linux.zip'
+            try:
+                state = manager.prepare_testgrounds(java, verify_server=True, server_archive=cached,
+                                                    progress=lambda line: print(line, flush=True))
+                proof = state['testgrounds']
+                if (proof['archive_sha256'] != receipt['mcworld_sha256'] or not proof['graceful_stop'] or
+                        not proof['native_server_verified'] or state['running']):
+                    raise RuntimeError('Disposable TestGrounds native acceptance proof incomplete')
+                result.write_text(json.dumps({'source_world': state['source_world'], 'active_world': state['active_world'],
+                    'mcworld_sha256': proof['archive_sha256'], 'fixture': proof['fixture'],
+                    'fixture_previously_installed': state['fixture_previously_installed']}, indent=2) + '\n', encoding='utf-8')
+            finally:
+                if manager._live_session_locked()[0] is not None:
+                    manager.stop()
+    finally:
+        # Never remove a Run directory if its native VM has not stopped.
+        if manager._live_session_locked()[0] is None and manager.run_root.is_dir():
+            shutil.rmtree(manager.run_root)
+        if previous is None:
+            os.environ.pop('CPH_APP_ID', None)
+        else:
+            os.environ['CPH_APP_ID'] = previous
 
 
 GUEST_SCHEMA = 'cinterforge.terminal.guest-test-acceptance.v1'
@@ -716,7 +751,7 @@ class RealStagedSystemSmoke(unittest.TestCase):
                          steamapps=steam)
 
     def test_09_real_bedrock_rosetta_network_console_and_shutdown(self):
-        """Exercise the installed TestGrounds server and preserve existing gameplay."""
+        """Exercise the staged native Bedrock server with a disposable fixture."""
         test_linuxkit(REPO, offline=True)
         receipt = self.builds / 'Logs/CinterForgeTerminal/linuxkit-bedrock-acceptance.json'
         self.assertEqual(json.loads(receipt.read_text())['status'], 'passed')

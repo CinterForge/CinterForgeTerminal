@@ -46,6 +46,28 @@ When diagnosing a lifecycle phase, supported independent commands remain:
 No other test commands are expected from the builder. If one fails, the full
 console transcript and a machine-readable result are retained automatically.
 
+## CraftMaster dependency reuse and isolated Bedrock acceptance
+
+Terminal consumes CraftMaster's latest completed owner Build/Stage receipts, not a
+second Terminal-owned source fingerprint. When changing CraftMaster itself, run its
+own lifecycle first. Existing successful owner outputs are reused by Terminal;
+missing Build outputs bootstrap normally and a newer Build is staged on the host.
+A Terminal-only edit never invalidates a completed CraftMaster Build. Windows DLL
+assembly is reused when its native binary is unchanged.
+
+Ordinary Setup acquires the immutable beta TestGrounds fixture in Builds, without
+installing, scanning or comparing the playable Java save. Explicit `setup testgrounds`
+can still request installation of that world under the normal preservation policy.
+Test copies the verified fixture to a disposable Builds directory, uses an isolated
+Bedrock package cache and unique Steam Run directory, and executes the real native
+server smoke. The playable world and its Bedrock conversion are not acceptance inputs.
+The normal server must be stopped before native acceptance to avoid a port conflict.
+Acceptance logs remain under `Builds/Logs/CinterForgeTerminal/BedrockAcceptance`.
+
+The Code-OSS reuse gate checks the existing source/adapter key and required Web
+runtime rather than comparing a recursive output metadata inventory. Windows compiler
+Build no longer executes Wine acceptance probes; guest acceptance remains in Test.
+
 ## Incremental DevTools Build (persistent dirty checking)
 
 `./Cinter build all` stores a small per-target input/ZIP metadata cache in

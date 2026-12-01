@@ -767,9 +767,6 @@ def main(argv: list[str]) -> int:
             if action == 'test':
                 # Native Mac acceptance only. Full-release guest acceptance is
                 # enabled by the existing test all orchestrator. No provisioning.
-                # Diagnose an old Setup snapshot before the expensive native suite.
-                from host.lifecycle.craftmaster_dependency import read_native_test_fixture_receipt
-                read_native_test_fixture_receipt(BUILDS / 'Acceptance/CinterForgeTerminal/TestGrounds/fixture.json')
                 _runtime_environment_for_apps('test', ('mac',))
                 _run_automated_regression_tests()
                 from host.lifecycle.universal_package import _steam_release_path, steamapps_root, APP_ROOTS, HOST_RELEASE
