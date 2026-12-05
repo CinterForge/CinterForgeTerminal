@@ -89,61 +89,167 @@ CinterForgeState.terminalItems = function terminalItems() {
   };
 
   // Original source lines 2369–2421
+CinterForgeState.applicationMenus = new Map();
+CinterForgeState.sentMenuModels = new Map();
+CinterForgeState.storyState = {current: null, recent: []};
 CinterForgeState.codeMenuSnapshot = function codeMenuSnapshot(name) {
-    const active = CinterForgeState.codeIsActive();
-    // Code-OSS owns the editor menu definitions. Keep the SAME live labels
-    // outside Code, but disable actions that need the Code workbench. No
-    // second hard-coded editor command catalog and no disappearing menus.
-    const editorItems = (CinterForgeState.codeServiceMenus.get(name) || []).map(function clone(item) {
+    function clone(item) {
       if (item.separator) return {separator: true};
-      const kind = String(item.action || '').startsWith('terminal:')
-        ? item.action.slice(9) : null;
-      return {...item, enabled: kind ? CinterForgeState.terminalActionEnabled(kind) :
-        (active && item.enabled !== false),
-        ...(Array.isArray(item.children) ? {children: item.children.map(clone)} : {})};
-    });
-    if (name === 'Terminal') {
-      // Real CodeOSS MenuRegistry commands may have their own enable state.
-      // Never let one enable a platform action forbidden by this host.
-      for (const item of editorItems) {
-        const kind = CinterForgeState.codeTerminalKinds[String(item.action || '').replace(/^code:/, '')];
-        if (kind && !CinterForgeState.terminalActionEnabled(kind)) item.enabled = false;
+      const result = {...item};
+      if (String(item.action).startsWith('terminal:')) {
+        const kind = item.action.slice(9);
+        result.enabled = CinterForgeState.terminalActionEnabled(kind) || CinterForgeState.devToolsRequestable(kind);
       }
-    }
-    // Before the first Code workbench has supplied its real menu model,
-    // show a disabled editor placeholder instead of an apparently missing
-    // or differently structured menu. Never invent runnable editor actions.
-    if (!editorItems.length && name !== 'Terminal')
-      editorItems.push({title: 'Code-OSS commands (open the workbench to populate)',
-        action: 'code:unavailable', enabled: false});
-    const result = [...editorItems];
-    const append = items => {
-      if (items.length && result.length) result.push({separator: true});
-      result.push(...items);
-    };
-    if (name === 'File') append([
-      {title: 'Relaunch CinterForge Terminal', action: 'app:relaunch', enabled: true},
-      {title: 'Quit CinterForge Terminal', action: 'app:quit', enabled: true}
-    ]);
-    if (name === 'Edit') {
-      // Outside Code the standard Copy/Paste labels keep their native actions.
-      for (const [title, action] of [['Copy', 'edit:copy'], ['Paste', 'edit:paste']]) {
-        const item = result.find(value => value.title === title);
-        if (item && !active) Object.assign(item, {action, enabled: true});
-        if (!item) result.push({title, action, enabled: true});
+      if (Array.isArray(item.children)) result.children = item.children.map(clone);
+      if (item.action === 'command:story close' || item.action === 'command:story attach' || item.action === 'command:story build')
+        result.enabled = Boolean(CinterForgeState.storyState.current);
+      if (item.action === 'command:story build') result.enabled = Boolean(CinterForgeState.storyState.can_build);
+      if (['command:story launch java','command:story stop java','command:story convert','command:story launch bedrock'].includes(item.action))
+        result.enabled = Boolean(CinterForgeState.storyState.bound_world);
+      if (item.action === 'story recent') {
+        const recent = CinterForgeState.storyState.recent || [];
+        result.enabled = recent.length > 0;
+        if (recent.length) result.children = recent.slice(0,5).map((project,i) => ({title:project.name, action:'command:story recent '+(i+1), enabled:Boolean(CinterForgeState.storyState.folders_ready)}));
       }
+      if (name === 'Story' && !CinterForgeState.storyState.folders_ready && !String(item.action).startsWith('command:story folders '))
+        result.enabled = false;
+      if (name === 'Story' && CinterForgeState.storyState.folders_ready && ['command:story new','command:story open'].includes(item.action))
+        result.enabled = true;
+      return result;
     }
-    if (name === 'Terminal') {
-      // Add the complete Terminal action catalog in both modes. The pinned
-      // Code workbench contributes the same Launcher commands natively;
-      // avoid duplicate entries if its live model already supplies them.
-      const existingTitles = new Set(editorItems.map(item => item.title));
-      append(CinterForgeState.terminalItems().filter(item => !existingTitles.has(item.title)));
-    }
-    return result;
+    return (CinterForgeState.applicationMenus.get(name) || []).map(clone);
   };
 
   // Original source lines 2423–2455
+// All application menus, including Machines, use the same recursive model.
+CinterForgeState.setMachineMenuGroups = groups => {
+    const items = CinterForgeState.applicationMenus.get('Machines');
+    if (!items) return;
+    for (const item of items) {
+      const group = item.action.slice('machines:'.length);
+      if (Object.hasOwn(groups, group)) item.children = groups[group];
+    }
+    CinterForgeState.refreshCodeMenu('Machines');
+};
+CinterForgeState.initializeMachineMenus = (data, byId) => {
+      // Build the existing museum categories into the shared Machines menu.
+      const menuLists = {
+        terminal: [{title:'Server · Live log',action:'terminal:server',enabled:true}],
+        macintosh: [], beos: [], nextstep: []
+      };
+      /**
+       * Assign a profile to the terminal, Macintosh, BeOS, or NeXTSTEP menu group.
+       */
+      const groupOf = profile => {
+        if (profile.kind !== 'emulator') return 'terminal';
+        if (profile.id.startsWith('beos-')) return 'beos';
+        if (String(profile.disk || '').startsWith('NeXTSTEP')) return 'nextstep';
+        return 'macintosh';
+      };
+      const displayed = new Set();
+      const publicMachines = new Set(CinterForgeState.uniqueMuseumEmulators(data.emulators || [])
+        .map(profile => profile.id));
+      const available = [
+        ...(data.profiles || []),
+        ...(data.museum || []).map(item => byId.get(item.id)),
+        ...(data.emulators || []),
+        data.codeoss
+      ].filter(Boolean);
+      available.sort((a, b) => (a.year || 0) - (b.year || 0) || a.name.localeCompare(b.name));
+      for (const profile of available) {
+        if (!profile || displayed.has(profile.id) || profile.lagomorph ||
+            (profile.kind === 'emulator' && !publicMachines.has(profile.id))) continue;
+        displayed.add(profile.id);
+        menuLists[groupOf(profile)].push({
+          title: profile.kind === 'emulator' ? `${profile.disk} · ${profile.machine || profile.name}` : `${profile.year} ${profile.name}`,
+          action: 'machine:' + profile.id, enabled: true
+        });
+      }
+      CinterForgeState.setMachineMenuGroups(menuLists);
+};
+CinterForgeState.closeApplicationMenus = () => {
+    for (const menu of CinterForgeState.codeMenuRoots.values()) {
+      for (const nested of menu.querySelectorAll('details[open]')) nested.open = false;
+      menu.open = false;
+    }
+};
+// Use viewport-positioned flyouts so long scrollable machine lists do not clip
+// their siblings. Open to the left near a window edge, as desktop menus do.
+CinterForgeState.positionMenu = menu => {
+    const label = menu.querySelector(':scope > summary');
+    const panel = menu.querySelector(':scope > .terminal-menu-list');
+    if (!label || !panel || !menu.open) return;
+    const r = label.getBoundingClientRect();
+    const nested = menu.classList.contains('terminal-code-submenu');
+    const w = window.innerWidth, h = window.innerHeight;
+    panel.classList.remove('menu-inline');
+    panel.style.left = '0px'; panel.style.top = '0px';
+    if (!nested) panel.style.width = '';
+    const box = panel.getBoundingClientRect();
+    // Freeze root width before an inline narrow-window child can contribute
+    // its own intrinsic width to the parent's max-content sizing.
+    if (!nested) panel.style.width = box.width + 'px';
+    let x = nested ? r.right - 1 : r.left;
+    if (nested && x + box.width > w - 4) {
+      x = r.left - box.width + 1;
+      if (x < 4) {
+        // A very narrow window cannot fit two side-by-side menus. Keep the
+        // selected category visible and expand its children inside the list.
+        panel.classList.add('menu-inline');
+        return;
+      }
+    }
+    x = Math.max(4, Math.min(x, w - box.width - 4));
+    let y = nested ? r.top : r.bottom;
+    if (y + box.height > h - 4) y = Math.max(4, h - box.height - 4);
+    panel.style.left = x + 'px'; panel.style.top = y + 'px';
+};
+CinterForgeState.wireMenu = (menu, label, panel) => {
+    const enabled = () => label.getAttribute('aria-disabled') !== 'true';
+    const closeNested = root => {
+      for (const child of root.querySelectorAll('details[open]')) child.open = false;
+    };
+    label.addEventListener('click', event => {
+      if (!enabled()) { event.preventDefault(); return; }
+      if (menu.classList.contains('terminal-code-submenu')) {
+        event.preventDefault(); menu.open = true;
+      }
+    });
+    label.addEventListener('pointerenter', event => {
+      if (event.pointerType === 'touch' || !enabled()) return;
+      const siblings = [...menu.parentElement.children].filter(el => el.tagName === 'DETAILS');
+      if (menu.classList.contains('terminal-code-submenu') || siblings.some(el => el.open)) menu.open = true;
+    });
+    menu.addEventListener('toggle', () => {
+      if (!menu.open) { closeNested(menu); return; }
+      if (!enabled()) { menu.open = false; return; }
+      for (const other of menu.parentElement.children) {
+        if (other !== menu && other.tagName === 'DETAILS') { closeNested(other); other.open = false; }
+      }
+      CinterForgeState.positionMenu(menu);
+    });
+    panel.addEventListener('scroll', () => {
+      // A nested flyout follows its row if a long parent menu is scrolled.
+      for (const child of panel.querySelectorAll('details[open]'))
+        if (!child.querySelector(':scope > .menu-inline')) CinterForgeState.positionMenu(child);
+    });
+    label.addEventListener('keydown', event => {
+      if (enabled() && (event.key === 'ArrowDown' || (menu.classList.contains('terminal-code-submenu') && event.key === 'ArrowRight'))) {
+        event.preventDefault(); menu.open = true; CinterForgeState.positionMenu(menu);
+        panel.querySelector(':scope > button:not(:disabled), :scope > details > summary:not([aria-disabled="true"])')?.focus();
+      }
+    });
+    panel.addEventListener('keydown', event => {
+      if (event.defaultPrevented) return;
+      const rows = [...panel.querySelectorAll(':scope > button:not(:disabled), :scope > details > summary:not([aria-disabled="true"])')];
+      const index = rows.indexOf(document.activeElement);
+      if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && index !== -1) {
+        event.preventDefault(); rows[(index + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length]?.focus();
+      } else if (event.key === 'ArrowLeft' && menu.classList.contains('terminal-code-submenu')) {
+        event.preventDefault(); menu.open = false; label.focus();
+      }
+    });
+};
 CinterForgeState.paintCodeMenuList = function paintCodeMenuList(container, items) {
     container.replaceChildren();
     for (const item of items) {
@@ -153,36 +259,51 @@ CinterForgeState.paintCodeMenuList = function paintCodeMenuList(container, items
         container.append(separator);
         continue;
       }
-      if (Array.isArray(item.children) && item.children.length) {
+      if (Array.isArray(item.children)) {
         const submenu = document.createElement('details');
         submenu.className = 'terminal-menu terminal-code-submenu';
+        submenu.dataset.action = item.action;
         const label = document.createElement('summary');
         label.textContent = item.title;
-        label.setAttribute('aria-disabled', String(item.enabled === false));
+        label.setAttribute('aria-disabled', String(item.enabled === false || !item.children.length));
         const children = document.createElement('div');
         children.className = 'terminal-menu-list';
         CinterForgeState.paintCodeMenuList(children, item.children);
         submenu.append(label, children);
         container.append(submenu);
+        CinterForgeState.wireMenu(submenu,label,children);
         continue;
       }
       const button = document.createElement('button');
       button.type = 'button';
+      button.dataset.action = item.action;
       button.textContent = item.title;
+      if (item.key) {
+        const shortcut = document.createElement('span');
+        shortcut.className = 'terminal-shortcut';
+        shortcut.textContent = (CinterForgeState.platform === 'mac' ? '⌘' : 'Ctrl+') + item.key.toUpperCase();
+        button.append(shortcut);
+      }
       button.disabled = item.enabled === false;
+      button.addEventListener('pointerenter', event => {
+        if (event.pointerType !== 'touch') for (const sibling of container.children) if (sibling.tagName === 'DETAILS') sibling.open = false;
+      });
       button.addEventListener('click', () => {
-        for (const menu of CinterForgeState.codeMenuRoots.values()) menu.open = false;
+        CinterForgeState.closeApplicationMenus();
         void window.CinterMenuDispatch(item.action);
       });
       container.append(button);
     }
-  };
+};
 
   // Original source lines 2457–2463
 CinterForgeState.refreshCodeMenu = function refreshCodeMenu(name) {
     const entry = CinterForgeState.codeMenuRoots.get(name);
     if (!entry) return;
     const items = CinterForgeState.codeMenuSnapshot(name);
+    const signature = JSON.stringify(items);
+    if (CinterForgeState.sentMenuModels.get(name) === signature) return;
+    CinterForgeState.sentMenuModels.set(name, signature);
     CinterForgeState.paintCodeMenuList(entry.cinterList, items);
     void CinterForgeState.nativeEvent('code-menu-model', {name, items});
   };
@@ -222,17 +343,31 @@ window.CinterMenuDispatch = async function(action) {
       if (!CinterForgeState.terminalActionEnabled(kind) && !CinterForgeState.devToolsRequestable(kind)) return;
       return window.CinterTerminalNewTab(kind);
     }
-    if (!CinterForgeState.codeIsActive() || !action.startsWith('code:') || !CinterForgeState.codeServiceActions.has(action)) return;
-    const command = action.slice(5);
-    // Route our registered story/theme commands through the existing Terminal
-    // extension bridge, rather than relying on stock task/debug dispatch.
-    if (['cinterforge.buildStory', 'cinterforge.debugStory', 'cinterforge.compileInform',
-         'cinterforge.toggleColorTheme'].includes(command)) {
-      return CinterForgeState.sendCodeCommand('vscode-command', {command});
+    if (action.startsWith('machine:')) {
+      const id = action.slice(8);
+      if (CinterForgeState.profiles.some(profile => profile.id === id && !profile.lagomorph))
+        return CinterForgeState.openSession(id);
+      return CinterForgeState.notice('Unknown museum machine');
     }
-    CinterForgeState.codeFrame.contentWindow?.postMessage({
-      type: 'cinterforge-codeoss-menu-run', action: command
-    }, window.location.origin);
+    if (action === 'lan:manual') return CinterForgeState.promptLAN();
+    if (action === 'lan:refresh') {
+      try { await CinterForgeState.refreshLAN(); }
+      catch (error) { CinterForgeState.notice('LAN: ' + error.message); }
+      return;
+    }
+    if (action.startsWith('lan:connect:')) return CinterForgeState.connectToLAN(action.slice(12));
+    if (action.startsWith('command:')) return CinterForgeState.dispatchApplicationCommand(action.slice(8));
+    if (action === 'app:help') return CinterForgeState.applicationDialog('Terminal Help', 'Type help in Terminal for the command reference.');
+    if (action === 'app:open-logs') return CinterForgeState.applicationDialog('Open Logs Folder', 'Not implemented');
+    if (!action.startsWith('code:')) return;
+    const command = action.slice(5);
+    // The menu stays the same in all tabs. Open Code automatically when an
+    // editor action is invoked; then use its existing command bridge.
+    if (!CinterForgeState.codeIsActive()) await window.CinterTerminalNewTab('code');
+    for (let attempt=0; attempt<100 && !(CinterForgeState.codeIsActive() && CinterForgeState.codeOwnerId && CinterForgeState.codeReady); attempt++)
+      await new Promise(resolve=>setTimeout(resolve,100));
+    if (!CinterForgeState.sendCodeCommand('vscode-command', {command}))
+      CinterForgeState.applicationDialog('Code', 'The workbench is not ready.');
   };
 
   // Original source lines 2508–2517
@@ -280,7 +415,7 @@ window.addEventListener('message', event => {
     const updated = new Map();
     const sourceActions = new Set();
     for (const group of groups) {
-      if (!CinterForgeState.codeMenuNames.includes(group?.name) || updated.has(group.name)) continue;
+      if (!CinterForgeState.CODE_MENU_NAMES.includes(group?.name) || updated.has(group.name)) continue;
       updated.set(group.name, CinterForgeState.readCodeServiceItems(group.items, sourceActions, group.name));
     }
     if (!updated.size) return;
@@ -290,27 +425,160 @@ window.addEventListener('message', event => {
     for (const action of sourceActions) CinterForgeState.codeServiceActions.add(action);
     // The menu model is retained for all other Sessions. Refresh inactive
     // native/HTML menu entries as disabled stubs, without changing titles.
-    CinterForgeState.updateCodeMenuMode();
+    // Code-OSS retains its own contextual menus in the HTML workbench.
   });
 
   // Original source lines 2564–2581
-for (const name of CinterForgeState.codeMenuNames) {
-    const menu = document.createElement('details');
-    menu.className = 'terminal-menu terminal-application-menu';
-    const summary = document.createElement('summary');
-    summary.textContent = name;
-    const items = document.createElement('div');
-    items.className = 'terminal-menu-list';
-    menu.append(summary, items);
-    menu.cinterList = items;
-    CinterForgeState.codeMenuZone.append(menu);
-    CinterForgeState.codeMenuRoots.set(name, menu);
-    menu.addEventListener('toggle', () => {
-      if (!menu.open) return;
-      for (const other of CinterForgeState.codeMenuRoots.values()) if (other !== menu) other.open = false;
-      if (CinterForgeState.codeIsActive() && !CinterForgeState.codeServiceMenus.has(name)) CinterForgeState.requestCodeServiceMenus();
+CinterForgeState.applicationDialog = (title,message) => {
+    let dialog=document.getElementById('application-command-dialog');
+    if (!dialog) {
+      dialog=document.createElement('dialog'); dialog.id='application-command-dialog';
+      dialog.style.cssText='color:#eee;background:#222;border:1px solid #666;border-radius:8px;padding:20px;max-width:480px;font:14px system-ui';
+      const heading=document.createElement('h3'), body=document.createElement('p'), close=document.createElement('button');
+      close.textContent='OK'; close.addEventListener('click',()=>dialog.close());
+      dialog.append(heading,body,close); document.body.append(dialog);
+    }
+    dialog.querySelector('h3').textContent=title; dialog.querySelector('p').textContent=message;
+    if (!dialog.open) dialog.showModal();
+  };
+CinterForgeState.refreshStoryMenu = async () => {
+    try {
+      CinterForgeState.storyState=await CinterForgeState.api('/code/command',{operation:'story-state'});
+      CinterForgeState.refreshCodeMenu('Story');
+      const canBuild=Boolean(CinterForgeState.storyState.can_build);
+      CinterForgeState.codeCommands?.postMessage({type:'story-build-capability',canBuild});
+      CinterForgeState.codeFrame?.contentWindow?.postMessage({type:'cinterforge-story-build-capability',canBuild},window.location.origin);
+    } catch (error) { console.warn('Story menu:',error.message); }
+  };
+CinterForgeState.chooseStoryFolder = async group => {
+    const current=await CinterForgeState.api('/code/command',{operation:'story-state'});
+    const result=await CinterForgeState.api('/code/command',{operation:'choose-story-folder',group});
+    const path=result.manual_folder ? window.prompt('Choose existing '+group+' folder (absolute path)',current[group==='projects'?'project_folder':'assets_folder']||'') : result.path;
+    if (!path) return false;
+    await CinterForgeState.saveCodeBeforeSwitch();
+    const state=await CinterForgeState.api('/code/command',{operation:'application-command',args:['story','folders',group,path]});
+    CinterForgeState.storyState=state;
+    await CinterForgeState.refreshStoryMenu();
+    return true;
+  };
+CinterForgeState.ensureStoryFolders = async (interactive = true) => {
+    if (!interactive) {
+      try {
+        const state=await CinterForgeState.api('/code/command',{operation:'story-state'});
+        if (!state.folders_ready || !state.project_folder || !state.assets_folder) return false;
+        // Only restore configured Code workspaces, never open a chooser or dialog.
+        const prepared=CinterForgeState.codeFrame.dataset.loaded !== 'true'
+          ? await CinterForgeState.api('/code/command',{operation:'prepare-code'}) : state;
+        CinterForgeState.storyState=prepared;
+        await CinterForgeState.refreshStoryMenu();
+        return Boolean(prepared.folders_ready);
+      } catch(error) { console.warn('Code restore:',error.message); return false; }
+    }
+    if (CinterForgeState.storyFolderGate) return CinterForgeState.storyFolderGate;
+    CinterForgeState.storyFolderGate=(async()=>{
+      try {
+        let state=await CinterForgeState.api('/code/command',{operation:'story-state'});
+        for(const [group,key] of [['projects','project_folder'],['assets','assets_folder']]) {
+          if (!state[key]) {
+            if (!await CinterForgeState.chooseStoryFolder(group)) return false;
+            state=await CinterForgeState.api('/code/command',{operation:'story-state'});
+          }
+        }
+        if (CinterForgeState.codeFrame.dataset.loaded !== 'true')
+          state=await CinterForgeState.api('/code/command',{operation:'prepare-code'});
+        CinterForgeState.storyState=state;
+        await CinterForgeState.refreshStoryMenu();
+        return Boolean(state.folders_ready);
+      } catch(error) {
+        CinterForgeState.applicationDialog('Story Folders',error.message);
+        return false;
+      }
+    })();
+    try {return await CinterForgeState.storyFolderGate;} finally {CinterForgeState.storyFolderGate=null;}
+  };
+CinterForgeState.dispatchApplicationCommand = async command => {
+    const args=command.split(' ');
+    try {
+      if (args[0]==='story' && args[1]==='folders') {
+        await CinterForgeState.chooseStoryFolder(args[2]);
+        return;
+      }
+      if (command==='story new') {
+        const value=window.prompt('New Project — name','');
+        if (!value || !value.trim()) return;
+        args.push(value.trim());
+      }
+      if (command==='story open') {
+        const info=await CinterForgeState.api('/code/command',{operation:'story-state'});
+        const choices=(info.projects||[]).map(p=>p.name).join('\n');
+        const value=window.prompt('Open Story — name or absolute project folder'+(choices?'\n\n'+choices:''),'');
+        if (!value) return;
+        args.push(value);
+      }
+      if (args[0]==='story' && ['new','open','recent','close','build'].includes(args[1]))
+        await CinterForgeState.saveCodeBeforeSwitch();
+      let result=await CinterForgeState.api('/code/command',{operation:'application-command',args});
+      if (result.admin) {
+        await CinterForgeState.openAssetTab(result.admin);
+        CinterForgeState.notice('Select a Java world in CraftMaster → Worlds, then Bind Story.');
+        return;
+      }
+      if (result.choose_source) {
+        const value=window.prompt('Choose Inform source — enter the relative file path:\n\n'+result.sources.join('\n'),'');
+        if (!value || !value.trim()) return;
+        result=await CinterForgeState.api('/code/command',{operation:'application-command',args:['story','build',value.trim()]});
+      }
+      if (result.world_bound) CinterForgeState.applicationDialog('Bind World','Attached Java world: '+result.bound_world.name+'\n'+result.bound_world.path);
+      else if (result.message) CinterForgeState.notice(result.message);
+      else if (result.map) CinterForgeState.notice('CraftMaster conversion requested; see Map progress.');
+      if (result.not_implemented) return CinterForgeState.applicationDialog(command,result.reason ? 'Not implemented: '+result.reason : 'Not implemented');
+      if (result.build) {
+        CinterForgeState.notice('Building '+result.build.story+'…');
+        let cursor=0;
+        for (;;) {
+          const job=await CinterForgeState.api('/code/command',{operation:'build-story-output',id:result.build.id,cursor});
+          cursor=job.cursor;
+          if (job.output) console.log(job.output);
+          if (job.state!=='running') {
+            CinterForgeState.applicationDialog('Story Build',job.state==='passed'?'Build complete':(job.error||'Build failed'));
+            break;
+          }
+          await new Promise(resolve=>setTimeout(resolve,500));
+        }
+      }
+      await CinterForgeState.refreshStoryMenu();
+    } catch (error) { CinterForgeState.applicationDialog(command,error.message); }
+  };
+CinterForgeState.initializeApplicationMenus = async () => {
+    const response=await fetch('/data/application_menus.json',{cache:'no-store'});
+    if (!response.ok) throw new Error('Application menu catalog unavailable');
+    const groups=await response.json();
+    if (!CinterForgeState.codeMenuZone) throw new Error('Application menu mount missing');
+    CinterForgeState.codeMenuNames=groups.map(group=>group.name);
+    for (const {name,items:catalog} of groups) {
+      CinterForgeState.applicationMenus.set(name,catalog);
+      const menu=document.createElement('details'); menu.className='terminal-menu terminal-application-menu';
+      const summary=document.createElement('summary'); summary.textContent=name;
+      const items=document.createElement('div'); items.className='terminal-menu-list';
+      menu.append(summary,items); menu.cinterList=items;
+      CinterForgeState.codeMenuZone.append(menu); CinterForgeState.codeMenuRoots.set(name,menu);
+      // Include every root in the shared close/Escape behavior.
+      CinterForgeState.titleMenus.push(menu);
+      CinterForgeState.wireMenu(menu,summary,items);
+      menu.addEventListener('toggle',()=>{
+        if (menu.open && name==='Story') void CinterForgeState.refreshStoryMenu();
+      });
       CinterForgeState.refreshCodeMenu(name);
+    }
+    document.addEventListener('pointerdown', event => {
+      if (!CinterForgeState.codeMenuZone.contains(event.target)) CinterForgeState.closeApplicationMenus();
     });
-  }
-
+    window.addEventListener('resize', () => CinterForgeState.closeApplicationMenus());
+    await CinterForgeState.refreshStoryMenu();
+    // Detect source files added or removed in Code or by an external editor.
+    setInterval(() => {
+      if (CinterForgeState.storyState.current && document.visibilityState !== 'hidden')
+        void CinterForgeState.refreshStoryMenu();
+    }, 5000);
+  };
 })();

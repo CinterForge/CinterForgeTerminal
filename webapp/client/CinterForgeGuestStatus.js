@@ -117,7 +117,8 @@ CinterForgeState.restoreConnectedGuestTabs = async function restoreConnectedGues
           if (serverTab) restored.set(index, serverTab);
           continue;
         }
-        if (restored.has(index) && !restored.get(index).closed) continue;
+        // A tab explicitly closed during restoration stays closed.
+        if (restored.has(index)) continue;
         if (tab.kind === 'terminal' && tab.profileId === 'modern' &&
             (!tab.backend || tab.backend === 'native')) {
           const mac = CinterForgeState.tabs.find(item => !item.closed && item.profileId === 'modern' &&
@@ -150,7 +151,7 @@ CinterForgeState.restoreConnectedGuestTabs = async function restoreConnectedGues
         // Creating a background-restored tab must not steal the tab the user
         // was already using. Reapply the saved selection once, below.
         const selectingSavedTab = !CinterForgeState.startupSavedActiveApplied && !CinterForgeState.startupUserSelectedTab &&
-          saved?.active === index && opened?.kind !== 'server';
+          saved?.active === index;
         if (!selectingSavedTab && foreground && !foreground.closed &&
             CinterForgeState.tabs.includes(foreground) && CinterForgeState.activeTab === opened && foreground !== opened)
           await CinterForgeState.activateTab(foreground);
@@ -160,7 +161,7 @@ CinterForgeState.restoreConnectedGuestTabs = async function restoreConnectedGues
       // when verified ready (unless the user has chosen another tab meanwhile).
       const wanted = restored.get(saved?.active);
       if (!CinterForgeState.startupSavedActiveApplied && !CinterForgeState.startupUserSelectedTab) {
-        if (wanted && wanted.kind !== 'server') {
+        if (wanted && !wanted.closed && CinterForgeState.tabs.includes(wanted)) {
           await CinterForgeState.activateTab(wanted);
           CinterForgeState.startupSavedActiveApplied = true;
         } else {
@@ -172,14 +173,22 @@ CinterForgeState.restoreConnectedGuestTabs = async function restoreConnectedGues
       if (!allConnected)
         CinterForgeState.notice('Some previous guest tabs remain disconnected; see Server Log');
       else {
+        // Startup creates the native shell/log first. Reapply the user's
+        // saved tab order, then retain any additional tabs opened meanwhile.
+        const ordered = [...new Set(previous.map((_, index) => restored.get(index))
+          .filter(tab => tab && !tab.closed && CinterForgeState.tabs.includes(tab)))];
+        CinterForgeState.tabs.splice(0, CinterForgeState.tabs.length, ...ordered,
+          ...CinterForgeState.tabs.filter(tab => !tab.closed && !ordered.includes(tab)));
+        CinterForgeState.renderTabs();
         CinterForgeState.guestRestoreComplete = true;
         CinterForgeState.retainingPriorLayout = false;
-        CinterForgeState.saveTerminalLayout();
       }
     } catch (error) {
       CinterForgeState.notice('Session restore delayed: ' + error.message);
     } finally {
       CinterForgeState.guestRestoreRunning = false;
+      // Saving while guestRestoreRunning is true is deliberately suppressed.
+      if (CinterForgeState.guestRestoreComplete) CinterForgeState.saveTerminalLayout();
     }
   };
 

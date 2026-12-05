@@ -1,37 +1,42 @@
 # CinterForge Terminal — User Manual
 
-**Your starting point for games, classic computers, Minecraft, coding and cross-platform development.**
+**One story. Two games. One interactive website.**
 
-CinterForge Terminal is a native application for **macOS, Windows and Linux**. You start in a tabbed Terminal window; from there, simple commands open game experiences, historic computer configurations, server tools and the Code-OSS workspace. The app also supplies a reusable WebView/Python application foundation for developers.
+CinterForge Code lets you build games that can be played inside CinterForge Terminal and Minecraft. Your story also generates an interactive website where visitors can explore the world and interact with its characters. Author your own story, build it, customize its presentation, and publish all three connected experiences live.
 
-[Download CinterForge Terminal](../README.md#download-cinterforgeterminal) · [See the games](Game%20Catalog.md) · [Developer Tooling](Developer%20Tooling.md)
+CinterForge is designed to publish to generic Linux container hosting providers, with options starting at approximately **$6/month**, which can cost less than traditional managed Minecraft hosting. Actual hosting charges vary by provider, plan, capacity and region. Our Game IDE, administration tools, content pipeline, content marketplace access, and CinterForge Companion integration are included free of additional software charges. Hosting and separately purchased marketplace content are not included.
 
-![Overview of CinterForge Terminal and its features](CinterForgeTerminal.png)
+CinterForge Terminal is the native macOS, Windows and Linux application for playing games, opening Code, exploring classic computers and administering worlds. Code is the integrated game IDE. The three outputs share the same story identities and game meaning; their interfaces and visuals can differ.
+
+## Start here
+
+This manual is the primary guide. Use the supporting references for more detail rather than treating them as alternative manuals.
+
+| Reference | What you will find |
+|---|---|
+| [Simple Story Flow](CinterForge%20Terminal%20Simple%20Story%20Flow.md) | A guided movie-theater example: buy popcorn, win, play the Game on the Site and explore the world. |
+| [Story Project Format](CinterForge%20Story%20Project%20Format.md) | Project folders, authored JSON, generated semantic JSON, keys, physical layout, themes and validation. |
+| [Terminal Menus](CinterForge%20Terminal%20Menus.md) | Application command and menu reference. |
+| [Preview Styles](CinterForge%20Preview%20Styles.md) | How to customize Game, Site and editor preview appearance. |
+| [Semantic Extraction](CinterForge%20Semantic%20Extraction.md) | Inform source to executable native model and independently playable Glulx reference. |
+| [Terminal Client](CinterForge%20Terminal%20Client.md) | Browser, workbench, preview and native UI ownership. |
+| [Terminal Server](CinterForge%20Terminal%20Server.md) | Python runtime, HTTP API, local workspace and deployment architecture. |
+| [Assets and Content Packs](CinterForge%20Assets%20and%20Content%20Packs.md) | Import, conversion, shared assets, packs and artwork. |
+| [Developer Tooling](CinterForge%20Developer%20Tooling.md) | Optional developer shells and tooling. |
+| [Acknowledgments](Acknowledgments.md) | Third-party software and notices. |
 
 ## 1. Getting started
 
-1. Download the **macOS Apple-silicon DMG**, **Windows x64 ZIP**, or **Linux x64 ZIP** using the links at the top of the [README](../README.md).
+1. Download the **macOS Apple-silicon DMG**, **Windows x64 ZIP**, or **Linux x64 ZIP** from your CinterForge distribution channel.
 2. On Windows, extract the ZIP and run `CinterForgeTerminal-win.msi` to install the app. On macOS, open the DMG; on Linux, extract the ZIP and launch its native executable. The Terminal launches into its main Session view.
-3. The startup Session asks “Shall we play a game?”. Type `yes` to display the same catalog as `games`, or continue using the shell. Type `help` for the short command list, `games` for the catalog, or `bedrock` for Minecraft server commands. `code` and `debugger` are available only after optional DevTools have been installed.
+3. The startup Session asks “Shall we play a game?”. Type `yes` to display the same catalog as `games`, or continue using the shell. Type `help` for the short command list, `games` for the catalog, or `bedrock` for Minecraft server commands. `code` opens the workbench; `code install` installs its independent native RuntimeEnv when needed. `debugger` requires installed DevTools.
 4. Navigate between Sessions using the application tabs. Games and consoles open in their own tabs rather than replacing your original terminal.
 
 ### Finding your way around the Terminal
 
-The **entire central area is the Terminal Session**: shell output or the selected
-emulator fills that area. There is no permanent Code-OSS panel or navigation
-sidebar. The menu bar has Code-OSS **File, Edit, Selection, View, Go, Run,
-Terminal and Help** on the left, the current mode in the center, and
-**LAN, Macintosh, BeOS, NeXTSTEP and Machines** on the right. The Code
-commands are available while Code-OSS is active; outside Code only Quit,
-Copy/Paste and the existing CinterForge terminal/computer choices work. Each dropdown row also has a
-small category icon. Opened sessions appear in the tab strip with a matching
-icon, a tab name, and their own close button. The keyboard shortcuts and
-Reconnect buttons stay on the row directly below the tabs.
+The central area is the selected Terminal Session, emulator or Code workbench. Application menus have fixed names and positions from startup: File, Edit, Selection, View, Terminal, Story, Services, Machines and Help. Go and Run remain Code-OSS workbench menus. Commands may be enabled or disabled according to configuration and availability; opening a workbench does not replace the menu bar. On macOS, the same application menus appear in both the native system menu bar and the HTML interface. Machines contains Terminals, Macintosh, BeOS, NeXTSTEP and LAN submenus in both menu bars. The HTML menu bar uses flat desktop-style labels and cascading flyouts. The native application remembers the active tab, and Code remembers the selected Story and its recent projects. On a fresh launch, the Terminal session is selected.
 
-Icons are decorative: the written names remain the accessible labels, and
-opening/closing sessions still uses the same commands and controls.
-
-The three lightweight native applications are separate downloads. A fourth, **optional unified DevTools** archive is only needed for certain development and additional platform environments, not simply to play a game.
+The three lightweight native applications are separate downloads. Code uses the separately managed native RuntimeEnv for Server tooling. Optional DevTools provide debugger and cross-platform guest tooling; they are not required to install RuntimeEnv. Follow the in-app installation prompt when required.
 
 ### Connect to a Terminal on your LAN
 
@@ -57,10 +62,10 @@ run the HTTP Terminal is open; afterward every ordinary browser (including
 `localhost:20300`) must log in with the configured username and password.
 The native application itself opens without a browser login.
 
-The **LAN** dropdown lists other discovered CinterForge Terminal instances and
+The **Machines → LAN** submenu lists other discovered CinterForge Terminal instances and
 also accepts a private IP address. In the native application, selecting a
 listed host opens a **new independent native window** with its WebView pointed
-at that host. The native and HTML bars both show **LAN → Connect / Refresh…**. The original local
+at that host. The native and HTML bars both show **Machines → LAN → Connect… / Refresh**. The original local
 Terminal remains open.
 
 After login, you get the **host's real terminal**: shell commands, PTY/ConPTY
@@ -102,28 +107,41 @@ native output logs.
 |---|---|---|
 | **Games** | WarGames/JOSHUA, the actual IF title commands, `infinitemac` and `bedrock`; classic Mac aliases remain callable directly | `games` |
 | **16 interactive-fiction titles** | Story-driven text games with a bundled JavaScript Z-machine player | `stories` |
-| **47 public museum emulator configurations** | Search and launch the existing Macintosh, NeXTSTEP and BeOS emulators | `infinitemac` / museum menus |
+| **20 distinct public museum OS configurations** | Search and launch the existing Macintosh, NeXTSTEP and BeOS emulators | `infinitemac` / museum menus |
 | **19 terminal styles** | Explore historical and modern screen aesthetics, distinct from real OS emulation | Museum / terminal styles |
 | **Minecraft Bedrock** | Choose Java or Bedrock worlds, apply a world-specific CinterForge pack, inspect maps, and serve a selected world | `games` → `bedrock` → `bedrock report` |
 | **Cross-platform shells** | Actual Mac, Windows and Linux sessions where supported environments are present | Native Terminal menu / Code-OSS |
-| **Code-OSS (optional DevTools)** | Edit and save local projects, use integrated terminals and build tools | `code` after installing DevTools |
-| **Application platform** | Native WebView shell plus a supervised Python/HTTP backend | [Architecture](Architecture.md) |
+| **Code-OSS (native RuntimeEnv for Server tools)** | Edit and save local projects, use integrated terminals and build tools | `code` / `code install` |
+| **Application platform** | Native WebView shell plus a supervised Python/HTTP backend | Architecture |
 
 The counts come from the checked-in catalog: the game commands, separate interactive-fiction titles, emulator configurations and visual profiles are **different lists**. A style is not a bootable emulator, and historical or third-party media may be separate from the app.
 
 ## 3. Commands and help hierarchy
 
-The top-level `help` stays short. Its normal entries are:
+The startup help and `help` use the same three permanent command groups:
 
 ```text
 Commands:
-  games                         List of playable games
-  play <title>                  Launch a game (play is optional)
+  games
+  play <title>
 
-  devtools                      Manage Developer Tools. See devtools help
+  craftmaster
+  worlds
+  discord
+  java
+  bedrock
+  services
+  deploy
+
+  code
+  debugger
+  build <story>
+  assets
+  stories
+  system
 ```
 
-When a valid development configuration grants the corresponding capability, `assets` and/or `discord` appear after `devtools`. When DevTools is **actually installed**, `code` and `debugger` appear after those optional entries. Neither Code-OSS nor the debugger is advertised as installed merely because development credentials exist. The app may also display an ordinary OS-shell reminder.
+Assets and Discord remain subject to existing external capability grants; Debugger requires installed DevTools. Unavailable commands are labeled without disappearing. `stories help` describes the library and existing `story` project commands. `system <command>` invokes a native shell command, while `system devtools` exposes the existing developer tools. Ordinary native shell commands still work directly, and the older command names remain available for compatibility.
 
 At the launch question, entering `yes` displays the **same list** as entering `games`. Entering `games` again at any time redisplays it. The catalog shows `joshua` (WarGames) first, each interactive-fiction title loaded from JSON, one `infinitemac` (searchable Macintosh, NeXTSTEP and BeOS emulator gallery), and `bedrock` (Minecraft) last. Every command shown in `games` works directly **or** after `play`: `joshua` / `play joshua`, `zork1` / `play zork1`, `infinitemac` / `play infinitemac`, and `bedrock` / `play bedrock`. Both forms use exactly the same action. Bedrock retains its own subcommands (`bedrock report` and `play bedrock report` are equivalent).
 
@@ -136,7 +154,7 @@ bedrock                      Display Bedrock command help
 bedrock report               Open the Minecraft worlds HTML report
 bedrock packs                Open the Minecraft behavior pack gallery
 devtools                     Manage or offer to install developer toolchains
-code                         Open Code-OSS (DevTools installation required)
+code                         Open Code-OSS; code install/update manages native RuntimeEnv
 debugger                     Open native WebView debugging (DevTools installation required)
 ```
 
@@ -148,17 +166,17 @@ Type commands in a Terminal Session, not in a game, map or emulator text field. 
 
 **Game #1: `joshua` (also `wargames`).** This opens the existing JOSHUA experience, including its interactive game modes and its fictional WarGames narrative. Type `joshua`, `play joshua`, or `wargames` to launch it; its interface remains separate from the shell.
 
-**Infinite Mac and Terminal Styles gallery.** The `games` command lists the actual interactive-fiction titles individually, followed by one `infinitemac` entry, then `bedrock` last. Type `infinitemac` or `play infinitemac` to open a responsive, searchable gallery. The first section contains all 19 actual Terminal Styles with live palette thumbnails generated from their foreground, background and accent settings; clicking one opens a new Terminal session using that style. Below are distinct macOS, BeOS and NeXTSTEP sections containing the same 47 public emulator profiles used by the existing museum menus (the Lagomorph-only Quadra 650 remains separate). Search or filter by section, model, operating system or year. Click a thumbnail to launch the existing emulator in a new Session tab; returning to the gallery preserves its search state. Emulator thumbnails are lightweight representations of their operating-system families, **not** verified guest screenshots. No unverified Infinite Mac screenshot URLs are embedded. Classic Macintosh game commands such as `simcity`, `loom`, `marathon`, `princeofpersia` and `theoregontrail` remain available where the authored catalog and licensed media permit, but are not 67 separate entries in `games`.
+**Infinite Mac and Terminal Styles gallery.** The `games` command lists the actual interactive-fiction titles individually, followed by one `infinitemac` entry, then `bedrock` last. Type `infinitemac` or `play infinitemac` to open a responsive, searchable gallery. The first section contains all 19 actual Terminal Styles with live palette thumbnails generated from their foreground, background and accent settings; clicking one opens a new Terminal session using that style. Below are distinct macOS, BeOS and NeXTSTEP sections containing the same 20 deduplicated public OS configurations used by the existing museum menus (the Lagomorph-only Quadra 650 remains separate). Search or filter by section, model, operating system or year. Click a thumbnail to launch the existing emulator in a new Session tab; returning to the gallery preserves its search state. Emulator thumbnails are lightweight representations of their operating-system families, **not** verified guest screenshots. No unverified Infinite Mac screenshot URLs are embedded. Classic Macintosh game commands such as `simcity`, `loom`, `marathon`, `princeofpersia` and `theoregontrail` remain available where the authored catalog and licensed media permit, but are not 67 separate entries in `games`.
 
 **Interactive fiction.** Type `stories` or `games` to see the 16 short lowercase story commands. For example, `forest`, `library`, `fourofour`, `muffin`, and `muffin3` work directly or with `play` (such as `play fourofour`). The game title remains descriptive; the original story download filenames, installed data, saves, and legacy command aliases are unchanged. Depending on the title, you may need to install its authorized story content before launching it. The JavaScript Z-machine interpreter handles compatible stories and supports independently stored saved game state.
 
 **Lagomorph.** Type `lagomorph` for the preserved special Quadra 650 experience. It uses its dedicated classic-Mac boot path, application and disk assets, Battles media and manual; it is not simply a generic terminal theme. Its guest boot and automation are separate from the normal game dispatch.
 
-Browse the complete [Game Catalog](Game%20Catalog.md) for aliases and descriptions.
+Browse the complete Game Catalog for aliases and descriptions.
 
 ## 5. The Computer History Museum: emulators versus styles
 
-The configuration data describes **48 historical machine emulator profiles** (47 public museum entries across Macintosh, NeXTSTEP and BeOS, plus the Lagomorph-only Quadra 650) and **19 visual terminal profiles**. Museum entries span early microcomputers, historical terminal designs and classic Macintosh systems, including Apple II, VT100, IBM PC, Macintosh, BeOS and NeXTSTEP references.
+The configuration data describes **49 authored historical emulator records** (including duplicate system variants and the Lagomorph-only Quadra 650). The public menu deduplicates by OS family and disk: 9 Macintosh, 10 BeOS and 1 NeXTSTEP configuration and **19 visual terminal profiles**. Museum entries span early microcomputers, historical terminal designs and classic Macintosh systems, including Apple II, VT100, IBM PC, Macintosh, BeOS and NeXTSTEP references.
 
 A **terminal style** changes the visual presentation, for example color, character columns and a period-appropriate appearance. A **real emulated system** requires an underlying emulator and, where relevant, system software or boot media. The Museum distinguishes these so a period-inspired theme is not presented as a running historical operating system. The exact selectable experiences depend on installed runtimes and available media.
 
@@ -266,14 +284,13 @@ CinterForge Terminal supports native platform shells and integrated developer se
 | **Linux** | Real Linux shell/PTY on the Linux host |
 | **Windows or Linux on a Mac** | Requires the supported guest environment and optional unified DevTools package; it never substitutes a disguised Mac shell |
 
-The shared **Terminal** menu creates an integrated Code-OSS terminal tab while
-Code is active; outside Code it creates a separate outer CinterForge Session.
+The shared **Terminal** menu routes supported shell/log/Minecraft actions into Code-OSS when active, or into outer Sessions otherwise. Linux and Windows Bash are exclusively Code-OSS paths; New CinterForge Code Terminal opens/focuses the workbench. New Z-Machine Terminal works through the Code extension only; outside Code it currently reports an unknown mode.
 This also applies to the plus button. The native menu can create supported terminal,
-Server log or Minecraft console sessions. **Server** is a read-only Terminal tab showing the live local Python/HTTP backend log, not a new shell or a second server process. Choose **Machines → Server · Live log** or **Terminal → New Server Log Terminal**. Its footer displays the complete log path so you can retrieve it after a failure. It must not silently launch a second Bedrock server. With DevTools installed, type `code` to open the **Code-OSS** workbench; platform developer terminals are integrated there as well. Ordinary commands such as `pwd`, `ls`, `cd`, Git or a compiler belong in a real shell, not in a game/emulator text field.
+Server log or Minecraft console sessions. **Server** is a read-only Terminal tab showing the live local Python/HTTP backend log, not a new shell or a second server process. Choose **Machines → Terminals → Server · Live log** or **Terminal → New Server Log Terminal**. Its footer displays the complete log path so you can retrieve it after a failure. It must not silently launch a second Bedrock server. Type `code` to open the **Code-OSS** workbench. Native RuntimeEnv supplies Server tools, and optional DevTools supply supported Mac-hosted guest shells. Ordinary commands such as `pwd`, `ls`, `cd`, Git or a compiler belong in a real shell, not in a game/emulator text field.
 
 ### Runtime files and diagnostic logs
 
-Use **Terminal → Open Logs Folder** to reveal the active app or development log directory directly in Finder, Explorer, or your Linux file manager. In repository lifecycle/development mode it opens `<repo>/../Builds/Logs/CinterForgeTerminal/`; Steam-installed apps use `steamapps/common/CinterForge/Logs/CinterForgeTerminal/`; standalone macOS apps without Steam use `~/Library/Logs/CinterForgeTerminal/`. This tree includes lifecycle (Setup, Build, Stage, Test), native launch and shutdown output, the Server and session logs, Bedrock, CMake diagnostic copies, and preserved guest/VM startup, Docker, Bash, X11 and VNC logs. Some external utilities must keep their **active** files in their own state directories (for example Lima serial/host-agent logs in the VM cache and CMake diagnostics in its build tree); Terminal also copies their readable diagnostics into the central log tree. macOS system-generated crash reports remain in Apple’s `~/Library/Logs/DiagnosticReports/` and are not relocated by the app.
+**Terminal → Open Logs Folder** reveals the active log directory in your file manager. You can also use the Server Log footer or open a log path directly in Code.
 
 A Steam-installed application stores its persistent player/session data and logs in its selected Steam library, including `steamapps/common/CinterForge/Logs/CinterForgeTerminal/`. **The standalone download does not require Steam:** without an installed Steam library it keeps user state in `~/Library/Application Support/CinterForgeTerminal/` and logs in `~/Library/Logs/CinterForgeTerminal/` on macOS. **Temporary files do not belong in `steamapps`.** On macOS, the single Colima/Lima VM disk and Docker state live under the explicitly selected workspace `Builds/CFTVM/T/` when DevTools is installed; resumable DevTools ZIP downloads and disposable shell scratch still use the user OS cache under `~/Library/Caches/CinterForgeTerminal/`. Setup/build/test use sibling `<repo>/../Builds` for VM, intermediates, temporary files and lifecycle logs. The read-only app bundle can contain a folder named `Builds` as a packaged resource layout; that is **not** a writable developer Builds directory. An installed app must not create `Builds` on ordinary launch. After explicit consent to `devtools install`, it shows and creates the selected workspace `Builds` folder, installs the unified SDK at `Builds/Toolchains/`, and remembers the destination. The installed application reuses the shared workspace VM and does not create a second copy; runtime logs use Steam when installed through Steam, otherwise the OS user log directory.
 
@@ -281,15 +298,161 @@ In repository development mode—when using `./Cinter` or an explicit repository
 
 ## 8. Code-OSS: edit, save and build projects
 
-1. Install the optional DevTools, then type `code` in a Terminal Session. The default folder is the host user's `~/Source`, otherwise `~/Documents`.
-2. In Code-OSS's Command Palette, choose **CinterForge: Open Local Folder…** or **CinterForge: Open Local Workspace…** and enter an absolute host path (folders or `.code-workspace` files). The chosen workspace is restored on relaunch.
+1. Type `code` in a Terminal Session. Use `code install` or `code update` for the verified native RuntimeEnv required by Server tooling. Optional DevTools are a separate installation for guest shells and debugging. Configure both Story folders first; see the authoring guide below. Code cannot open until both folders are selected and the starter initialization succeeds.
+2. For Story projects, use **Story → Open…**, **Open Recent**, or **New Project…**. For general development, use **CinterForge: Open Local Folder…** or **CinterForge: Open Local Workspace…** in the Command Palette.
 3. Browse, edit and save files with the host account's normal filesystem permissions. Use the Code-OSS status-bar theme control to switch **Dark** (default) / **Light**; your choice is remembered.
 4. The workbench starts its integrated terminal tabs: on macOS **Mac, Server Log, Linux, Windows**; on Windows/Linux **Current Platform, Server Log**. All real shells start in the selected workspace directory. Server Log is read-only; Mac-hosted guest shells require the optional DevTools runtime.
-5. Click the **CinterForge logo** in the Code-OSS activity bar to toggle full-workbench mode. Full mode hides the surrounding Terminal tabs, its bottom status/footer and the HTML menu row on Linux/Windows; clicking the same logo restores them without stopping any shell or reloading Code-OSS. On macOS, the system menu remains available and the separate HTML menu row is hidden by default (`htmlmenus show` temporarily reveals it for development).
+5. Click the **CinterForge logo** in the Code-OSS activity bar to toggle full-workbench mode. Full mode explicitly hides the surrounding Terminal tabs, bottom status/footer and HTML menu row on all platforms; clicking the same logo restores them without stopping any shell or reloading Code-OSS. In normal mode, both native and HTML application menus are visible on macOS. The optional `htmlmenus show|hide|toggle` development command controls the HTML application menu row.
 
 Log paths printed in the **Server Log** or other integrated terminals can be opened directly in a Code-OSS editor by clicking their absolute-path links. This is a read-only view for files outside the selected workspace. In Explorer, an editor tab, or the editor context menu, choose **CinterForge: Reveal in Host File Manager** to open the actual containing folder in Finder (macOS), Explorer (Windows), or the Linux file manager. **CinterForge: Open Host Log or File…** also accepts an absolute host path. Paths must belong to the selected workspace or the existing developer/installed Logs directory. On a remote connection, file-manager reveal occurs on the **host** machine, not the browsing client.
 
 When your open folder is the `CinterForgeTerminal` source repository, its own **`Cinter`** lifecycle is available from the real developer shell. On macOS, the supported producer can build macOS, Windows and Linux releases; target-native GUI acceptance is a separate target-platform concern, not proof supplied by cross-compiling.
+
+### Story authoring: first launch and daily workflow
+
+
+#### 1. Choose your local libraries
+
+Open **Story → Projects Folder…** and **Story → Assets Folder…**. Select two existing, separate, non-nested directories. For example, create two empty folders in your Documents folder using Finder or Explorer, or select the existing CinterForge library folders if you already have them. You can also use the corresponding commands:
+
+```text
+story folders projects
+story folders assets
+```
+
+Pass an absolute path in quotes to set it directly. All other Story menu items are disabled until both folders are accessible. If you enter `code` first, Terminal requests whichever folders are missing. Canceling a picker prevents entry to Code. No remote account is needed for this local setup.
+
+The bundled example is **CraftMaster University (CraftU)**. At first Code entry, each folder is checked independently. An empty Projects folder receives the bundled CraftU project. An empty Assets folder receives only the packaged CraftU dependencies. A nonempty folder is left untouched, even if it has no usable Story or is missing a required asset. Finder/archive metadata is ignored for the emptiness check. Do not empty an established library merely to reinstall the example. If the starter archive is missing, an empty library cannot be initialized; obtain an application package with the complete starter.
+
+Code selects the last remembered valid Story; otherwise CraftU if available; otherwise the first available Story alphabetically. If none exists, use New or select a different Projects folder. Open Recent remembers up to five distinct projects, newest first. A new launch restores the active session and last selected Story. The first-ever launch starts in Terminal.
+
+#### 2. Create or open a Story
+
+Choose **Story → New Project…**, then enter a name such as `My Adventure`. The app creates `STORY-My-Adventure` in Projects and opens it in Code. Names support letters A–Z, digits, spaces, hyphens and underscores; use a maximum of 80 characters and begin with a letter or number. Spaces become hyphens in the directory name. Existing names are never overwritten, including case-only variants.
+
+| Story menu | Terminal equivalent | Behavior |
+|---|---|---|
+| New Project… | `story new "My Adventure"` | Creates and opens project |
+| Open… | `story open "My Adventure"` | Opens existing project |
+| Open Recent | `story recent` / `story recent 1` | Lists / opens the five most recent |
+| Close | `story close` | Closes current Story |
+| Bind World… | `story bind [world]` | Select and remember a local Java save |
+| Build | `story build` | Enabled when the project contains an Inform 7 `.ni` file; select the maintained Inform source |
+| Publish | `story publish beta` (or `internal` / `release`) | Publish the complete generated Site with its embedded Game |
+| Projects Folder… | `story folders projects` | Folder selection |
+| Assets Folder… | `story folders assets` | Folder selection |
+
+`story open` prompts for a name or absolute project path. `story new` without a name prompts for one. Save edits before switching projects, particularly when operating from a separate Terminal shell.
+
+To associate the current Story with an existing Minecraft Java save, choose **Story → Bind World…** or type `story bind`. Select a listed name or supply the absolute save folder path. You can also type `story bind "My Java World"`. Terminal uses the packaged CraftMaster Java inventory, and remembers the binding separately for each local Story. Reopening the dialog shows the current binding. Binding does not change the save or the project, start Minecraft, construct anything, or publish the association to a server.
+
+#### 3. Edit the project files
+
+A Story project is its entire folder. Opening a project does not require any particular internal files or folders. The Code file explorer is your authoring interface. There is a read-only Inform outline preview for People, Places, Things, Actions, Rules, Scenes, Scoring, Walkthrough and World. Edit the Inform source and authored overlays rather than the preview. A Story project has four top-level folders:
+
+```text
+STORY-My-Adventure/
+    Data/                     # authored inputs
+        world.json
+        places.json
+        people.json
+        things.json
+        layout.json
+        walkthrough.json
+        map.json
+        validation.json
+        website.json
+        WebsiteTheme/
+        GameTheme/
+        Dialogue/
+        Sounds/Atlas.mp3
+    Source/                   # authored Inform project
+        My Adventure.inform/Source/story.ni
+        Intermediates/        # generated compiler/model/validation data
+    Game/                     # generated playable game
+    Site/                     # generated interactive website
+```
+
+Only `Data/` and authored files in `Source/` are necessary to regenerate the project. `Source/Intermediates/`, `Game/` and `Site/` are disposable build outputs. Keep custom templates, portraits, CSS, scripts and validation expectations in the authored inputs.
+
+| File | Purpose |
+|---|---|
+| `Source/<project>.inform/Source/story.ni` | Inform narrative, rooms, objects and rules |
+| `Source/<project>.inform/Settings.plist`, `uuid.txt` | Desktop Inform settings and persistent project identity |
+| `Data/world.json` | Story identity and logical starting location |
+| `Data/places.json` | Authored place metadata overlay, linked to Inform by stable location IDs |
+| `Data/people.json` | Authored character metadata/asset overlay, linked by stable character IDs |
+| `Data/things.json` | Authored item/asset metadata overlay, linked by stable thing IDs |
+| `Data/layout.json` | Physical Minecraft coordinates, fills, grids and asset references |
+| `Data/walkthrough.json` | Interactive fiction command sequence |
+| `Data/map.json` | IF map overrides, not physical construction |
+| `Data/validation.json` | Authored validation cases and expected outcomes |
+| `Data/WebsiteTheme/`, `Data/GameTheme/` | Authored presentation and media |
+| `Data/website.json` | Site title, labels, artwork and optional audio reference |
+| `Data/Dialogue/` | Shared and character-specific authored RiveScript and knowledge data |
+| `Data/Sounds/Atlas.mp3` | Optional world soundtrack for Site and Atlas |
+
+New Project creates the **Let’s All Go to the Lobby** starter with your chosen name: five achievement entities, a one-coin popcorn trade, one initial point and a five-point win. The authored flatland layout, colored temporary Card frames, Site artwork, walkthrough and soundtrack are included. Minecraft manifestation and personal Collection access require the corresponding installed runtime bindings.
+
+#### 4. Preview your work
+
+**Story binding inspector:** Open `story.ni` and select **CinterForge: Preview File**. Nine tabs show the relationships between story and authored data, plus generated behavior:
+
+| Tab | JSON authority / output | Inspect |
+|---|---|---|
+| People | `Data/people.json` | Stable identity, placement and asset reference. |
+| Places | `Data/places.json` | Stable room, exits, `map.json`, `layout.json`, structure reference. |
+| Things | `Data/things.json` | Stable object, containment, physical placement and item asset. |
+| Actions | `Source/Intermediates/actions.json` | Grammar and bounded native action representation. |
+| Rules | `Source/Intermediates/rules.json` | Source-linked rule phases, conditions and effects. |
+| Scenes | `Source/Intermediates/scenes.json` | Scene begin/end predicates and transitions. |
+| Scoring | `Source/Intermediates/scoring.json` | Maximum score, score-changing and ending rules. |
+| Walkthrough | `Data/walkthrough.json` | Inform tests, authored command sequence and static command recognition. |
+| World | `Data/world.json` | Source, start, score, optional currency and Build evidence. |
+
+Filter by name, ID or status. Select a declaration to jump to Inform; select a file-linked status to open the corresponding JSON. Unsaved source and overlay changes refresh the inspector. Linked means a checked source/catalog or file relationship, not proof that gameplay works. Unverified, missing, conflicting, unspecified, JSON-only and not-required entries remain distinct. A project may legitimately contain nonphysical or external-only entities. Do not invent bindings based on display names or compiled object numbers. Older catalog names (`characters`, `rooms`, `objects`) are inspected but not silently migrated. The four generated files are read-only projections of `native_game.json` and are sealed during Build. They are not additional authored rules.
+
+**Layout:** Open `layout.json` using Preview File. The left pane shows the entire world plan (XZ); the right pane displays an isolated elevation of only the selected placement. Select a record to highlight its bounds, anchor and orientation. Drag and zoom to inspect physical geometry, and edit coordinates in the JSON. Binding reconciliation belongs in the Story inspector.
+
+The configured Assets folder is mounted as a workspace root alongside the current Story. The **Documentation** root contains editable local copies of the packaged manuals. On first entry to Code, the User Manual opens in rendered Markdown preview; subsequent launches restore the saved session. Documentation is accessible offline and its relative links open other guides. You can edit the local manuals or create your own notes; these changes persist across restarts and are not written to the packaged originals.
+
+Use **CinterForge: Preview File** from Explorer or the editor title for a separate, format-aware editor pane. SVG/PNG/JPEG/WebP/GIF use the image viewer; glTF/GLB use Babylon; `.schem` has Top, Front, Right and interactive 3D with a scrolling material legend; DOCX uses local docx-preview/JSZip; JSON uses read-only vanilla-jsoneditor tree/table/search (except the specialized layout viewer); CSV/TSV/TAB use Jspreadsheet CE. Markdown uses the built-in Code-OSS renderer with a local formatted pane; use the CinterForge preview command instead of the upstream webview. The pane supports headings, lists, code, tables, workspace document links and supported local images. Remote images and active HTML are restricted. `.rive` files have syntax coloring and an actual conversation preview with reset and memory. HTML, Website and Play use the isolated local browser with Back, Forward, Refresh and Open externally, including script/WASM execution within the preview scope. Public/live API operations remain outside that offline scope. To explore the generated website, open `Site/index.html`; the generic People, Places and Things directories link to individual profiles, the world map, model viewer and portfolio. Select Talk on a person profile to converse with the character. PDF uses local PDF.js; MP3/OGG use native WebView codecs; PFF and ZFY use the existing Zoomify renderer. Binary reads are bounded and larger files are chunked. Text files remain editable. See [Preview Styles](CinterForge%20Preview%20Styles.md) for styling and dependencies.
+
+CSV, TSV and TAB files open in a Jspreadsheet Community Edition spreadsheet tab. Use **Save** in the grid (or Ctrl/Cmd+S while focused in it) to write UTF-8 data to the original file; **Reload** discards pending edits after confirmation. Use Open With to choose the ordinary text editor. Row 1 remains editable as data; the grid does not evaluate formulas in asset inventories. Generic JSON uses the dedicated read-only tree/table viewer; edit original JSON in the text editor. The layout file keeps its specialized preview. No Excel/ODS editing is claimed: binary workbook import and lossless write-back need additional libraries. The grid preserves unchanged file bytes; edited CSV/TSV quoting may be normalized. Save before quitting, switching projects, building or uploading: use the grid’s Save command for spreadsheet changes. Jspreadsheet CE, jSuites and Formula Basic are pinned and acquired in Setup, staged with their notices, and used offline.
+
+#### 5. Build and play
+
+Build is enabled when a Story has an Inform 7 `.ni` source and both libraries are configured. Save edits first, choose **Story → Build**, and follow the streamed compiler output. Build validates Inform, extracts the native model and generates `Source/Intermediates/`, `Game/` and `Site/`. The playable Glulx reference uses Glulxe, independently of the native CinterForge game engine. Legacy compiled-only games use their existing interpreter.
+
+Select **Build and Play** to run the generated game in Terminal. The same source defines gameplay in Minecraft. Construction and deployment of a world are explicit operations; compiling a story alone does not alter an existing world.
+
+Open `Site/index.html` to inspect the generic website. Select **Play Game** to play the standalone game within the Site, and use the world music player when the project supplies audio. Every person, place and thing has a detail page. Use `Data/WebsiteTheme/` to customize the shared templates, styles and media. Each person has one portrait binding shared by the website, Talk, Minecraft conversation/trading dialog and Companion. The portrait may refer to an existing asset or a project-owned image. Site output includes readable HTML, CSS, JavaScript and JSON; edit the authored theme rather than the generated files.
+
+#### 6. Services and publishing
+
+To publish a Story website, build and test the Story, then choose **Story → Publish → Beta** (or Internal / Release) or enter `story publish beta` (or `internal` / `release`) with that Story open. Terminal uses the Server-owned publication service in RuntimeEnv and the existing Cloudflare credentials. The complete generated `Site/` replaces the public story at the channel’s Site URL (`interactive-fiction/sites/beta/<STORY-id>/index.html` for Beta), including its embedded `Game/`, music and public media. The operation reports its final URL. Authored `Data/` and `Source/` are not uploaded; no separate Game is published. A changed Inform source requires another Build. Native Minecraft coverage is independent of reference Game publication. Hosted Talk requires a connected conversation service; publishing static files alone does not deploy one. CraftMaster world publication and the application lifecycle are separate operations.
+
+Each channel has a separate Content Catalog: Internal at `https://cdn-dev.ucreg.io/index.html`, Beta at `https://cinterforge.ucreg.io/beta/index.html`, and Release at `https://cinterforge.ucreg.io/index.html`. Games register only after Site publication; Assets and Packs open the galleries in the channel's published Assets index, and Worlds reads the channel's CraftMaster world catalog. **Story → Unpublish → Beta** (or Internal / Release), or `story unpublish beta`, removes only that channel's public Site and Games entry, not authored inputs or Minecraft world data.
+
+Configure Cloudflare and a Linux hosting provider through **Services → Configure**. Choose the download source and upload destinations, then transfer Assets, Stories or Worlds, or select the aggregate transfer. Deploy to the selected servers to publish your content. Upload makes the local content authoritative; download uses the selected remote revision. Check the transfer result and open the live Site and game to verify the published revision.
+
+| Services operation | Purpose |
+|---|---|
+| Import Asset | Add a source asset to the shared library. |
+| Download / Upload | Synchronize selected libraries or all libraries. |
+| Download Source / Upload Destinations | Select configured channels or servers. |
+| Configure | Manage provider credentials and servers. |
+| Deploy | Deploy the selected accepted world and website. |
+
+Use CraftMaster and Atlas to inspect and administer Java and Bedrock worlds. Construct the selected world explicitly using its Minecraft commands (for example, `cinter:construct_craftu` with an origin for CraftU). Publishing replaces the selected content revision, not unrelated projects or authored sources.
+
+#### 7. Troubleshooting authoring
+
+- Story menu disabled: verify both chosen folders exist and are writable.
+- Code will not open: finish both folder pickers; verify the starter archive if either library is empty; verify native RuntimeEnv with `code status` and install/update it if needed; install optional DevTools only for guest/debugger features.
+- CraftU not listed: a nonempty Projects folder is intentionally not seeded. Open another project or choose a genuinely empty folder for the starter.
+- Missing structures: verify the exact `Assets/...` relative reference and asset file. A partial starter is not a valid release. Do not change your existing folder to force an install.
+- Build fails: check the selected Inform source, compiler diagnostics, library permissions and validation expectations. Fix the authored input and rebuild.
 
 ### Relaunch after a build
 
@@ -332,11 +495,11 @@ In an authorized developer shell, the documented command family is:
 | `devtools uninstall` | Remove only the confirmed managed optional toolchain |
 | `devtools report` | Produce a detailed tool/version report under `Builds/Logs/CinterForgeTerminal/` |
 
-The package is not required merely to browse or play games, inspect worlds, select packs, or run the Bedrock report. `code` and `debugger` only appear in the main help after DevTools are installed. For details, see [Developer Tooling](Developer%20Tooling.md).
+The package is not required merely to browse or play games, inspect worlds, select packs, or run the Bedrock report. `code` is listed independently; `debugger` is conditional on verified DevTools. For details, see [Developer Tooling](CinterForge%20Developer%20Tooling.md).
 
 ## 10. Cloudflare downloads and updates
 
-The [README download section](../README.md#download-cinterforgeterminal) has a platform-specific ZIP link for macOS, Windows and Linux, plus a link to a **release manifest** with checksums and the optional DevTools archive. It is managed by the repository's publishing code. When a verified public release finishes uploading and the public URLs check successfully, the README's managed download links are refreshed. The publisher does not automatically push commits to GitHub.
+The README download section has a platform-specific ZIP link for macOS, Windows and Linux, plus a link to a **release manifest** with checksums and the optional DevTools archive. It is managed by the repository's publishing code. When a verified public release finishes uploading and the public URLs check successfully, the README's managed download links are refreshed. The publisher does not automatically push commits to GitHub.
 
 For maintainers, release publishing is explicit:
 
@@ -358,7 +521,7 @@ For contributors and integrators, Terminal is more than a UI. Its reusable archi
 - A supported public `./Cinter` lifecycle and a linkable `CinterForgePythonHost` library with stable `cph_*` C ABI.
 - Cloudflare release publication, versioned manifests and verified downloads.
 
-Use the [Architecture](Architecture.md), [Integrating the Host](Integrating%20the%20Host.md), and [Build and Release](Build%20and%20Release.md) guides when developing an application on the foundation. Native capabilities are explicitly authorized; an arbitrary remote web page does not acquire workstation-wide file or process control.
+Use the Architecture, Integrating the Host, and Build and Release guides when developing an application on the foundation. Native capabilities are explicitly authorized; an arbitrary remote web page does not acquire workstation-wide file or process control.
 
 ## 12. Tips and troubleshooting
 
@@ -375,22 +538,20 @@ Use the [Architecture](Architecture.md), [Integrating the Host](Integrating%20th
 ## LAN Web Services (Bonjour)
 
 CinterForge Terminal serves its normal interactive Web UI at `http://<host-IP>:20300/`
-while the app is running. Open the **LAN** dropdown or native **File →
-CinterForge LAN Services** menu to browse the suite's available web servers.
+while the app is running. Open **Machines → LAN** in the HTML or native macOS menu to browse the suite's available web servers.
 Each discovered service advertises its own IP and port using HTTP/DNS-SD
 (`_http._tcp.local.`), so other products appear alongside Terminal: Converter
 20310, OS 20320, WebApp 20380 and additional CinterForge services on ports
 20300–20399. You can also enter a private LAN IP with an optional port.
 Selecting any service opens a new native window (or a new browser tab) without
-disturbing the current Terminal. Other Terminals require the host's LAN login
-code; after login, shell and build commands execute on the **remote host**.
+disturbing the current Terminal. Other Terminals require the host's configured LAN username and password; after login, shell and build commands execute on the **remote host**.
 Bonjour uses multicast UDP 5353, not port 20301. On macOS, allow Local Network
 access when asked. HTTP is unencrypted; do not expose these development ports to
 the public Internet.
 
 ## More information
 
-[Games and Experiences](Game%20Catalog.md) · [Architecture](Architecture.md) · [Developer Tooling](Developer%20Tooling.md) · [Build and Release](Build%20and%20Release.md) · [Contributing](Contributing.md)
+Games and Experiences · Architecture · [Developer Tooling](CinterForge%20Developer%20Tooling.md) · Build and Release · Contributing
 
 ## CinterForgeTerminal inside classic Macintosh emulators
 
@@ -427,18 +588,18 @@ FSSpec with the existing Process Manager launcher. It does not replace
 Games Report, open during startup, export images, or change the host emulator.
 
 The discovered native list contains only `APPL` executables that match the
-curated, OS-specific game assignments in [Game Catalog](Game%20Catalog.md).
+curated, OS-specific game assignments in Game Catalog.
 This currently means up to 50 scanned entries on System 7.1 and 32 on Mac OS
 7.6, counting duplicates/versions. Loom PPC is excluded. Editors, helpers,
 installers, documentation, unknown APPLs and games assigned to **another OS**
 are excluded from both the Terminal list and Games Report. Copy/export and
 `play`/`Game.txt` launch resolution use that same per-OS catalog. These OS
-assignments are initial recommendations pending guest compatibility testing. The Mac OS
+assignments are recommendations. The Mac OS
 of this already-running Macintosh does not change when you type `play`; it
 launches the game in this guest. For the separately exposed host Terminal
 classic-Mac game commands, the authored game catalog chooses an existing
 historical Macintosh emulator profile (System 7.1, Mac OS 7.6,
-or Mac OS X 10.3, as applicable) before boot. These choices are provisional,
+or Mac OS X 10.3, as applicable) before boot. These choices can be changed,
 not evidence the game has been successfully launched.
 
 For manual discovery, open `Game.txt` in SimpleText, enter an application's
@@ -454,6 +615,6 @@ application CDN permits ranged requests and Infinite Mac CORS.
 
 ### World map web service
 
-Terminal serves its available Java world maps on port 20330 independently of the active Bedrock server. Open `http://server:20330/` for the inventory or `http://server:20330/Candlewood` for a world. Use **Update map** to request an incremental conversion; this does not restart the running Bedrock server. The map follows Terminal’s LAN access and `setpass` login policy. On trusted networks configure `CINTER_MAP_TLS_CERT` and `CINTER_MAP_TLS_KEY` before starting Terminal to enable HTTPS with a certificate trusted for the server hostname. Do not expose the service to the Internet without authentication.
+Terminal serves its available Java world maps on port 20331 independently of the active Bedrock server. CraftMaster owns the Admin Console on port 20330. Open `http://server:20331/` for the inventory or `http://server:20331/Candlewood` for a world. Use **Update map** to request an incremental conversion; this does not restart the running Bedrock server. The map follows Terminal’s LAN access and `setpass` login policy. On trusted networks configure `CINTER_MAP_TLS_CERT` and `CINTER_MAP_TLS_KEY` before starting Terminal to enable HTTPS with a certificate trusted for the server hostname. Do not expose the service to the Internet without authentication.
 
 The People and Places panels use the saved Java player and village POIs. Unnamed villages use a nearby matching welcome/town/village sign within their bounds or a stable generated name. Selecting a marker animates to its location; the clickable PiP overview shows the viewport. Escape fits the map. Edit a village name or a marker color to save the annotation with the world. Java players are numbered persistently; unknown names and unavailable skins are not invented. Bedrock-only player tracking is not yet supported. Hover to inspect X/Y/Z and double-click to copy `tp @s X Y Z` with Y one block above the signed terrain depth (current dimension; not a safe-landing check). Missing elevation requires a map update.

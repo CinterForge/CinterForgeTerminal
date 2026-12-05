@@ -149,34 +149,104 @@
     })().catch(error=>state.notice('Voxel saved; Assets Report refresh failed: '+error.message));
   });
 
+  let latestAdminRequest = null;
   state.openAssetTab = async request => {
-    if (!['report', 'view', 'blockify', 'packs', 'bedrock-report'].includes(request?.kind) || typeof request.url !== 'string' ||
-        !(request.kind === 'bedrock-report' ? request.url === '/bedrock-report/index.html' : request.url.startsWith('/assets-library/'))) return;
-    const identity = request.kind === 'bedrock-report' ? 'bedrock-report' : request.kind === 'packs' ? 'packs' : request.kind === 'report' ? 'report' : request.kind === 'blockify' ? 'blockify' : request.uci;
+    const admin = request?.kind === 'craftmaster-admin';
+    if (!['report', 'view', 'blockify', 'packs', 'craftmaster-admin'].includes(request?.kind) || typeof request.url !== 'string' ||
+        !(admin ? request.url === 'http://127.0.0.1:20330/admin/' : request.url.startsWith('/assets-library/'))) return;
+    if (admin && !['127.0.0.1', 'localhost'].includes(location.hostname)) {
+      state.notice('Open CraftMaster Admin on the local owner machine.'); return;
+    }
+    if (admin && request.request_id && request.request_id === latestAdminRequest) return;
+    if (admin) latestAdminRequest = request.request_id;
+    // The owner console is cross-origin. Only this specific frame and this
+    // one-time context may request an explicit Story attachment.
+    const binding = admin && request.story && request.project ?
+      {story:request.story, project:request.project, nonce:crypto.randomUUID()} : null;
+    const base = admin ? request.url + '?' + new URLSearchParams({view:crypto.randomUUID(), navigation_parent:location.origin}) : request.url;
+    const url = binding ? base + '#' + new URLSearchParams({story:binding.story, parent:location.origin, nonce:binding.nonce}) : base;
+    const identity = admin ? 'craftmaster-admin' : request.kind === 'packs' ? 'packs' : request.kind === 'report' ? 'report' : request.kind === 'blockify' ? 'blockify' : request.uci;
     if (request.kind === 'view' && !/^CINTERASST[A-Za-z0-9#_-]{5,90}$/.test(identity || '')) return;
     const current = state.tabs.find(tab => !tab.closed && tab.kind === 'asset-view' && tab.assetKey === identity);
     if (current) {
-      current.mapFrame.src = request.url + (request.url.includes('?') ? '&' : '?') + 'refresh=' + Date.now();
+      current.adminBinding = binding;
+      if (admin) current.adminNavigate(url, true);
+      else current.mapFrame.src = request.url + (request.url.includes('?') ? '&' : '?') + 'refresh=' + Date.now();
       await state.activateTab(current);
       return;
     }
     const frame = document.createElement('iframe');
-    frame.title = request.kind === 'bedrock-report' ? 'CraftMaster Java and Bedrock worlds report' : request.kind === 'packs' ? 'CinterForge Minecraft Packs' : request.kind === 'report' ? 'CinterForge Assets library report' : request.kind === 'blockify' ? 'CinterForge original Blockify authoring' : 'CinterForge asset ' + identity;
+    frame.title = admin ? 'CraftMaster Admin Console' : request.kind === 'packs' ? 'CinterForge Minecraft Packs' : request.kind === 'report' ? 'CinterForge Assets library report' : request.kind === 'blockify' ? 'CinterForge original Blockify authoring' : 'CinterForge asset ' + identity;
     frame.referrerPolicy = 'no-referrer';
     frame.hidden = true;
-    state.computerView.append(frame);
+    // Keep navigation outside the cross-origin page so it survives Atlas and
+    // Story website navigation. History belongs to this tab, never Terminal.
+    let surface=frame, adminNavigate=null;
+    if (admin) {
+      const shell=document.createElement('div');
+      shell.className='craftmaster-map-shell';shell.hidden=true;
+      const controls=document.createElement('div');controls.className='craftmaster-map-controls';
+      const back=document.createElement('button'),forward=document.createElement('button');
+      back.type=forward.type='button';back.textContent='‹ Back';forward.textContent='Forward ›';
+      back.setAttribute('aria-label','CraftMaster Back');forward.setAttribute('aria-label','CraftMaster Forward');
+      const history=[];let index=-1;
+      const update=()=>{back.disabled=index<=0;forward.disabled=index>=history.length-1;};
+      const show=()=>{frame.src=history[index];update();};
+      adminNavigate=(destination,reset=false)=>{
+        if(reset){history.length=0;index=-1;}
+        if(history[index]===destination)return;
+        history.splice(index+1);history.push(destination);index=history.length-1;show();
+      };
+      back.onclick=()=>{if(index>0){index--;show();}};
+      forward.onclick=()=>{if(index+1<history.length){index++;show();}};
+      update();controls.append(back,forward);shell.append(controls,frame);frame.hidden=false;surface=shell;
+    }
+    state.computerView.append(surface);
     const buffer = state.makeBuffer();
     const tab = {
       key: ++state.tabSerial,
-      label: request.kind === 'bedrock-report' ? 'CraftMaster · Worlds' : request.kind === 'packs' ? 'Bedrock · Packs' : request.kind === 'report' ? 'Assets · Report' : request.kind === 'blockify' ? 'Assets · Blockify' : 'Asset · ' + (request.name || identity),
-      kind: 'asset-view', assetKey: identity, mapFrame: frame, profileId: 'modern',
+      label: admin ? 'CraftMaster · Admin' : request.kind === 'packs' ? 'Bedrock · Packs' : request.kind === 'report' ? 'Assets · Report' : request.kind === 'blockify' ? 'Assets · Blockify' : 'Asset · ' + (request.name || identity),
+      kind: 'asset-view', assetKey: identity, mapFrame: surface, adminFrame:admin?frame:null, adminNavigate, profileId: 'modern', adminBinding: binding,
       session: null, closed: false, display: new state.VTOutput(buffer), buffer
     };
     tab.display.target = buffer;
     state.tabs.push(tab);
     await state.activateTab(tab);
-    frame.src = request.url;
+    if(admin) adminNavigate(url); else frame.src = url;
   };
+
+  window.addEventListener('message', event => {
+    if(event.origin!=='http://127.0.0.1:20330'||event.data?.type!=='cinterforge-admin-navigate')return;
+    const tab=state.tabs.find(item=>!item.closed&&item.assetKey==='craftmaster-admin'&&item.adminFrame?.contentWindow===event.source);
+    if(!tab)return;
+    try {
+      const destination=new URL(event.data.url,event.origin);
+      if(destination.origin!==event.origin||destination.username||destination.password||
+        !/^\/(?:atlas|story-site)\/[a-f0-9]{24}\//.test(destination.pathname))return;
+      tab.adminNavigate(destination.href);
+    } catch(_) { /* Ignore malformed navigation requests. */ }
+  });
+
+  window.addEventListener('message', async event => {
+    if (event.origin !== 'http://127.0.0.1:20330' || event.data?.type !== 'cinterforge-bind-world') return;
+    const tab = state.tabs.find(item => !item.closed && item.assetKey === 'craftmaster-admin' && item.adminFrame?.contentWindow === event.source);
+    const binding = tab?.adminBinding;
+    if (!binding || binding.busy || event.data.nonce !== binding.nonce || event.data.story !== binding.story ||
+        !/^[a-f0-9]{24}$/.test(event.data.world || '')) return;
+    binding.busy = true;
+    try {
+      await state.saveCodeBeforeSwitch();
+      const result = await state.api('/code/command', {operation:'application-command', args:['story','attach',event.data.world], expected_project:binding.project});
+      if (!result.world_bound) throw new Error('CraftMaster did not confirm the attachment.');
+      tab.adminBinding = null;
+      event.source.postMessage({type:'cinterforge-bind-result', nonce:binding.nonce, message:'Attached '+result.bound_world.name}, event.origin);
+      await state.refreshStoryMenu();
+      state.notice('Attached '+result.bound_world.name+' to '+binding.story);
+    } catch (error) {
+      event.source.postMessage({type:'cinterforge-bind-result', nonce:binding.nonce, error:error.message}, event.origin);
+      state.notice('Bind World: '+error.message);
+    } finally { binding.busy = false; }
+  });
 
   // Reuse the very same terminal and emulator profiles used by the museum
   // menus. The gallery is only a different discovery surface, never a second
@@ -464,7 +534,10 @@
       if (request?.kind === 'picker') state.openAssetPicker();
       else if (request?.kind === 'emulators') await state.openEmulatorGalleryTab();
       else if (request?.kind === 'games-report') await state.openGamesReportTab();
-      else if (request?.kind) await state.openAssetTab(request);
+      else if (request?.kind === 'craftmaster-admin') {
+        try { await state.openAssetTab(request); }
+        catch (error) { state.notice('CraftMaster Admin: '+error.message); }
+      } else if (request?.kind) await state.openAssetTab(request);
     } catch (_) { /* Not configured, no credentials, or server exiting. */ }
     finally { polling = false; }
   }, 650);

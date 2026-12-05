@@ -58,6 +58,18 @@ CinterForgeState.codeCommands = typeof BroadcastChannel === 'function'
   // Original source lines 304–304
 CinterForgeState.codeCommandSerial = 0;
 CinterForgeState.pendingCodeCommands = new Map();
+CinterForgeState.pendingCodeSaves = new Map();
+CinterForgeState.saveCodeBeforeSwitch = async () => {
+    if (CinterForgeState.codeFrame.dataset.loaded !== 'true') return;
+    if (!CinterForgeState.codeCommands || !CinterForgeState.codeOwnerId)
+      throw new Error('Code is still opening; try again when the workbench is ready.');
+    const requestId=++CinterForgeState.codeCommandSerial;
+    await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{CinterForgeState.pendingCodeSaves.delete(requestId);reject(new Error('Code did not confirm saving open files.'));},15000);
+      CinterForgeState.pendingCodeSaves.set(requestId,{timer,resolve,reject});
+      CinterForgeState.codeCommands.postMessage({type:'save-before-switch',owner:CinterForgeState.codeOwnerId,requestId});
+    });
+};
 
   // Original source lines 305–306
 CinterForgeState.codeIsActive = () => CinterForgeState.activeTab?.profileId === 'codeoss' &&
@@ -67,7 +79,21 @@ CinterForgeState.codeIsActive = () => CinterForgeState.activeTab?.profileId === 
 CinterForgeState.terminalOverlay = CinterForgeState.$('terminal-overlay');
 
   // Original source lines 311–316
-CinterForgeState.setCodeWrapperHidden = function setCodeWrapperHidden(hidden) {
+// Remember the explicit Cinter button preference separately from the
+// temporary chrome required by non-Code tabs. This uses the same durable
+// origin-local storage as the existing terminal layout.
+CinterForgeState.codeWrapperPreferenceKey = 'cinterterminal.code-wrapper-hidden.v1';
+CinterForgeState.codeWrapperPreference = false;
+if (!CinterForgeState.acceptUI) {
+    try { CinterForgeState.codeWrapperPreference = localStorage.getItem(CinterForgeState.codeWrapperPreferenceKey) === 'true'; }
+    catch (_) { /* Storage may be unavailable. */ }
+}
+CinterForgeState.setCodeWrapperHidden = function setCodeWrapperHidden(hidden, remember = false) {
+    if (remember && !CinterForgeState.acceptUI) {
+        CinterForgeState.codeWrapperPreference = Boolean(hidden);
+        try { localStorage.setItem(CinterForgeState.codeWrapperPreferenceKey, String(Boolean(hidden))); }
+        catch (_) { /* Keep the current view usable. */ }
+    }
     CinterForgeState.terminalOverlay.dataset.codeWrapperHidden = hidden ? 'true' : 'false';
     if (hidden) document.querySelectorAll('.terminal-menu[open]').forEach(menu => { menu.open = false; });
     CinterForgeState.codeFrame.contentWindow?.postMessage({type: 'cinterforge-terminal-wrapper-state', hidden},
@@ -78,7 +104,7 @@ CinterForgeState.setCodeWrapperHidden = function setCodeWrapperHidden(hidden) {
 window.addEventListener('message', event => {
     if (event.source !== CinterForgeState.codeFrame.contentWindow || event.origin !== window.location.origin ||
         event.data?.type !== 'cinterforge-terminal-wrapper-toggle' || !CinterForgeState.codeIsActive()) return;
-    CinterForgeState.setCodeWrapperHidden(CinterForgeState.terminalOverlay.dataset.codeWrapperHidden !== 'true');
+    CinterForgeState.setCodeWrapperHidden(CinterForgeState.terminalOverlay.dataset.codeWrapperHidden !== 'true', true);
   });
 
   // Original source lines 324–332
@@ -103,6 +129,14 @@ CinterForgeState.sendCodeCommand = function sendCodeCommand(type, data = {}) {
   // Original source lines 338–377
 if (CinterForgeState.codeCommands) CinterForgeState.codeCommands.onmessage = async event => {
     const message = event.data || {};
+    if (message.type === 'save-before-switch-result') {
+      const pending=CinterForgeState.pendingCodeSaves.get(message.requestId);
+      if (pending && message.owner===CinterForgeState.codeOwnerId) {
+        clearTimeout(pending.timer); CinterForgeState.pendingCodeSaves.delete(message.requestId);
+        if (message.ok) pending.resolve(); else pending.reject(new Error(message.error||'Unable to save open files.'));
+      }
+      return;
+    }
     if (message.type === 'code-command-ack') {
       clearTimeout(CinterForgeState.pendingCodeCommands.get(message.requestId));
       CinterForgeState.pendingCodeCommands.delete(message.requestId);
@@ -175,9 +209,12 @@ window.addEventListener('message', event => {
     if (!data || data.type !== 'cinterforge-codeoss-health') return;
     if (data.status === 'ready') {
       CinterForgeState.codeReady = true;
+      if (CinterForgeState.codeIsActive())
+        CinterForgeState.setCodeWrapperHidden(CinterForgeState.codeWrapperPreference);
       CinterForgeState.codeError.hidden = true;
       CinterForgeState.updateCodeMenuMode();
       CinterForgeState.requestCodeServiceMenus();
+      void CinterForgeState.refreshStoryMenu();
       for (const name of CinterForgeState.CODE_MENU_NAMES) void CinterForgeState.refreshCodeMenu(name);
       CinterForgeState.notice('VS Code workbench ready');
     } else if (data.status === 'error') {

@@ -63,11 +63,12 @@ if os.name != 'nt':
 from runtime import CinterForgeSettings as _CinterForgeSettings
 from runtime.CinterForgeBedrockAccess import (BedrockServerAccess, install_world_status_bridge,
                                             install_selected_world_pack, extract_bedrock_archive, install_testgrounds_pack,
-                                            copy_managed_world, install_cinter_utility_pack, sync_package_run_tree,
+                                            copy_managed_world, install_cinter_utility_pack, install_world_story_pack, sync_package_run_tree,
                                             _checked_url, _curl_download, discover_lan_bedrock,
                                             mac_bedrock_run_command, compatible_bds_entry, verified_bds_receipt)
 from runtime.CinterForgeBedrockProperties import BedrockProperties, read_world_settings, _atomic_write, _merge_text
 from runtime.CinterForgeCode import CinterForgeCodeWorkspace
+from runtime.CinterForgeJava import _world_command_name, scan_java_worlds, java_saves_destination
 from runtime.CinterForgeGuest import CinterForgeGuestSupervisor
 from runtime.CinterForgeLogging import CinterForgeRuntimeLog
 from runtime.CinterForgeVM import CinterForgeVM
@@ -110,20 +111,6 @@ def _terminate_owned_bedrock(process, *, force: bool) -> None:
 
 
 ASSET_LOCATION = _CinterForgeSettings.ASSETS  # Existing caller compatibility.
-
-
-def _world_command_name(world: dict) -> str:
-    """A single, human-facing name suitable for `bedrock <name>`.
-
-    Java world exports follow CraftMaster's final parenthesized folder suffix.
-    Bedrock level names are authoritative; their opaque folder IDs are not
-    commands unless the caller explicitly supplies an existing ID.
-    """
-    raw = str(world.get('folder') if world.get('edition') == 'java' else world.get('name') or '')
-    suffix = re.search(r'\(([^()]*)\)\s*$', raw)
-    if suffix and suffix.group(1).strip():
-        return suffix.group(1).strip()
-    return str(world.get('name') or world.get('folder') or '').strip()
 
 
 def _sha256(path: Path) -> str:
@@ -614,19 +601,7 @@ class CinterForgeBedrockManager:
             return self.list_worlds()
 
     def _java_saves_destination(self) -> Path:
-        """The native login account, even if the worker has a synthetic HOME."""
-        home = self._login_home()
-        if self.platform == 'mac':
-            paths = [home / 'Library/Application Support/minecraft/saves']
-        elif self.platform == 'win':
-            roaming = Path(os.environ.get('APPDATA', str(home / 'AppData/Roaming')))
-            paths = [roaming / '.minecraft/saves']
-        else:
-            paths = [home / '.minecraft/saves']
-        path = paths[0]
-        if path.is_symlink() or any(p.name.casefold() == 'builds' for p in (path.resolve(), *path.resolve().parents)):
-            raise RuntimeError('Unsafe Java saves directory: ' + str(path))
-        return path
+        return java_saves_destination(self._login_home(), self.platform)
 
     def _java_world_roots(self) -> list[Path]:
         path = self._java_saves_destination()
@@ -655,35 +630,17 @@ class CinterForgeBedrockManager:
         if not roots:
             return []
         binary, _ = self._craftmaster_cli()
-        worlds = []
-        for root in roots:
-            scan = subprocess.run([str(binary), 'worlds', '--json', '--root', str(root)],
-                                  capture_output=True, text=True, timeout=90, check=False)
-            if scan.returncode:
-                raise RuntimeError('CraftMaster Java world scan failed: ' + scan.stderr[-1000:])
-            data = json.loads(scan.stdout)
-            if data.get('schema') != 'cinterforge.craftmaster.worlds.v1':
-                raise RuntimeError('CraftMaster returned unexpected worlds inventory schema')
-            for item in data.get('worlds', []):
-                path = Path(item.get('path', ''))
-                if (not path.is_dir() or path.is_symlink() or
-                        not path.resolve().parent == root or
-                        not (path / 'level.dat').is_file() or (path / 'db').is_dir()):
-                    continue
-                world = {'name': item['name'], 'folder': path.name,
-                         'path': str(path.resolve()), 'root': str(root),
-                         'edition': 'java', 'dimensions': item.get('dimensions', {})}
-                world['command_name'] = _world_command_name(world)
-                world['id'] = self._world_id(world)
-                # User-owned world state lives beside the Java save, never in Builds.
-                local = path / 'CinterForge'
-                try:
-                    if local.is_symlink():
-                        raise OSError('CinterForge is a symlink')
-                    local.mkdir(exist_ok=True)
-                except OSError as error:
-                    world['storage_error'] = str(error)
-                worlds.append(world)
+        worlds = scan_java_worlds(binary, roots)
+        for world in worlds:
+            # Preserve existing Bedrock manager behavior; the shared scanner
+            # itself is read-only for Story binding.
+            local = Path(world['path']) / 'CinterForge'
+            try:
+                if local.is_symlink():
+                    raise OSError('CinterForge is a symlink')
+                local.mkdir(exist_ok=True)
+            except OSError as error:
+                world['storage_error'] = str(error)
         return worlds
 
     def java_world_export_name(self, world: dict) -> str:
@@ -1815,6 +1772,7 @@ class CinterForgeBedrockManager:
                 raise RuntimeError('Managed Bedrock world is incomplete: ' + str(target))
             self._install_world_status_bridge(target)
             self._install_selected_world_pack(target, selected_world or world)
+            install_world_story_pack(self.run_root,target,Path((selected_world or world)['path']),report=self._append_log)
             # Must follow Add-On installation: discover its actual cinter:* item
             # definitions, then register the generated function for this world.
             self._install_cinter_utility_pack(target)

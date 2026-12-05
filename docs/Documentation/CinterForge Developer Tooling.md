@@ -1,5 +1,7 @@
 # Developer Tooling
 
+[Back to the User Manual](CinterForge%20Terminal%20User%20Manual.md)
+
 CinterForge Terminal is usable as a **game application without a developer SDK**. All ordinary development—Bash/PowerShell, compilers, source editing, diagnostics, tool installation and the complete `Cinter` lifecycle—runs inside the **Code-OSS workbench**, launched by `code` from the Game Terminal.
 
 There is **one optional unified DevTools release** containing the platform-specific developer toolchain closure for macOS, Windows **and** Linux. It is not three unrelated SDK downloads and is not bundled into each lightweight native Terminal application.
@@ -66,7 +68,7 @@ The canonical interface is **`devtools install <path/to/source>`**, followed by 
 2. Inside Code-OSS, open the Command Palette and run **CinterForge: Open Local Folder…** or **CinterForge: Open Local Workspace…**. Enter an **absolute path on the Terminal host** to a directory or an existing `.code-workspace` file. The browser-hosted workbench uses a path prompt, not an invented OS-native folder dialog. Multi-root workspaces expose each named local folder in Explorer.
 3. Browse, edit, and save files using the current host user's normal filesystem permissions. Closing and reopening Code-OSS restores the last selected folder/workspace and the dark/light preference. Dark is the initial default; use **CinterForge: Toggle Light/Dark Mode** or the clickable theme control in Code-OSS's status bar to switch.
 4. The integrated terminals start automatically in the selected workspace directory. **Mac: Mac shell, read-only Server Log, Linux shell, Windows shell (four tabs)**. **Windows/Linux: host shell and read-only Server Log (two tabs)**. Mac-hosted Linux/Windows are each limited to one integrated shell and use actual optional DevTools guest environments, not rebranded Mac Bash; Code-OSS mounts the selected host folder at `/workspace` in each guest.
-The native Mac Bash Terminal Sessions use the same selected workspace root as Code-OSS (normally the source-repository parent). On macOS the outer HTML menubar is hidden by default because the native system menu owns those commands. For development inspection, type `htmlmenus show`, `htmlmenus hide` or `htmlmenus toggle` in a Mac shell Session; this only changes visibility of the existing HTML row. Linux/Windows retain one HTML menu row directly above the Session tabs.
+The native Mac Bash Terminal Sessions use the same selected workspace root as Code-OSS (normally the source-repository parent). On macOS the outer HTML application menubar is visible by default alongside the equivalent native system menu. The shared Machines menu contains Terminals, Macintosh, BeOS, NeXTSTEP and LAN, with identical recursive command models on both surfaces. For development inspection, type `htmlmenus show`, `htmlmenus hide` or `htmlmenus toggle` in a Mac shell Session; this only changes visibility of the existing HTML application menu row. Linux/Windows retain the HTML menus above the Session tabs.
 
 5. Edit and save authored files, use Git and shell tools, then invoke the repository's supported `./Cinter setup|build|stage|test|all|status|publish|fetch` commands directly. Publishing is separately explicit.
 
@@ -97,7 +99,7 @@ The lightweight native Windows application includes a pinned, SHA-256-checked `p
 On macOS, the *optional* Windows/Linux guest Bash sessions use the one DevTools package and dedicated Colima profile `t`. Repository development and an installed app with explicitly installed DevTools both use the one selected `Builds/CFTVM/T` directory for VM state, with persistent installed-app runtime logs under its Steam `steamapps` Logs tree. Explicit `devtools install` creates the selected developer `Builds` for SDK files; mere app launch does not. The signed `Contents/Resources/Builds` payload is never writable. Docker commands use the single managed `t` socket, not a fragile `colima-t` context file. Neither backend silently falls back to Mac Bash.
 
 
-The **single Code-OSS Session** remains mounted while changing Session tabs. Its editor and live PTYs are disposed only when the user closes the Code-OSS tab. The File/Edit/Selection/View/Go/Run/Terminal/Help menu skeleton remains identical in Code-OSS and other modes; editor-only commands appear disabled outside Code-OSS. Mac, Windows, and Linux Launcher actions focus or open their one corresponding Session each.
+The **single Code-OSS Session** remains mounted while changing Session tabs. Its editor and live PTYs are disposed only when the user closes the Code-OSS tab. The File/Edit/Selection/View/Terminal/Story/Services/Machines/Help application menu skeleton remains fixed in Code-OSS and other modes; Go and Run are part of the workbench itself. Mac, Windows, and Linux Launcher actions focus or open their one corresponding Session each.
 
 
 ## Managed QEMU for macOS AMD64 guest

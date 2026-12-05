@@ -41,3 +41,133 @@
 #if_root #code-offline-empty { position:absolute; inset:34px 0 0; overflow:auto; padding:22px; color:#aaa; font-size:13px; pointer-events:none; }
 #if_root .code-offline-project-title { color:#ddd; font-weight:600; margin-bottom:14px; }
 #if_root .code-offline-project-files { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; line-height:1.65; color:#8f9ba8; }
+
+/* CinterForge Code preview design system. This authored file is also staged
+   into the Code-OSS document; scope all rules to the preview editor. These
+   public variables can be adjusted in one place; native VS Code theme tokens
+   supply the default light/dark palette. See docs/PreviewStyles.md. */
+.cinterforge-layout-preview {
+    --cf-preview-bg: var(--vscode-editor-background, #1e1e1e);
+    --cf-preview-ink: var(--vscode-editor-foreground, #ddd);
+    --cf-preview-muted: var(--vscode-descriptionForeground, #999);
+    --cf-preview-border: var(--vscode-panel-border, #777);
+    --cf-preview-control: var(--vscode-editorWidget-background, #252525);
+    --cf-preview-accent: var(--vscode-focusBorder, #3794ff);
+    --cf-preview-font: var(--vscode-font-family, system-ui, sans-serif);
+    --cf-preview-size: 12px;
+    --cf-preview-gap: 6px;
+    --cf-preview-bar: 26px;
+    --cf-preview-radius: 5px;
+    --cf-layout-places: #739cb7;
+    --cf-layout-people: #d5a36a;
+    --cf-layout-things: #ac83c6;
+    --cf-layout-fills: #779666;
+    --cf-layout-regions: #779666;
+    --cf-layout-grids: #7c9fa0;
+    --cf-layout-water: #528bac;
+    --cf-layout-path: #b5ad95;
+    --cf-layout-wall: #89949e;
+    --cf-layout-selected: #e4a442;
+    --cf-layout-missing: var(--vscode-errorForeground, #dc6969);
+    --cf-block-water: #4d86cc;
+    --cf-block-plant: #648e45;
+    --cf-block-sand: #d8c294;
+    --cf-block-stone: #888b90;
+    --cf-block-glass: #9ed9df;
+    --cf-block-wood: #a98655;
+    --cf-block-earth: #896447;
+    --cf-block-light: #e7e7df;
+    --cf-chat-player-bg: var(--vscode-button-background, #265d92);
+    --cf-chat-player-ink: var(--vscode-button-foreground, white);
+    --cf-chat-reply-bg: var(--cf-preview-control);
+    --cf-chat-width: 80%;
+    --cf-chat-radius: 10px;
+    background: var(--cf-preview-bg); color: var(--cf-preview-ink);
+    font: var(--cf-preview-size)/1.45 var(--cf-preview-font);
+    overflow: hidden !important; min-height: 0; min-width: 0;
+}
+.cinterforge-layout-preview .cf-preview { display:flex; flex-direction:column; flex:1; min-width:0; min-height:0; overflow:hidden; }
+.cinterforge-layout-preview .cf-canvas { flex:1; min-width:0; min-height:0; width:100%; display:block; overflow:hidden; touch-action:none; }
+.cinterforge-layout-preview .cf-status,
+.cinterforge-layout-preview .cf-toolbar { display:flex; align-items:center; flex:0 0 auto; min-height:var(--cf-preview-bar); padding:2px var(--cf-preview-gap); gap:var(--cf-preview-gap); }
+.cinterforge-layout-preview .cf-status { border-top:1px solid var(--cf-preview-border); color:var(--cf-preview-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums; }
+.cinterforge-layout-preview .cf-toolbar { border-bottom:1px solid var(--cf-preview-border); overflow-x:auto; }
+.cinterforge-layout-preview .cf-grow { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.cinterforge-layout-preview .cf-toolbar button,
+.cinterforge-layout-preview .cf-preview button,
+.cinterforge-layout-preview .cf-preview input,
+.cinterforge-layout-preview .cf-preview select { font:inherit; color:inherit; background:var(--cf-preview-control); border:1px solid var(--cf-preview-border); border-radius:var(--cf-preview-radius); padding:3px 8px; }
+.cinterforge-layout-preview .cf-preview button { cursor:pointer; white-space:nowrap; }
+.cinterforge-layout-preview .cf-preview button:disabled { opacity:.45; cursor:default; }
+.cinterforge-layout-preview .cf-preview :focus-visible { outline:1px solid var(--cf-preview-accent); outline-offset:1px; }
+.cinterforge-layout-preview .cf-toolbar button[aria-selected=true] { border-color:var(--cf-preview-accent); }
+.cinterforge-layout-preview .cf-preview iframe { flex:1; min-height:0; width:100%; border:0; background:var(--cf-preview-bg); }
+.cinterforge-layout-preview .cf-views { flex:1; min-width:0; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); grid-template-rows:minmax(0,1fr) minmax(0,1fr); gap:1px; background:var(--cf-preview-border); }
+.cinterforge-layout-preview .cf-viewport { position:relative; display:flex; align-items:center; justify-content:center; min-width:0; min-height:0; overflow:hidden; background:var(--cf-preview-bg); }
+.cinterforge-layout-preview .cf-viewport[hidden] { display:none; }
+.cinterforge-layout-preview .cf-views.cf-maximized { grid-template: minmax(0,1fr) / minmax(0,1fr); }
+.cinterforge-layout-preview .cf-view-label { position:absolute; z-index:1; top:6px; left:8px; color:var(--cf-preview-muted); font-size:11px; pointer-events:none; }
+.cinterforge-layout-preview .cf-schematic { display:flex; flex:1; min-height:0; min-width:0; }
+.cinterforge-layout-preview .cf-legend { flex:0 1 clamp(90px, 20%, 200px); overflow:auto; border-left:1px solid var(--cf-preview-border); padding:var(--cf-preview-gap); }
+.cinterforge-layout-preview .cf-legend-row { display:flex; align-items:flex-start; gap:6px; padding:3px 0; overflow-wrap:anywhere; }
+.cinterforge-layout-preview .cf-swatch { display:inline-block; flex:0 0 10px; height:10px; margin-top:4px; background:var(--cf-swatch); }
+.cinterforge-layout-preview .cf-projection { image-rendering:pixelated; max-width:100%; max-height:100%; }
+.cinterforge-layout-preview .cf-entity-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%, 190px),1fr)); gap:var(--cf-preview-gap); align-content:start; overflow:auto; flex:1; min-height:0; padding:var(--cf-preview-gap); }
+.cinterforge-layout-preview .cf-entity { border:1px solid var(--cf-preview-border); border-radius:var(--cf-preview-radius); padding:8px; min-width:0; text-align:left; overflow-wrap:anywhere; background:var(--cf-preview-control); }
+.cinterforge-layout-preview .cf-entity p { color:var(--cf-preview-muted); margin:4px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.cinterforge-layout-preview .cf-topology-node { fill:var(--cf-preview-control); stroke:var(--cf-preview-border); }
+.cinterforge-layout-preview .cf-topology-node:hover { stroke:var(--cf-preview-accent); }
+.cinterforge-layout-preview .cf-topology-edge { stroke:var(--cf-preview-muted); fill:none; stroke-opacity:.65; }
+.cinterforge-layout-preview .cf-topology-text { fill:var(--cf-preview-ink); }
+.cinterforge-layout-preview .cf-thread { display:flex; flex-direction:column; flex:1; min-height:0; overflow:auto; gap:10px; padding:12px; }
+.cinterforge-layout-preview .cf-bubble { max-width:var(--cf-chat-width); border-radius:var(--cf-chat-radius); padding:9px 12px; white-space:pre-wrap; overflow-wrap:anywhere; align-self:flex-start; background:var(--cf-chat-reply-bg); }
+.cinterforge-layout-preview .cf-bubble.cf-player { align-self:flex-end; background:var(--cf-chat-player-bg); color:var(--cf-chat-player-ink); }
+.cinterforge-layout-preview .cf-prompt { display:flex; gap:var(--cf-preview-gap); align-items:center; padding:var(--cf-preview-gap); border-top:1px solid var(--cf-preview-border); }
+.cinterforge-layout-preview .cf-prompt input { flex:1; min-width:0; }
+
+/* Shared preview geometry: content fills the editor; chrome stays compact. */
+.cinterforge-layout-preview .cf-toolbar .cf-icon-button { font-size:16px; line-height:1; min-width:28px; height:24px; padding:2px 5px; }
+.cinterforge-layout-preview .cf-address { white-space:nowrap; color:var(--cf-preview-muted); }
+.cinterforge-layout-preview .cf-topology { flex:1; min-height:0; min-width:0; display:flex; overflow:hidden; }
+.cinterforge-layout-preview .cf-topology-text { font:var(--cf-preview-size) var(--cf-preview-font); pointer-events:none; }
+.cinterforge-layout-preview .cf-topology-start { stroke:var(--cf-preview-accent); stroke-width:2; }
+.cinterforge-layout-preview .cf-topology g[role=button], .cinterforge-layout-preview .cf-entity[tabindex] { cursor:pointer; }
+.cinterforge-layout-preview .cf-empty { padding:var(--cf-preview-gap); color:var(--cf-preview-muted); }
+.cinterforge-layout-preview .cf-error { color:var(--vscode-errorForeground,#dc6969); }
+.cinterforge-layout-preview .cf-preview .cf-prompt input { padding:7px 9px; }
+.cinterforge-layout-preview .cf-preview iframe { display:block; }
+
+/* Prebuilt read-only document/data viewers occupy the entire preview pane. */
+.cinterforge-layout-preview .cf-json-view { flex:1; min-height:0; min-width:0; overflow:hidden; --jse-theme-color:var(--cf-preview-accent); }
+.cinterforge-layout-preview .cf-docx-frame { background:var(--cf-preview-control); }
+
+/* Trusted standalone Zoomify frame; image coordinates, not world coordinates. */
+html:has(> body.cf-zoomify-page), body.cf-zoomify-page { height:100%; margin:0; }
+body.cf-zoomify-page { display:flex; flex-direction:column; overflow:hidden; color-scheme:light dark; --cf-preview-bg:Canvas; --cf-preview-ink:CanvasText; --cf-preview-muted:GrayText; }
+body.cf-zoomify-page canvas { flex:1; min-height:0; width:100%; touch-action:none; }
+body.cf-zoomify-page #status { padding:4px 8px; border-top:1px solid var(--cf-preview-border); color:var(--cf-preview-muted); }
+
+/* Story binding inspector and plan/elevation split, shared editor theme. */
+.cinterforge-layout-preview .cf-layout-views { flex:1; min-width:0; min-height:0; display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:1px; background:var(--cf-preview-border); }
+.cinterforge-layout-preview .cf-layout-empty { max-width:24ch; margin:1rem; text-align:center; color:var(--cf-preview-muted); }
+.cinterforge-layout-preview .cf-binding-toolbar { flex-wrap:wrap; }
+.cinterforge-layout-preview .cf-binding-tabs { display:flex; flex-wrap:wrap; gap:3px; }
+.cinterforge-layout-preview .cf-binding-tabs button[aria-selected=true] { border-color:var(--cf-preview-accent); color:var(--cf-preview-ink); background:var(--cf-preview-bg); }
+.cinterforge-layout-preview .cf-binding-scroll,.cinterforge-layout-preview .cf-markdown { flex:1; overflow:auto; min-height:0; min-width:0; }
+.cinterforge-layout-preview .cf-binding-table { border-collapse:collapse; width:100%; text-align:left; }
+.cinterforge-layout-preview .cf-binding-table th { position:sticky; top:0; z-index:1; background:var(--cf-preview-control); }
+.cinterforge-layout-preview .cf-binding-table th,.cinterforge-layout-preview .cf-binding-table td { padding:6px 8px; border-bottom:1px solid var(--cf-preview-border); vertical-align:top; }
+.cinterforge-layout-preview .cf-binding-identity { min-width:150px; }
+.cinterforge-layout-preview .cf-binding-key,.cinterforge-layout-preview .cf-binding-detail { color:var(--cf-preview-muted); overflow-wrap:anywhere; white-space:pre-wrap; }
+.cinterforge-layout-preview .cf-binding-status { font-weight:600; white-space:nowrap; }
+.cinterforge-layout-preview .cf-binding-status[data-status=linked] { color:var(--vscode-testing-iconPassed,#419b65); }
+.cinterforge-layout-preview .cf-binding-status[data-status=missing],.cinterforge-layout-preview .cf-binding-status[data-status=conflict],.cinterforge-layout-preview .cf-binding-status[data-status=unsupported] { color:var(--vscode-errorForeground,#dc6969); }
+.cinterforge-layout-preview .cf-binding-status[data-status=unverified],.cinterforge-layout-preview .cf-binding-status[data-status=unspecified] { color:var(--vscode-editorWarning-foreground,#b98738); }
+.cinterforge-layout-preview .cf-markdown { font:var(--vscode-markdown-font-size,14px)/1.6 var(--cf-preview-font); padding:12px 24px 36px; }
+.cinterforge-layout-preview .cf-markdown pre { padding:12px; overflow:auto; background:var(--cf-preview-control); }
+.cinterforge-layout-preview .cf-markdown table { border-collapse:collapse; }
+.cinterforge-layout-preview .cf-markdown td,.cinterforge-layout-preview .cf-markdown th { padding:5px 9px; border:1px solid var(--cf-preview-border); }
+.cinterforge-layout-preview .cf-markdown a { color:var(--vscode-textLink-foreground,var(--cf-preview-accent)); }
+.cinterforge-layout-preview .cf-markdown blockquote { border-left:3px solid var(--cf-preview-border); margin-left:0; padding-left:12px; }
+
+.cinterforge-layout-preview .cf-markdown-local-image { max-width:100%; height:auto; }

@@ -64,7 +64,24 @@
     // from the extension worker, or report activation failure visibly.
     var buildRequestSerial = 0;
     var pendingBuildRequests = new Map();
+    var canBuildTerminalStory = false;
+    function refreshBuildCapability() {
+        if (!isTerminalWrapperHost()) return;
+        document.querySelectorAll('[data-cinterforge-build-bound="1"]').forEach(node => {
+            node.setAttribute('aria-disabled', String(!canBuildTerminalStory));
+            node.classList.toggle('disabled', !canBuildTerminalStory);
+        });
+        var row = document.querySelector('#cinterforge-file-menu [data-story-build]');
+        if (row) row.disabled = !canBuildTerminalStory;
+    }
+    window.addEventListener('message', function(event) {
+        if (event.source !== window.parent || event.origin !== window.location.origin ||
+            event.data?.type !== 'cinterforge-story-build-capability') return;
+        canBuildTerminalStory = Boolean(event.data.canBuild);
+        refreshBuildCapability();
+    });
     function requestTerminalBuild(debug) {
+        if (isTerminalWrapperHost() && !canBuildTerminalStory) return;
         if (!channel) { window.alert('CinterForge extension channel unavailable'); return; }
         var requestId = 'build-' + Date.now() + '-' + (++buildRequestSerial);
         var timer = setTimeout(function () {
@@ -81,18 +98,22 @@
         pendingBuildRequests.delete(data.requestId);
     });
 
-    // One workbench-owned preview pane. No external preview extension, CDN or
-    // privileged execution of authored HTML. All selected files use workspace FS.
-    var previewPane = null, previewCleanup = null, previewId = '', previewSerial = 0;
-    var previewPending = new Map(), babylonLoad = null;
-    var previewNonce = document.currentScript?.nonce || 'cinterforge';
-    function closePreview() {
-        if (previewCleanup) { previewCleanup(); previewCleanup = null; }
-        if (previewPane) { previewPane.remove(); previewPane = null; }
-        previewId = '';
-        for (const pending of previewPending.values()) { clearTimeout(pending.timer); pending.reject(new Error('Preview closed')); }
-        previewPending.clear();
+    // Each normal editor pane owns its own renderer and resource lifecycle.
+    const previewSessions = new WeakMap();
+    const previewPending = new Map();
+    let previewSerial = 0, babylonLoad = null, pdfLoad = null;
+    const previewNonce = document.currentScript?.nonce || 'cinterforge';
+    const previewBase = new URL('.',document.currentScript.src);
+    function disposePreview(body) {
+        const session=previewSessions.get(body);
+        if(!session)return;
+        session.closed=true;previewSessions.delete(body);
+        for(const [id,pending] of previewPending){
+            if(pending.session===session){clearTimeout(pending.timer);previewPending.delete(id);pending.reject(new Error('Preview closed'));}
+        }
+        for(const cleanup of session.cleanups.reverse()){try{cleanup();}catch(error){console.warn('Preview cleanup:',error);}}
     }
+    window.__cinterForgeDisposePreview=disposePreview;
     function previewBytes(value) {
         const binary = atob(value), bytes = new Uint8Array(binary.length);
         for (let i=0; i<binary.length; i++) bytes[i]=binary.charCodeAt(i);
@@ -100,14 +121,14 @@
     }
     function previewText(value) { return new TextDecoder().decode(previewBytes(value)); }
     function previewData(mime,data) { return 'data:'+mime+';base64,'+data; }
-    function previewResource(id,path) {
+    function previewResource(session,path) {
         if (/^data:/i.test(path)) return Promise.resolve({url:path});
-        if (id !== previewId) return Promise.reject(new Error('Preview closed'));
+        if(session.closed)return Promise.reject(new Error('Preview closed'));
         const requestId='preview-res-'+(++previewSerial);
         return new Promise((resolve,reject)=>{
             const timer=setTimeout(()=>{previewPending.delete(requestId);reject(new Error('Resource timed out: '+path));},15000);
-            previewPending.set(requestId,{resolve,reject,timer});
-            post('preview-resource',{id,requestId,path});
+            previewPending.set(requestId,{resolve,reject,timer,session});
+            post('preview-resource',{id:session.id,requestId,path});
         });
     }
     function loadPreviewBabylon() {
@@ -118,88 +139,540 @@
             document.head.appendChild(script);
         });
         babylonLoad=(async()=>{
-            if (!window.BABYLON) await load('/assets-library/vendor/babylon.js');
-            if (!BABYLON.SceneLoader.IsPluginForExtensionAvailable('.gltf')) await load('/assets-library/vendor/babylonjs.loaders.min.js');
-            if (!BABYLON.SceneLoader.IsPluginForExtensionAvailable('.gltf')) throw new Error('Local glTF loader unavailable');
+            if (!globalThis.BABYLON?.Engine) await load(new URL('vendor/babylon/babylon.js',previewBase).href);
+            if (!globalThis.BABYLON?.Engine) throw new Error('Local Babylon core did not initialize');
+            if (!globalThis.BABYLON.SceneLoader.IsPluginForExtensionAvailable('.gltf')) await load(new URL('vendor/babylon/babylonjs.loaders.min.js',previewBase).href);
+            if (!globalThis.BABYLON.SceneLoader.IsPluginForExtensionAvailable('.gltf')) throw new Error('Local glTF loader unavailable');
+            return globalThis.BABYLON;
         })().catch(error=>{babylonLoad=null;throw error;});
         return babylonLoad;
     }
-    async function previewHtmlContent(message, body) {
-        // Parse into an inert template, resolve ordinary local media/styles through
-        // the selected workspace, then render inside an opaque script-free iframe.
-        const template=document.createElement('template');template.innerHTML=previewText(message.data);
-        const fragment=template.content;
-        fragment.querySelectorAll('script,iframe,object,embed,base,meta[http-equiv]').forEach(node=>node.remove());
-        const issues=[];
-        fragment.querySelectorAll('[srcset]').forEach(node=>node.removeAttribute('srcset'));
-        fragment.querySelectorAll('a[href],area[href]').forEach(node=>{if(!node.getAttribute('href').startsWith('#'))node.removeAttribute('href');});
-        for (const node of fragment.querySelectorAll('img[src],source[src],video[poster],link[href]')) {
-            const attr=node.hasAttribute('src')?'src':node.hasAttribute('poster')?'poster':'href';
-            const value=node.getAttribute(attr);
-            if (node.tagName==='LINK' && node.rel.toLowerCase()!=='stylesheet') {node.remove();continue;}
-            try {
-                const resource=await previewResource(message.id,value);
-                node.setAttribute(attr,resource.url);
-            } catch(error) {node.removeAttribute(attr);issues.push(value+': '+error.message);}
-        }
-        const frame=document.createElement('iframe');frame.setAttribute('sandbox','');
-        frame.style.cssText='width:100%;height:100%;border:0;background:white;';
-        const csp="default-src 'none'; img-src data:; style-src 'unsafe-inline' data:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'";
-        frame.srcdoc='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+csp+'">'+template.innerHTML;
-        if (message.id!==previewId) return;
-        body.replaceChildren(frame);
-        if (issues.length) {const warning=document.createElement('div');warning.textContent='Some local resources could not be previewed: '+issues.join('; ');warning.style.cssText='padding:6px;overflow:auto;max-height:20%;';body.prepend(warning);}
+    async function previewHtmlContent(message, body, session) {
+        if(!message.previewUrl)throw new Error('Interactive HTML preview requires a saved document in the Terminal workspace');
+        const entry=new URL(message.previewUrl,location.origin),scope=entry.pathname.split('/').slice(0,4).join('/')+'/';
+        const panel=previewNode('section','cf-preview'),bar=previewNode('div','cf-toolbar'),address=previewNode('span','cf-grow cf-address',message.name);
+        const frame=document.createElement('iframe');frame.title=message.name;frame.setAttribute('sandbox','allow-scripts allow-forms allow-downloads');
+        const button=(symbol,label,action)=>{const b=previewNode('button','cf-icon-button',symbol);b.title=label;b.setAttribute('aria-label',label);b.onclick=action;bar.append(b);return b;};
+        let history=[entry.href],index=0,requested=null;
+        function load(url){requested=url;frame.src=url;}
+        function update(){back.disabled=index===0;forward.disabled=index>=history.length-1;const u=new URL(history[index]);address.textContent=decodeURIComponent(u.pathname.slice(scope.length))+u.search+u.hash;address.title=address.textContent;}
+        const back=button('←','Back',()=>{if(index>0){index--;update();load(history[index]);}});
+        const forward=button('→','Forward',()=>{if(index<history.length-1){index++;update();load(history[index]);}});
+        const refresh=()=>load(history[index]);button('↻','Refresh',refresh);bar.append(address);
+        button('↗','Open externally',()=>window.open(history[index],'_blank','noopener,noreferrer'));
+        const receive=e=>{if(e.source!==frame.contentWindow||e.origin!=='null')return;
+            if(e.data?.type==='cinterforge-preview-blocked'){address.title='Navigation or submission outside the preview is blocked';return;}
+            if(e.data?.type!=='cinterforge-preview-location')return;
+            let url;try{url=new URL(e.data.url);}catch(_){return;}
+            if(url.origin!==entry.origin||!url.pathname.startsWith(scope))return;
+            if(requested===url.href)requested=null;
+            else if(url.href!==history[index]){history=history.slice(0,index+1);history.push(url.href);index=history.length-1;requested=null;}
+            update();
+        };
+        window.addEventListener('message',receive);session.cleanups.push(()=>window.removeEventListener('message',receive));
+        session.htmlUrl=message.previewUrl;session.reloadHtml=refresh;
+        panel.append(bar,frame);body.replaceChildren(panel);update();load(entry.href);
     }
-    async function previewModel(message, body) {
-        await loadPreviewBabylon();
+    async function previewModel(message, body, session) {
+        const B=await loadPreviewBabylon();
+        if(session.closed)return;
         let file;
         if (message.mime==='model/gltf+json') {
             const model=JSON.parse(previewText(message.data));
             for (const entry of [...(model.buffers || []),...(model.images || [])]) {
-                if (entry.uri && !/^data:/i.test(entry.uri)) entry.uri=(await previewResource(message.id,entry.uri)).url;
+                if (entry.uri && !/^data:/i.test(entry.uri)) entry.uri=(await previewResource(session,entry.uri)).url;
             }
             file=new File([JSON.stringify(model)],message.name,{type:'model/gltf+json'});
         } else file=new File([previewBytes(message.data)],message.name,{type:'model/gltf-binary'});
-        if (message.id!==previewId) return;
+        if(session.closed)return;
         const canvas=document.createElement('canvas');canvas.style.cssText='width:100%;height:100%;display:block;touch-action:none;';body.replaceChildren(canvas);
-        const engine=new BABYLON.Engine(canvas,true), scene=new BABYLON.Scene(engine);
+        const engine=new B.Engine(canvas,true), scene=new B.Scene(engine);
         const resize=()=>engine.resize(); const observer=new ResizeObserver(resize);observer.observe(canvas);
-        previewCleanup=()=>{observer.disconnect();engine.stopRenderLoop();scene.dispose();engine.dispose();};
-        await BABYLON.SceneLoader.AppendAsync('',file,scene,undefined,message.mime==='model/gltf+json'?'.gltf':'.glb');
-        if (message.id!==previewId) return;
+        session.cleanups.push(()=>{observer.disconnect();engine.stopRenderLoop();scene.dispose();engine.dispose();});
+        await B.SceneLoader.AppendAsync('',file,scene,undefined,message.mime==='model/gltf+json'?'.gltf':'.glb');
+        if(session.closed)return;
         // Fit the existing asset geometry, without changing any model transforms.
         const meshes=scene.meshes.filter(mesh=>mesh.getTotalVertices()>0);
         if (!meshes.length) throw new Error('Model contains no renderable mesh');
-        let min=new BABYLON.Vector3(Infinity,Infinity,Infinity), max=new BABYLON.Vector3(-Infinity,-Infinity,-Infinity);
-        meshes.forEach(mesh=>{mesh.computeWorldMatrix(true);const bounds=mesh.getBoundingInfo().boundingBox;min=BABYLON.Vector3.Minimize(min,bounds.minimumWorld);max=BABYLON.Vector3.Maximize(max,bounds.maximumWorld);});
+        let min=new B.Vector3(Infinity,Infinity,Infinity), max=new B.Vector3(-Infinity,-Infinity,-Infinity);
+        meshes.forEach(mesh=>{mesh.computeWorldMatrix(true);const bounds=mesh.getBoundingInfo().boundingBox;min=B.Vector3.Minimize(min,bounds.minimumWorld);max=B.Vector3.Maximize(max,bounds.maximumWorld);});
         const center=min.add(max).scale(.5), radius=Math.max(max.subtract(min).length(),.1);
-        const camera=new BABYLON.ArcRotateCamera('previewCamera',-Math.PI/4,Math.PI/3,radius*1.4,center,scene);
+        const camera=new B.ArcRotateCamera('previewCamera',-Math.PI/4,Math.PI/3,radius*1.4,center,scene);
         camera.minZ=Math.max(radius/10000,.001);camera.maxZ=Math.max(radius*30,100);camera.wheelDeltaPercentage=.01;camera.attachControl(canvas,true);scene.activeCamera=camera;
-        if (!scene.lights.length) new BABYLON.HemisphericLight('previewLight',new BABYLON.Vector3(0,1,0),scene);
+        if (!scene.lights.length) new B.HemisphericLight('previewLight',new B.Vector3(0,1,0),scene);
         engine.runRenderLoop(()=>scene.render());resize();
     }
-    async function showPreview(message) {
-        closePreview();previewId=message.id;
-        const pane=document.createElement('section');previewPane=pane;
-        pane.setAttribute('aria-label','File Preview');pane.style.cssText='position:fixed;right:0;top:36px;bottom:24px;width:57%;z-index:10000;display:flex;flex-direction:column;background:var(--vscode-editor-background,#202020);color:var(--vscode-editor-foreground,#eee);border-left:1px solid var(--vscode-panel-border,#777);box-shadow:0 0 12px #0005;';
-        const header=document.createElement('div');header.style.cssText='display:flex;align-items:center;gap:8px;padding:8px;border-bottom:1px solid var(--vscode-panel-border,#777);';
-        const title=document.createElement('strong');title.textContent='Preview: '+message.name+(message.mime==='text/html'?' (static)':'');title.style.flex='1';header.appendChild(title);
-        const close=document.createElement('button');close.textContent='Close';close.onclick=()=>{post('preview-close',{id:previewId});closePreview();};header.appendChild(close);pane.appendChild(header);
-        const body=document.createElement('div');body.style.cssText='flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;align-items:stretch;';body.textContent='Loading preview...';pane.appendChild(body);document.body.appendChild(pane);
-        try {
-            if (message.mime==='text/html') await previewHtmlContent(message,body);
-            else if (message.mime==='image/png' || message.mime==='image/svg+xml') {
-                const image=document.createElement('img');image.alt=message.name;image.style.cssText='width:100%;height:100%;object-fit:contain;';image.onerror=()=>{body.textContent='Image could not be decoded';};image.src=previewData(message.mime,message.data);body.replaceChildren(image);
-            } else await previewModel(message,body);
-        } catch(error) {if (message.id===previewId) {if (previewCleanup) {previewCleanup();previewCleanup=null;}body.textContent='Preview failed: '+String(error.message || error);}}
+    // The preview consumes physical layout geometry only. Preserve viewport
+    // position on source edits; coordinates remain in construction-local XZ.
+    const layoutViewState=new WeakMap();
+    const SVG_NS='http://www.w3.org/2000/svg';
+    function svgNode(tag,attrs={},text){const node=document.createElementNS(SVG_NS,tag);for(const [k,v] of Object.entries(attrs))node.setAttribute(k,String(v));if(text!==undefined)node.textContent=text;return node;}
+    function previewNode(tag,cls='',text){const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;}
+    function interactiveSvg(svg,fit,state,hover,onZoom){
+        const initial=fit.slice();let view=state.view||initial.slice(),drag=null;
+        const render=()=>{svg.setAttribute('viewBox',view.join(' '));state.view=view.slice();onZoom?.(Math.round(initial[2]/view[2]*100));};
+        const point=e=>{const matrix=svg.getScreenCTM();if(!matrix)return null;return new DOMPoint(e.clientX,e.clientY).matrixTransform(matrix.inverse());};
+        svg.addEventListener('wheel',e=>{e.preventDefault();const p=point(e);if(!p)return;const factor=Math.max(.04,Math.min(50,view[2]/initial[2]*Math.exp(Math.max(-120,Math.min(120,e.deltaY))*.002)))*initial[2]/view[2];view=[p.x+(view[0]-p.x)*factor,p.y+(view[1]-p.y)*factor,view[2]*factor,view[3]*factor];render();},{passive:false});
+        svg.addEventListener('pointerdown',e=>{if(e.button!==0)return;drag={x:e.clientX,y:e.clientY,view:view.slice()};svg.setPointerCapture(e.pointerId);});
+        svg.addEventListener('pointermove',e=>{if(drag){const m=svg.getScreenCTM();if(m){view=[drag.view[0]-(e.clientX-drag.x)/m.a,drag.view[1]-(e.clientY-drag.y)/m.d,drag.view[2],drag.view[3]];render();}}const p=point(e);if(p)hover?.(p,e);});
+        const finish=()=>{drag=null;};svg.addEventListener('pointerup',finish);svg.addEventListener('pointercancel',finish);svg.addEventListener('lostpointercapture',finish);
+        svg.addEventListener('dblclick',()=>{view=initial.slice();render();});render();
     }
-    if (channel) channel.addEventListener('message',event=>{
-        const message=event.data || {};
-        if (message.type==='preview-open') void showPreview(message);
-        if (message.type!=='preview-resource-response' || message.id!==previewId) return;
-        const pending=previewPending.get(message.requestId);if (!pending) return;
+    function previewLayout(message, body) {
+        const panel=previewNode('section','cf-preview'),status=previewNode('div','cf-status'),coords=previewNode('span','', 'XZ / XY'),detail=previewNode('span','cf-grow'),zoom=previewNode('span');
+        status.setAttribute('role','status');status.append(coords,detail,zoom);
+        if(message.error){detail.textContent=message.error;panel.append(previewNode('div','cf-canvas'),status);body.replaceChildren(panel);return;}
+        const layout=message.layout,records=layout.records||[],selected=records.find(r=>r.id===layout.selected);
+        const state=layoutViewState.get(body)?.id===message.id?layoutViewState.get(body):{id:message.id,top:{},vertical:{}};layoutViewState.set(body,state);
+        state.top||={};
+        // Elevation is an isolated selection view. Reset its viewport on selection
+        // changes; keep the world-plan camera across edits and selections.
+        if(state.selection!==layout.selected){state.vertical={};state.selection=layout.selected;}
+        state.vertical||={};
+        const viewports=previewNode('div','cf-layout-views'),zooms={top:100,vertical:100};
+        const color=r=>r.air?'none':`var(--cf-layout-${r.kind==='fills'&&/moat|water/.test(r.name)?'water':r.kind==='fills'&&/path/.test(r.name)?'path':r.kind==='fills'&&/wall/.test(r.name)?'wall':r.kind})`;
+        const boxList=(r,vertical)=>{
+            if(!vertical||!r.grid)return r.boxes;
+            const g=r.grid,p=g.prototype,boxes=[];
+            // The elevation projection collapses Z. Show all Y copies and X columns,
+            // sampling only unusually large grids; keep the last and first copies.
+            const sample=Math.max(1,Math.ceil(Math.sqrt(g.counts[0]*g.counts[1]/4096)));
+            const indices=n=>Array.from(new Set([...Array.from({length:Math.ceil(n/sample)},(_,i)=>i*sample),n-1]));
+            for(const xi of indices(g.counts[0]))for(const yi of indices(g.counts[1]))boxes.push({...p,x:p.x+xi*g.step[0],y:p.y+yi*g.step[1],anchor:[g.from[0]+xi*g.step[0],g.from[1]+yi*g.step[1],g.from[2]]});
+            return boxes;
+        };
+        const baseStatus=selected?selected.name+' · '+(selected.boxes[0]?.anchor||[selected.boxes[0]?.x,selected.boxes[0]?.y,selected.boxes[0]?.z]).join(', ')+' · rotation '+selected.rotation+'°':records.length+' placements';
+        detail.textContent=baseStatus;detail.title=(layout.issues||[]).join('\n');
+        const build=(vertical)=>{
+            const key=vertical?'vertical':'top',label=vertical?'Elevation · XY'+(selected?' · '+selected.name:''):'Plan · XZ',pane=previewNode('section','cf-viewport');pane.append(previewNode('span','cf-view-label',label));
+            if(vertical&&!selected){pane.append(previewNode('p','cf-layout-empty','Select a placement in the source to inspect its elevation.'));viewports.append(pane);return;}
+            const svg=svgNode('svg',{class:'cf-canvas',role:'img','aria-label':label+' · wheel to zoom, drag to pan, double click to fit.',preserveAspectRatio:'xMidYMid meet'});
+            let minX=Infinity,minV=Infinity,maxX=-Infinity,maxV=-Infinity;
+            const project=b=>vertical?(Number.isFinite(b.y)?{x:b.x,v:-(b.y+Math.max(1,b.h||0)),w:Math.max(1,b.w||0),h:Math.max(1,b.h||0)}:null):Number.isFinite(b.z)?{x:b.x,v:b.z,w:Math.max(1,b.w||0),h:Math.max(1,b.d||0)}:null;
+            const projected=(vertical?[selected]:records).map(r=>({r,boxes:boxList(r,vertical).map(b=>({b,p:project(b)})).filter(({b,p})=>p&&Number.isFinite(b.x))}));
+            for(const {boxes} of projected)for(const {p} of boxes){minX=Math.min(minX,p.x);minV=Math.min(minV,p.v);maxX=Math.max(maxX,p.x+p.w);maxV=Math.max(maxV,p.v+p.h);}
+            const bounds=layout.bounds;
+            if(!vertical&&Array.isArray(bounds)&&bounds.length===4&&bounds.every(Number.isFinite)){[minX,minV,maxX,maxV]=bounds;maxX++;maxV++;}
+            if(!Number.isFinite(minX)){
+                if(vertical){pane.append(previewNode('p','cf-layout-empty','Selected placement has no resolved Y geometry.'));viewports.append(pane);return;}
+                minX=minV=0;maxX=maxV=1;
+            }
+            const span=Math.max(1,maxX-minX,maxV-minV),pad=span*.035,marker=span*.0035,fit=[minX-pad,minV-pad,Math.max(1,maxX-minX)+2*pad,Math.max(1,maxV-minV)+2*pad];
+            const draw=({r,boxes},highlight=false)=>{for(const {b,p} of boxes){const c=highlight?'var(--cf-layout-selected)':b.unknown?'var(--cf-layout-missing)':color(r);let shape;
+                if(b.unknown||b.point)shape=svgNode('circle',{cx:p.x+.5,cy:p.v+.5,r:marker*(highlight?1.8:1),fill:b.unknown?'none':c,stroke:c});
+                else shape=svgNode('rect',{x:p.x,y:p.v,width:p.w,height:p.h,fill:highlight||r.air?'none':c,'fill-opacity':r.kind==='fills'||r.kind==='regions'?.20:.66,stroke:c,'stroke-opacity':highlight?1:.8});
+                shape.setAttribute('stroke-width',highlight?2:1);shape.setAttribute('vector-effect','non-scaling-stroke');shape.dataset.placement=r.name;shape.dataset.xyz=[b.x,b.y??'?',b.z].join(', ');shape.append(svgNode('title',{},r.name+' · '+shape.dataset.xyz));svg.append(shape);
+                if(highlight&&b.anchor){const [x,y,z]=b.anchor,v=vertical?-y:z;svg.append(svgNode('path',{d:`M ${x-marker*2} ${v} h ${marker*4} M ${x} ${v-marker*2} v ${marker*4}`,stroke:c,fill:'none','stroke-width':2,'vector-effect':'non-scaling-stroke','pointer-events':'none'}));if(!vertical){const angle=(Number(r.rotation)||0)*Math.PI/180,dx=-Math.sin(angle)*marker*5,dz=Math.cos(angle)*marker*5;svg.append(svgNode('path',{d:`M ${x} ${v} l ${dx} ${dz}`,stroke:c,fill:'none','stroke-width':2,'vector-effect':'non-scaling-stroke','pointer-events':'none'}));}}
+            }};
+            for(const kind of ['fills','regions','grids','places','things','people'])for(const r of projected)if(r.r.kind===kind)draw(r);
+            const highlighted=projected.find(r=>r.r===selected);if(highlighted)draw(highlighted,true);
+            pane.append(svg);viewports.append(pane);
+            interactiveSvg(svg,fit,state[key],(p,e)=>{coords.textContent=vertical?'X: '+Math.floor(p.x)+'  Y: '+Math.floor(-p.y):'X: '+Math.floor(p.x)+'  Z: '+Math.floor(p.y);detail.textContent=e.target.dataset?.placement?e.target.dataset.placement+' · '+e.target.dataset.xyz:baseStatus;},value=>{zooms[key]=value;zoom.textContent=zooms.top+'% / '+zooms.vertical+'%';});
+        };
+        panel.append(viewports,status);body.replaceChildren(panel);build(false);build(true);
+    }
+    async function previewSchematic(message,body,session){
+        const model=message.schematic,[w,h,d]=model.size,step=model.step,vs=model.voxel_step;
+        const palette=model.palette||{},css=getComputedStyle(body),color=name=>{
+            const base=String(name||'').replace(/^minecraft:/,'');let group;
+            for(const [pattern,key] of [[/water/,'water'],[/grass|leaves|moss/,'plant'],[/sandstone|sand/,'sand'],[/stone|andesite|gravel/,'stone'],[/glass/,'glass'],[/wood|log|planks|fence/,'wood'],[/dirt|mud/,'earth'],[/snow|quartz|white/,'light']])if(pattern.test(base)){group=key;break;}
+            if(group){const c=css.getPropertyValue('--cf-block-'+group).trim();if(c)return c;}
+            let hash=0;for(const c of base)hash=(Math.imul(hash,31)+c.charCodeAt(0))>>>0;return 'hsl('+(hash%360)+' 28% 56%)';
+        };
+        const panel=previewNode('section','cf-preview'),work=previewNode('div','cf-schematic'),grid=previewNode('div','cf-views'),legend=previewNode('aside','cf-legend'),status=previewNode('div','cf-status');
+        const dims=previewNode('span','',`${w} × ${h} × ${d} blocks`),info=previewNode('span','cf-grow',`Palette colors${step>1?' · projections sampled '+step: ''}${vs>1?' · 3D sampled '+vs:''}`);status.append(dims,info);status.setAttribute('role','status');
+        const views=[];let maximum=null;
+        function view(label){const pane=previewNode('section','cf-viewport'),title=previewNode('span','cf-view-label',label);pane.append(title);pane.title='Double-click to maximize or restore';grid.append(pane);views.push(pane);pane.ondblclick=()=>{maximum=maximum===pane?null:pane;grid.classList.toggle('cf-maximized',Boolean(maximum));for(const p of views)p.hidden=Boolean(maximum&&p!==maximum);};return pane;}
+        function projection(label,width,height,rows,vertical,axis){const pane=view(label),canvas=previewNode('canvas','cf-projection');canvas.width=Math.ceil(width/step);canvas.height=Math.ceil(height/step);pane.append(canvas);const ctx=canvas.getContext('2d'),cells=new Map();for(const [x,y,n] of rows||[]){const yy=vertical?canvas.height-y-1:y;ctx.fillStyle=color(palette[n]);ctx.fillRect(x,yy,1,1);cells.set(x+','+yy,n);}const resize=()=>{const factor=Math.min(pane.clientWidth/canvas.width,pane.clientHeight/canvas.height);if(factor>0){canvas.style.width=canvas.width*factor+'px';canvas.style.height=canvas.height*factor+'px';}};const observer=new ResizeObserver(resize);observer.observe(pane);session.cleanups.push(()=>observer.disconnect());canvas.onpointermove=e=>{const r=canvas.getBoundingClientRect();const x=Math.floor((e.clientX-r.left)*canvas.width/r.width),y=Math.floor((e.clientY-r.top)*canvas.height/r.height);const n=cells.get(x+','+y);info.textContent=axis[0]+': '+x*step+' · '+axis[1]+': '+(vertical?(canvas.height-y-1):y)*step+' · '+(palette[n]||'Air')+(step>1?' (sampled)':'');};}
+        projection('Top · XZ',w,d,model.top,false,['X','Z']);projection('Front · XY',w,h,model.front,true,['X','Y']);projection('Right · ZY',d,h,model.right,true,['Z','Y']);
+        const perspective=view('3D'),canvas=previewNode('canvas','cf-canvas');perspective.append(canvas);
+        for(const name of [...new Set(Object.values(palette))].sort()){if(/^(minecraft:)?(air|cave_air|void_air|structure_void)$/.test(name))continue;const row=previewNode('div','cf-legend-row'),swatch=previewNode('span','cf-swatch');swatch.style.setProperty('--cf-swatch',color(name));row.append(swatch,previewNode('span','',name.replace(/^minecraft:/,'')));legend.append(row);}
+        work.append(grid,legend);panel.append(work,status);body.replaceChildren(panel);
+        try {
+            const B=await loadPreviewBabylon();if(session.closed)return;
+            const engine=new B.Engine(canvas,true),scene=new B.Scene(engine);session.cleanups.push(()=>{engine.stopRenderLoop();scene.dispose();engine.dispose();});
+            const sample=vs||1,ww=Math.ceil(w/sample),hh=Math.ceil(h/sample),dd=Math.ceil(d/sample),center=new B.Vector3(ww/2,hh/2,dd/2),radius=Math.max(ww,hh,dd,1);
+            scene.clearColor=new B.Color4(0,0,0,0);const camera=new B.ArcRotateCamera('schematic',-Math.PI/3,Math.PI/3,radius*2.4,center,scene);camera.attachControl(canvas,true);camera.lowerRadiusLimit=.5;camera.upperRadiusLimit=radius*15;camera.wheelPrecision=20/radius;camera.minZ=.01;camera.maxZ=radius*30;
+            new B.HemisphericLight('ambient',new B.Vector3(.4,1,.3),scene).intensity=.95;
+            const voxels=model.voxels||[],occupied=new Set(voxels.map(v=>v.slice(0,3).join(','))),groups=new Map();
+            const faces=[[[1,0,0],[[1,0,0],[1,1,0],[1,1,1],[1,0,1]]],[[-1,0,0],[[0,0,1],[0,1,1],[0,1,0],[0,0,0]]],[[0,1,0],[[0,1,1],[1,1,1],[1,1,0],[0,1,0]]],[[0,-1,0],[[0,0,0],[1,0,0],[1,0,1],[0,0,1]]],[[0,0,1],[[1,0,1],[1,1,1],[0,1,1],[0,0,1]]],[[0,0,-1],[[0,0,0],[0,1,0],[1,1,0],[1,0,0]]]];
+            // Mesh exposed occupied voxel faces only, not a box mesh per block.
+            for(const [x,y,z,n] of voxels){let g=groups.get(n);if(!g){g={positions:[],indices:[],normals:[]};groups.set(n,g);}for(const [normal,corners] of faces){if(occupied.has([x+normal[0],y+normal[1],z+normal[2]].join(',')))continue;const i=g.positions.length/3;for(const v of corners){g.positions.push(x+v[0],y+v[1],z+v[2]);g.normals.push(...normal);}g.indices.push(i,i+1,i+2,i,i+2,i+3);}}
+            const colorCtx=document.createElement('canvas').getContext('2d');colorCtx.canvas.width=colorCtx.canvas.height=1;
+            for(const [n,g] of groups){if(!g.indices.length)continue;const mesh=new B.Mesh(palette[n]||String(n),scene),data=new B.VertexData();Object.assign(data,g);data.applyToMesh(mesh);const mat=new B.StandardMaterial(mesh.name,scene);colorCtx.clearRect(0,0,1,1);colorCtx.fillStyle=color(mesh.name);colorCtx.fillRect(0,0,1,1);const [r,gc,b]=colorCtx.getImageData(0,0,1,1).data;mat.diffuseColor=new B.Color3(r/255,gc/255,b/255);mat.specularColor=new B.Color3(0,0,0);mat.backFaceCulling=false;mesh.material=mat;}
+            const observer=new ResizeObserver(()=>engine.resize());observer.observe(perspective);session.cleanups.push(()=>observer.disconnect());engine.runRenderLoop(()=>scene.render());canvas.addEventListener('pointermove',()=>{const hit=scene.pick(scene.pointerX,scene.pointerY);if(hit?.hit&&hit.pickedPoint){const p=hit.pickedPoint,n=hit.getNormal(true);const v=n?p.subtract(n.scale(.001)):p;info.textContent=`X: ${Math.floor(v.x)*sample} · Y: ${Math.floor(v.y)*sample} · Z: ${Math.floor(v.z)*sample} · ${hit.pickedMesh.name}${sample>1?' (sampled)':''}`;}});
+        }catch(error){if(!session.closed){canvas.remove();perspective.append(previewNode('span','', '3D unavailable: '+String(error.message||error)));}}
+    }
+    async function previewPDF(message,body,session){
+        const base=new URL('vendor/pdfjs/',previewBase);
+        pdfLoad ||= import(new URL('legacy/build/pdf.min.mjs',base).href).catch(error=>{pdfLoad=null;throw error;});
+        const pdfjs=await pdfLoad;if(session.closed)return;
+        pdfjs.GlobalWorkerOptions.workerSrc=new URL('legacy/build/pdf.worker.min.mjs',base).href;
+        const loading=pdfjs.getDocument({data:previewBytes(message.data),isEvalSupported:false,
+            cMapUrl:new URL('cmaps/',base).href,cMapPacked:true,standardFontDataUrl:new URL('standard_fonts/',base).href});
+        session.cleanups.push(()=>{void loading.destroy().catch(()=>{});});
+        const pdf=await loading.promise;if(session.closed)return;
+        let pageNo=1, zoom=1, serial=0, task=null;
+        const bar=document.createElement('div');bar.style.cssText='display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px;';
+        const pages=document.createElement('span');const canvas=document.createElement('canvas');canvas.style.cssText='margin:auto;max-width:none;background:white;';
+        const sheet=document.createElement('div');sheet.style.cssText='overflow:auto;flex:1;min-height:0;display:flex;align-items:flex-start;';sheet.appendChild(canvas);
+        const make=(text,fn)=>{const button=document.createElement('button');button.textContent=text;button.onclick=fn;bar.appendChild(button);return button;};
+        const previous=make('Previous',()=>{if(pageNo>1){pageNo--;void render();}});bar.appendChild(pages);
+        const next=make('Next',()=>{if(pageNo<pdf.numPages){pageNo++;void render();}});
+        make('−',()=>{zoom=Math.max(.25,zoom/1.25);void render();});make('+',()=>{zoom=Math.min(4,zoom*1.25);void render();});
+        body.replaceChildren(bar,sheet);
+        session.cleanups.push(()=>{if(task)task.cancel();});
+        async function render(){
+            const revision=++serial;if(task){task.cancel();try{await task.promise;}catch{}task=null;}
+            try{
+                const page=await pdf.getPage(pageNo);if(session.closed||revision!==serial)return;
+                const initial=page.getViewport({scale:1}), scale=Math.min(1.5,Math.max(.1,(sheet.clientWidth-16)/initial.width))*zoom;
+                const viewport=page.getViewport({scale}), ratio=Math.min(2,devicePixelRatio||1);
+                canvas.width=Math.ceil(viewport.width*ratio);canvas.height=Math.ceil(viewport.height*ratio);
+                canvas.style.width=viewport.width+'px';canvas.style.height=viewport.height+'px';
+                pages.textContent=pageNo+' / '+pdf.numPages;previous.disabled=pageNo<=1;next.disabled=pageNo>=pdf.numPages;
+                task=page.render({canvasContext:canvas.getContext('2d'),viewport,transform:ratio===1?null:[ratio,0,0,ratio,0,0]});await task.promise;
+            }catch(error){if(!session.closed&&revision===serial&&error.name!=='RenderingCancelledException')pages.textContent='PDF: '+error.message;}
+        }
+        await render();
+    }
+    // Jspreadsheet CE browser builds are acquired in Setup and staged locally.
+    let spreadsheetLoad=null;
+    function loadSpreadsheet(){
+        if(spreadsheetLoad)return spreadsheetLoad;
+        const base=new URL('vendor/',previewBase);
+        const script=async path=>{
+            const url=new URL(path,base),response=await fetch(url);
+            if(!response.ok && response.status!==0)throw new Error('Local spreadsheet resource unavailable: '+path);
+            const element=document.createElement('script');element.nonce=previewNonce;
+            // Force the browser-global UMD branch, not Code-OSS's AMD loader.
+            element.text=';(function(module,exports,define,require,jSuites,formula){\n'+await response.text()+'\n}).call(window,undefined,undefined,undefined,undefined,window.jSuites,window.formula);';
+            document.head.appendChild(element);element.remove();
+        };
+        const style=path=>new Promise((resolve,reject)=>{
+            const url=new URL(path,base).href;
+            const existing=Array.from(document.querySelectorAll('link[rel=stylesheet]')).find(link=>link.href===url);
+            if(existing){resolve();return;}
+            const link=document.createElement('link');link.rel='stylesheet';link.href=url;link.nonce=previewNonce;
+            link.onload=resolve;link.onerror=()=>{link.remove();reject(new Error('Local spreadsheet stylesheet unavailable: '+path));};document.head.appendChild(link);
+        });
+        spreadsheetLoad=(async()=>{
+            await Promise.all([style('jsuites/dist/jsuites.css'),style('jspreadsheet-ce/dist/jspreadsheet.css')]);
+            if(!window.jSuites)await script('jsuites/dist/jsuites.js');
+            if(!window.formula)await script('@jspreadsheet/formula/dist/index.js');
+            if(!window.jspreadsheet)await script('jspreadsheet-ce/dist/index.js');
+            if(typeof window.jspreadsheet!=='function')throw new Error('Jspreadsheet CE did not initialize');
+            return window.jspreadsheet;
+        })().catch(error=>{spreadsheetLoad=null;throw error;});
+        return spreadsheetLoad;
+    }
+    // Keep the file's text conventions and preserve literal values (IDs, leading
+    // zeros, formulas-as-text, and embedded newlines). Do not infer numeric types.
+    function parseDelimited(text,delimiter){
+        const rows=[];let row=[],value='',quoted=false,closed=false,started=false;
+        let newline='\n',foundNewline=false,ended=false;
+        const field=()=>{row.push(value);value='';closed=false;started=false;};
+        for(let i=0;i<text.length;i++){
+            const c=text[i];ended=false;
+            if(quoted){if(c==='"'){if(text[i+1]==='"'){value+='"';i++;}else{quoted=false;closed=true;}}else value+=c;continue;}
+            if(c===delimiter){field();continue;}
+            if(c==='\r'||c==='\n'){
+                let eol=c;if(c==='\r'&&text[i+1]==='\n'){eol='\r\n';i++;}
+                if(!foundNewline){newline=eol;foundNewline=true;}
+                field();rows.push(row);row=[];ended=true;continue;
+            }
+            if(closed)throw new Error('Unexpected text after quoted field');
+            if(c==='"'&&!started){quoted=true;started=true;}else{value+=c;started=true;}
+        }
+        if(quoted)throw new Error('Unclosed quoted field');
+        if(!ended&&text.length){field();rows.push(row);}
+        return {rows,newline,ended};
+    }
+    function encodeDelimited(rows,delimiter,newline,ended){
+        return rows.map(row=>row.map(value=>{
+            const s=String(value??'');return s.includes(delimiter)||/["\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;
+        }).join(delimiter)).join(newline)+(ended&&rows.length?newline:'');
+    }
+    function spreadsheetDocument(text,mime){
+        if(mime!=='application/x-cinterforge-json-table'){
+            const delimiter=mime==='text/csv'?',':'\t',parsed=parseDelimited(text,delimiter);
+            return {rows:parsed.rows,encode:rows=>encodeDelimited(rows,delimiter,parsed.newline,parsed.ended),columns:null};
+        }
+        const values=JSON.parse(text),scalar=v=>v===null||typeof v==='string'||typeof v==='boolean'||(typeof v==='number'&&Number.isFinite(v)&&(!Number.isInteger(v)||Number.isSafeInteger(v)));
+        if(!Array.isArray(values))throw new Error('JSON spreadsheet requires an array of rows or flat records; use the text editor for this document');
+        const records=values.length>0&&values.every(v=>v&&typeof v==='object'&&!Array.isArray(v));
+        const keys=records?Object.keys(values[0]):null;
+        if(records&&(!keys.length||!values.every(v=>Object.keys(v).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(v,k)&&scalar(v[k])))))throw new Error('JSON spreadsheet requires flat records with identical fields');
+        if(!records&&!values.every(row=>Array.isArray(row)&&row.every(scalar)))throw new Error('JSON spreadsheet requires scalar cells; use the text editor for nested data');
+        const rows=values.map(row=>(records?keys.map(key=>row[key]):row).map(v=>JSON.stringify(v)));
+        return {rows,columns:keys,encode:rows=>{
+            const parsed=rows.map(row=>row.map(cell=>{const value=JSON.parse(cell===''?'null':cell);if(!scalar(value))throw new Error('Use JSON scalar values in cells');return value;}));
+            if(records&&parsed.some(row=>row.length!==keys.length))throw new Error('JSON record columns must not change');
+            return JSON.stringify(records?parsed.map(row=>Object.fromEntries(keys.map((key,i)=>[key,row[i]]))):parsed,null,2)+(text.endsWith('\n')?'\n':'');
+        }};
+    }
+    function spreadsheetBase64(text,bom){
+        const bytes=new TextEncoder().encode((bom?'\uFEFF':'')+text);let binary='';
+        for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384));
+        return btoa(binary);
+    }
+    function spreadsheetSave(session,base,data){
+        if(session.closed)return Promise.reject(new Error('Spreadsheet closed'));
+        const requestId='spreadsheet-save-'+(++previewSerial);
+        return new Promise((resolve,reject)=>{
+            const timer=setTimeout(()=>{previewPending.delete(requestId);reject(new Error('Save response timed out; check the file before retrying'));},30000);
+            previewPending.set(requestId,{resolve,reject,timer,session});
+            post('spreadsheet-save',{id:session.id,requestId,base,data});
+        });
+    }
+    // Keep unsaved grid data when Code temporarily hides or reuses an editor pane.
+    // Only the explicit Save action writes to the original workspace file.
+    const spreadsheetDrafts=new Map();
+    async function previewSpreadsheet(message,body,session){
+        const raw=previewBytes(message.data),bom=raw[0]===239&&raw[1]===187&&raw[2]===191;
+        const text=new TextDecoder('utf-8',{fatal:true}).decode(raw);
+        const model=spreadsheetDocument(text,message.mime);
+        const JSS=await loadSpreadsheet();if(session.closed)return;
+        const toolbar=document.createElement('div');toolbar.style.cssText='display:flex;align-items:center;gap:10px;padding:8px;flex:none;';
+        const save=document.createElement('button');save.textContent='Save';save.type='button';
+        const reload=document.createElement('button');reload.textContent='Reload';reload.type='button';
+        const status=document.createElement('span');status.textContent=model.columns||message.mime==='application/x-cinterforge-json-table'?'JSON cells use literal values (quote strings).':'Literal text cells; first row is editable.';
+        toolbar.append(save,reload,status);
+        const grid=document.createElement('div');grid.style.cssText='flex:1;min-height:0;overflow:auto;color:#222;background:#fff;';
+        body.replaceChildren(toolbar,grid);
+        let base=message.data;
+        let draft=spreadsheetDrafts.get(session.id);
+        let rows=draft?.rows||model.rows;
+        if(draft)base=draft.base;
+        const width=rows.reduce((max,row)=>Math.max(max,row.length),Math.max(1,model.columns?.length||0));
+        const padded=rows.length?rows.map(row=>Array.from({length:width},(_,i)=>String(row[i]??''))):[Array(width).fill('')];
+        const worksheets=JSS(grid,{parseFormulas:false,worksheets:[{data:padded.map(row=>row.slice()),columns:Array.from({length:width},(_,i)=>({type:'text',width:140,...(model.columns?{title:model.columns[i]}:{})})),minDimensions:[width,Math.max(1,padded.length)],parseFormulas:false,allowInsertColumn:!model.columns,allowDeleteColumn:!model.columns,columnDrag:!model.columns,columnSorting:false,allowRenameColumn:false}],});
+        const sheet=worksheets[0];
+        if(!sheet||!sheet.options||!Array.isArray(sheet.options.data))throw new Error('Jspreadsheet worksheet is unavailable');
+        const snapshot=()=>sheet.options.data.map(row=>Array.from(row,v=>String(v??'')));
+        const original=JSON.stringify(snapshot());
+        let initial=original,dirty=Boolean(draft),saving=false,discarding=false;
+        if(draft&&base!==message.data)status.textContent='File changed on disk; unsaved grid retained. Open the text file to reconcile.';
+        else if(draft)status.textContent='Unsaved grid edits';
+        const track=()=>{
+            if(session.closed||discarding)return;
+            const next=snapshot();
+            dirty=Boolean(draft&&base===draft.base)||JSON.stringify(next)!==initial;
+            if(dirty)spreadsheetDrafts.set(session.id,{base,rows:next});else spreadsheetDrafts.delete(session.id);
+        };
+        // Polling only while the pane exists catches all CE row/column operations,
+        // including paste, undo and context menu edits, without guessing events.
+        const timer=setInterval(()=>{const was=dirty;track();if(!was&&dirty)status.textContent='Unsaved grid edits';},500);
+        session.cleanups.push(()=>{clearInterval(timer);const next=snapshot();if(!discarding&&(dirty||JSON.stringify(next)!==initial))spreadsheetDrafts.set(session.id,{base,rows:next});try{JSS.destroy(grid);}catch(error){console.warn(error);}});
+        const commit=async()=>{
+            if(saving||session.closed||discarding)return;
+            try{
+                // Commit the cell editor before reading the underlying CE data.
+                if(grid.contains(document.activeElement))document.activeElement.blur();
+                track();
+                if(!dirty){status.textContent='No changes';return;}
+                saving=true;save.disabled=true;
+                const captured=snapshot();let next=captured;
+                // Avoid expanding unchanged trailing empty cells in ragged input.
+                if(next.length===model.rows.length){next=next.map((row,i)=>{const old=model.rows[i];return old.length<row.length&&row.slice(old.length).every(v=>v==='')?row.slice(0,old.length):row;});}
+                const data=spreadsheetBase64(model.encode(next),bom);
+                await spreadsheetSave(session,base,data);
+                if(session.closed)return;
+                base=data;draft=null;model.rows=next;initial=JSON.stringify(captured);const remaining=snapshot();dirty=JSON.stringify(remaining)!==initial;
+                if(dirty)spreadsheetDrafts.set(session.id,{base,rows:remaining});else spreadsheetDrafts.delete(session.id);
+                status.textContent=dirty?'Saved; additional unsaved grid edits':'Saved '+message.name;
+            }catch(error){if(!session.closed)status.textContent='Save failed: '+String(error.message||error);}
+            finally{saving=false;save.disabled=false;}
+        };
+        save.addEventListener('click',()=>void commit());
+        reload.addEventListener('click',()=>{if(saving)return;track();if(dirty&&!window.confirm('Discard unsaved spreadsheet edits?'))return;discarding=true;spreadsheetDrafts.delete(session.id);post('spreadsheet-reload',{id:session.id});});
+        const key=event=>{if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='s'){event.preventDefault();event.stopPropagation();void commit();}};
+        body.addEventListener('keydown',key,true);session.cleanups.push(()=>body.removeEventListener('keydown',key,true));
+    }
+
+    function previewConversation(message,body){
+        const old=body.querySelector('.cf-prompt input'),draft=old?.value||'',focused=old===document.activeElement;
+        const panel=previewNode('section','cf-preview'),heading=previewNode('div','cf-toolbar'),thread=previewNode('div','cf-thread');
+        const title=previewNode('span','cf-grow',message.name),reset=previewNode('button','','Reset');reset.type='button';reset.disabled=Boolean(message.busy);
+        reset.onclick=()=>post('rive-preview-reset',{id:message.id,revision:message.revision});heading.append(title,reset);
+        thread.setAttribute('role','log');thread.setAttribute('aria-label','Conversation');
+        for(const item of message.transcript||[]){const player=item.role==='player',bubble=previewNode('div','cf-bubble'+(player?' cf-player':''),item.text);bubble.setAttribute('aria-label',player?'You':'Reply');thread.append(bubble);}
+        if(!message.transcript?.length)thread.append(previewNode('div','cf-empty','Type a message to start a conversation.'));
+        const status=previewNode('div','cf-status'+(message.dialogueError?' cf-error':''),message.dialogueError||(message.busy?'Waiting for reply…':(message.unsaved?'Unsaved script':'Saved script')+' · Offline preview'));status.setAttribute('role','status');status.title=status.textContent;
+        const form=previewNode('form','cf-prompt'),input=previewNode('input'),send=previewNode('button','','Send');input.type='text';input.maxLength=4096;input.placeholder='Type a message…';input.setAttribute('aria-label','Message');input.value=draft;input.readOnly=Boolean(message.busy||message.requiresReset);send.type='submit';send.disabled=Boolean(message.busy||message.requiresReset);form.append(input,send);
+        input.addEventListener('keydown',e=>e.stopPropagation());
+        form.onsubmit=event=>{event.preventDefault();event.stopPropagation();const text=input.value.trim();if(!text||message.busy||message.requiresReset||send.disabled)return;send.disabled=true;input.readOnly=true;reset.disabled=true;input.value='';body.dataset.riveFocus='1';post('rive-preview-send',{id:message.id,revision:message.revision,text});};
+        panel.append(heading,thread,form,status);body.replaceChildren(panel);thread.scrollTop=thread.scrollHeight;
+        if(!input.readOnly&&(focused||(body.dataset.riveFocus==='1'&&document.activeElement===document.body)))input.focus();
+        input.addEventListener('focus',()=>{body.dataset.riveFocus='1';});input.addEventListener('blur',()=>{if(!message.busy&&!send.disabled)body.dataset.riveFocus='0';});
+    }
+
+    // Source-outline topology, not Minecraft coordinates or compiler output.
+    // Arrange each connected component in breadth-first layers; every edge
+    // corresponds to a detected authored exit or two-sided portal.
+    function informTopology(model,filter){
+        const rooms=(model.entities||[]).filter(e=>e.category==='room'),names=new Set(rooms.map(r=>r.name));
+        const edges=(model.exits||[]).filter(e=>names.has(e.from)&&names.has(e.to)).map(e=>({from:e.from,to:e.to,label:e.direction||''}));
+        for(const p of model.portals||[]){const sides=(p.sides||[]).filter(s=>names.has(s.room));if(sides.length===2)edges.push({from:sides[0].room,to:sides[1].room,label:p.name});}
+        const included=new Set(rooms.filter(r=>!filter||r.name.toLowerCase().includes(filter)).map(r=>r.name));
+        const graphEdges=edges.filter(e=>included.has(e.from)&&included.has(e.to)),links=new Map([...included].map(n=>[n,[]]));
+        for(const e of graphEdges){links.get(e.from).push(e.to);links.get(e.to).push(e.from);}
+        const remaining=new Set(included),positions=new Map();let height=0,width=0;
+        for(const root of [model.start?.room,...included]){if(!remaining.has(root))continue;const queue=[[root,0]],layers=[];remaining.delete(root);
+            for(let i=0;i<queue.length;i++){const [name,level]=queue[i];(layers[level]||=[]).push(name);for(const other of links.get(name)||[])if(remaining.delete(other))queue.push([other,level+1]);}
+            const maxRows=Math.max(...layers.map(l=>l.length));for(let x=0;x<layers.length;x++)for(let y=0;y<layers[x].length;y++)positions.set(layers[x][y],[24+x*200,height+24+(y+(maxRows-layers[x].length)/2)*64]);
+            width=Math.max(width,layers.length*200+24);height+=maxRows*64+40;
+        }
+        return {rooms:rooms.filter(r=>included.has(r.name)),edges:graphEdges,positions,width:Math.max(width,220),height:Math.max(height,100)};
+    }
+
+    function previewInform(message,body){
+        const model=message.bindings;
+        if(!model||!model.tabs)throw new Error('Story binding evidence unavailable; update RuntimeEnv');
+        const tabNames=['People','Places','Things','Actions','Rules','Scenes','Scoring','Walkthrough','World'];
+        const panel=previewNode('section','cf-preview'),bar=previewNode('div','cf-toolbar cf-binding-toolbar'),tabbar=previewNode('div','cf-binding-tabs'),filter=previewNode('input','cf-grow'),rows=previewNode('div','cf-binding-scroll'),status=previewNode('div','cf-status');
+        if(body.dataset.informPreviewId!==message.id){body.dataset.informPreviewId=message.id;body.dataset.informTab='People';body.dataset.informFilter='';}
+        let tab=tabNames.includes(body.dataset.informTab)?body.dataset.informTab:'People';
+        filter.type='search';filter.placeholder='Filter names, IDs or binding status';filter.value=body.dataset.informFilter||'';filter.setAttribute('aria-label','Filter bindings');tabbar.setAttribute('role','tablist');
+        const open=(payload)=>post('inform7-preview-open',{id:message.id,...payload});
+        const labels={'linked':'Linked','missing':'Missing','conflict':'Conflict','not-required':'Not required','overlay-only':'JSON only','unverified':'Unverified','unsupported':'Unsupported','unspecified':'Unspecified','compiled':'Compiled','declared':'Declared'};
+        const buttons=new Map();for(const name of tabNames){const btn=previewNode('button','',name+' ('+(model.tabs[name]||[]).length+')');btn.type='button';btn.setAttribute('role','tab');btn.onclick=()=>{tab=name;display();};tabbar.append(btn);buttons.set(name,btn);}
+        function display(){
+            body.dataset.informTab=tab;body.dataset.informFilter=filter.value;for(const [name,btn] of buttons)btn.setAttribute('aria-selected',String(name===tab));
+            const all=model.tabs[tab]||[],q=filter.value.trim().toLowerCase(),matches=all.filter(r=>JSON.stringify(r).toLowerCase().includes(q)),columns=[...new Set(all.flatMap(r=>Object.keys(r.links||{})))];
+            const diagnostics=model.diagnostics||[],counts={};for(const r of all)for(const l of Object.values(r.links||{}))counts[l.status]=(counts[l.status]||0)+1;
+            status.textContent=(message.unsaved?'Unsaved':'Saved')+' · '+matches.length+'/'+all.length+' entries · '+Object.entries(counts).map(([k,v])=>v+' '+(labels[k]||k)).join(' · ')+' · '+diagnostics.length+' semantic diagnostics';status.title=model.build+'\n'+diagnostics.map(d=>d.message||JSON.stringify(d)).join('\n');
+            rows.replaceChildren();if(!matches.length){rows.append(previewNode('div','cf-empty',q?'No matching bindings.':'No authored entries.'));return;}
+            const table=previewNode('table','cf-binding-table'),head=previewNode('thead'),hr=previewNode('tr');for(const name of ['Entity / declaration',...columns])hr.append(previewNode('th','',name));head.append(hr);table.append(head);const tbody=previewNode('tbody');
+            for(const r of matches){const tr=previewNode('tr'),identity=previewNode('td','cf-binding-identity');const title=previewNode(Number.isSafeInteger(r.line)&&r.line>0?'button':'strong','cf-binding-name',r.name||r.key||'Unnamed');if(title.tagName==='BUTTON'){title.type='button';title.onclick=()=>open({line:r.line});title.title='Open source line '+r.line;}identity.append(title);if(r.key)identity.append(previewNode('div','cf-binding-key',r.key));if(r.detail)identity.append(previewNode('div','cf-binding-detail',r.detail));tr.append(identity);
+                for(const column of columns){const td=previewNode('td'),link=r.links?.[column];if(link){const node=previewNode(link.file?'button':'span','cf-binding-status',labels[link.status]||link.status);node.dataset.status=link.status;node.title=link.detail||labels[link.status]||link.status;if(link.file){node.type='button';node.onclick=()=>open({file:link.file,key:link.key});}td.append(node);if(link.detail)td.append(previewNode('div','cf-binding-detail',link.detail));}else td.textContent='—';tr.append(td);}tbody.append(tr);}
+            table.append(tbody);rows.append(table);
+        }
+        filter.oninput=display;bar.append(tabbar,filter);panel.append(bar,rows,status);body.replaceChildren(panel);display();
+    }
+    function previewMarkdown(message,body,session){
+        // Use upstream Markdown's rendered HTML but construct an inert allowlisted
+        // DOM. No embedded script, event attributes, external loads or workbench access.
+        const panel=previewNode('section','cf-preview'),article=previewNode('article','cf-markdown');
+        const source=document.createElement('template');source.innerHTML=message.markdown||'';
+        const safe=new Set('H1 H2 H3 H4 H5 H6 P DIV SPAN STRONG B EM I S DEL UL OL LI DL DT DD BLOCKQUOTE PRE CODE HR BR TABLE THEAD TBODY TFOOT TR TH TD A KBD SUP SUB DETAILS SUMMARY'.split(' '));
+        const drop=new Set(['SCRIPT','STYLE','IFRAME','OBJECT','EMBED','SVG','MATH','TEMPLATE','LINK','META','FORM']);
+        function append(target,original){if(original.nodeType===3){target.append(document.createTextNode(original.textContent));return;}if(original.nodeType!==1||drop.has(original.tagName))return;
+            if(original.tagName==='IMG'){
+                const alt=original.getAttribute('alt')||'',path=original.getAttribute('src')||'',label=previewNode('span','cf-markdown-image','[Image: '+alt+']');target.append(label);
+                if(/^(?![a-z][a-z0-9+.-]*:|[\/])[^?#]+\.(png|jpe?g|gif|webp|svg)(?:[?#].*)?$/i.test(path))void previewResource(session,path).then(resource=>{if(session.closed)return;const image=previewNode('img','cf-markdown-local-image');image.alt=alt;image.src=resource.url;label.replaceWith(image);}).catch(()=>{});
+                return;
+            }
+            if(!safe.has(original.tagName)){for(const child of original.childNodes)append(target,child);return;}
+            const node=document.createElement(original.tagName.toLowerCase());if(original.id)node.dataset.mdId=original.id;
+            for(const attr of ['colspan','rowspan','start'])if(/^\d+$/.test(original.getAttribute(attr)||''))node.setAttribute(attr,original.getAttribute(attr));
+            if(original.tagName==='A'){const href=original.getAttribute('href')||'';if(href.startsWith('#')){node.href=href;node.onclick=e=>{e.preventDefault();const id=decodeURIComponent(href.slice(1));[...article.querySelectorAll('[data-md-id]')].find(n=>n.dataset.mdId===id)?.scrollIntoView();};}else if(href&&!/^(?:[a-z][a-z0-9+.-]*:|[\/])/i.test(href)){node.href='#';node.onclick=e=>{e.preventDefault();post('markdown-preview-link',{id:message.id,path:href});};}}
+            for(const child of original.childNodes)append(node,child);target.append(node);
+        }
+        for(const child of source.content.childNodes)append(article,child);panel.append(article);body.replaceChildren(panel);
+    }
+
+    // JSON is read-only here; the ordinary Code editor remains the authoring
+    // authority. The standalone module includes its dependencies, so no CDN,
+    // extension-host adaptation, or conversion of other file formats is needed.
+    let jsonPreviewLoad;
+    function loadJSONPreview(){
+        if(!jsonPreviewLoad)jsonPreviewLoad=(async()=>{
+            const css=document.createElement('link');css.rel='stylesheet';css.href=new URL('vendor/vanilla-jsoneditor/themes/jse-theme-dark.css',previewBase).href;
+            await new Promise((resolve,reject)=>{css.onload=resolve;css.onerror=()=>{css.remove();reject(new Error('JSON preview theme unavailable'));};document.head.append(css);});
+            const module=await import(new URL('vendor/vanilla-jsoneditor/standalone.js',previewBase).href);
+            if(typeof module.createJSONEditor!=='function')throw new Error('Local JSON viewer unavailable');
+            return module.createJSONEditor;
+        })().catch(error=>{jsonPreviewLoad=null;throw error;});
+        return jsonPreviewLoad;
+    }
+    async function previewJSON(message,body,session){
+        const create=await loadJSONPreview();if(session.closed)return;
+        const panel=previewNode('section','cf-preview'),target=previewNode('div','cf-json-view');panel.append(target);body.replaceChildren(panel);
+        const theme=()=>target.classList.toggle('jse-theme-dark',Boolean(body.closest('.vs-dark,.hc-black')));
+        theme();const observer=new MutationObserver(theme),workbench=body.closest('.monaco-workbench');
+        if(workbench)observer.observe(workbench,{attributes:true,attributeFilter:['class']});
+        session.cleanups.push(()=>observer.disconnect());
+        const editor=create({target,props:{content:{text:previewText(message.data)},readOnly:true,mode:'tree',mainMenuBar:true,navigationBar:true,statusBar:true}});
+        session.cleanups.push(()=>{void editor.destroy();});
+    }
+    // Word documents may contain active or externally linked content. Execute
+    // the pinned renderer in an opaque frame with no access to editor APIs,
+    // storage, network, or the parent DOM. Only the selected bytes cross in.
+    let docxPreviewLoad;
+    function loadDOCXPreview(){
+        if(!docxPreviewLoad)docxPreviewLoad=Promise.all(['vendor/jszip/dist/jszip.min.js','vendor/docx-preview/dist/docx-preview.min.js'].map(async path=>{
+            const response=await fetch(new URL(path,previewBase),{cache:'no-store'});if(!response.ok)throw new Error('Local DOCX resource unavailable: '+path);return response.text();
+        })).catch(error=>{docxPreviewLoad=null;throw error;});
+        return docxPreviewLoad;
+    }
+    async function previewDOCX(message,body,session){
+        const sources=await loadDOCXPreview();if(session.closed)return;
+        const panel=previewNode('section','cf-preview'),frame=document.createElement('iframe');frame.title=message.name;frame.className='cf-docx-frame';frame.setAttribute('sandbox','allow-scripts');
+        const status=previewNode('div','cf-status','Rendering document…');panel.append(frame,status);body.replaceChildren(panel);
+        const receive=e=>{
+            if(e.source!==frame.contentWindow||e.origin!=='null')return;
+            if(e.data?.type==='cf-docx-ready'){const bytes=previewBytes(message.data);frame.contentWindow.postMessage({type:'cf-docx-render',bytes:bytes.buffer},'*',[bytes.buffer]);}
+            else if(e.data?.type==='cf-docx-done')status.textContent='Word document · Read-only preview';
+            else if(e.data?.type==='cf-docx-error')status.textContent='Document preview: '+String(e.data.error||'Unable to render');
+        };
+        window.addEventListener('message',receive);session.cleanups.push(()=>window.removeEventListener('message',receive));
+        const script=text=>'<script nonce="'+previewNonce+'">'+text.replace(/<\/script/gi,'<\\/script')+'</'+'script>';
+        const boot=`addEventListener('message',async e=>{if(e.source!==parent||e.data?.type!=='cf-docx-render')return;try{await docx.renderAsync(e.data.bytes,document.getElementById('pages'),null,{inWrapper:true,renderAltChunks:false,useBase64URL:true});parent.postMessage({type:'cf-docx-done'},'*');}catch(error){parent.postMessage({type:'cf-docx-error',error:String(error.message||error)},'*');}});addEventListener('click',e=>{if(e.target.closest?.('a[href]'))e.preventDefault();},true);parent.postMessage({type:'cf-docx-ready'},'*');`;
+        frame.srcdoc='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data: blob:; object-src \'none\'; base-uri \'none\'; form-action \'none\'"><style>html,body{margin:0;background:transparent} .docx-wrapper{background:transparent!important}</style><main id="pages"></main>'+sources.map(script).join('')+script(boot);
+    }
+
+    const previewWheelBoundaries = new WeakSet();
+    async function renderFilePreview(message,body){
+        // The preview owns wheel input, including native scroll, nested editors
+        // and canvas zoom. Do not let workbench ancestor handlers cancel it.
+        // Bubble phase preserves the preview control's own wheel listener;
+        // passive keeps native scrolling available.
+        if(!previewWheelBoundaries.has(body)){
+            body.addEventListener('wheel',event=>event.stopPropagation(),{passive:true});
+            previewWheelBoundaries.add(body);
+        }
+        const previous=previewSessions.get(body);
+        if(message.mime==='text/html'&&message.previewUrl&&previous?.htmlUrl===message.previewUrl&&!message.error){previous.reloadHtml();return;}
+        disposePreview(body);
+        if(message.type==='layout-update'){previewLayout(message,body);return;}
+        const session={id:message.id,closed:false,cleanups:[]};previewSessions.set(body,session);
+        body.textContent='Loading preview...';
+        try{
+            if(message.error)throw new Error(message.error);
+            if(message.mime==='application/x-cinterforge-zoomify'){
+                const frame=document.createElement('iframe');frame.title=message.name+' Zoomify preview';
+                frame.style.cssText='width:100%;height:100%;border:0;';
+                frame.src='/code/zoomify/index.html?path='+encodeURIComponent(message.path);
+                body.replaceChildren(frame);session.cleanups.push(()=>frame.remove());
+            }else if(message.mime==='application/x-cinterforge-inform7')previewInform(message,body);
+            else if(message.mime==='application/x-cinterforge-rivescript')previewConversation(message,body);
+            else if(message.mime==='text/markdown')previewMarkdown(message,body,session);
+            else if(['text/csv','text/tab-separated-values'].includes(message.mime))await previewSpreadsheet(message,body,session);
+            else if(message.mime==='application/json')await previewJSON(message,body,session);
+            else if(message.mime==='application/vnd.openxmlformats-officedocument.wordprocessingml.document')await previewDOCX(message,body,session);
+            else if(message.mime==='text/html')await previewHtmlContent(message,body,session);
+            else if(message.mime.startsWith('image/')){
+                const image=document.createElement('img');image.alt=message.name;image.style.cssText='width:100%;height:100%;object-fit:contain;';image.onerror=()=>{if(!session.closed)body.textContent='Image could not be decoded';};image.src=previewData(message.mime,message.data);body.replaceChildren(image);
+            }else if(message.mime.startsWith('audio/')){
+                const audio=document.createElement('audio');audio.controls=true;audio.preload='metadata';audio.style.cssText='width:100%;margin:auto;';
+                const url=URL.createObjectURL(new Blob([previewBytes(message.data)],{type:message.mime}));
+                session.cleanups.push(()=>{audio.pause();audio.removeAttribute('src');audio.load();URL.revokeObjectURL(url);});audio.src=url;
+                const heading=document.createElement('div');heading.style.padding='12px';heading.textContent=message.name;body.replaceChildren(heading,audio);
+                audio.onerror=()=>{if(!session.closed)heading.textContent=message.name+' — audio codec unavailable in this WebView';};
+            }else if(message.mime==='application/pdf')await previewPDF(message,body,session);
+            else if(message.mime==='application/x-schematic')await previewSchematic(message,body,session);
+            else if(message.mime.startsWith('model/'))await previewModel(message,body,session);
+            else throw new Error('Unsupported preview format');
+        }catch(error){if(!session.closed){disposePreview(body);body.textContent='Preview failed: '+String(error.message||error);}}
+    }
+    window.__cinterForgeRenderFilePreview=renderFilePreview;
+    if(channel)channel.addEventListener('message',event=>{
+        const message=event.data||{};
+        if(message.type!=='preview-resource-response'&&message.type!=='spreadsheet-save-response')return;
+        const pending=previewPending.get(message.requestId);if(!pending||pending.session.closed||pending.session.id!==message.id)return;
         clearTimeout(pending.timer);previewPending.delete(message.requestId);
-        if (message.error) pending.reject(new Error(message.error));else pending.resolve({url:previewData(message.mime,message.data)});
+        if(message.error)pending.reject(new Error(message.error));else if(message.type==='spreadsheet-save-response')pending.resolve();else pending.resolve({url:previewData(message.mime,message.data)});
     });
 
     /* ---------- CinterForge activity-bar logo menu ---------- */
@@ -299,6 +772,10 @@
             row.className = 'cinterforge-file-menu-item' + (entry[2] ? ' group-start' : '');
             row.setAttribute('role','menuitem');
             row.textContent = entry[0];
+            if (entry[1] === 'build-story' && isTerminalWrapperHost()) {
+                row.setAttribute('data-story-build','');
+                row.disabled = !canBuildTerminalStory;
+            }
             row.addEventListener('click', async function (event) {
                 event.preventDefault(); event.stopPropagation();
                 var action=entry[1];
@@ -348,8 +825,10 @@
         button.type = 'button';
         button.title = isTerminalWrapperHost() ? 'Show or hide Terminal menus, tabs and status' : 'CinterForge';
         button.setAttribute('aria-label',button.title);
-        button.setAttribute('aria-pressed','false');
-        button.setAttribute('aria-haspopup',String(!isTerminalWrapperHost()));
+        var wrapperHost = isTerminalWrapperHost();
+        var wrapperHidden = wrapperHost && window.parent.document.getElementById('terminal-overlay')?.dataset.codeWrapperHidden === 'true';
+        button.setAttribute('aria-pressed',String(wrapperHidden));
+        button.setAttribute('aria-haspopup',String(!wrapperHost));
         button.setAttribute('aria-expanded','false');
         // Activity-bar slot width belongs to Code-OSS. An unstyled HTML button
         // uses WebKit's white system appearance and lets the source PNG grow.
@@ -450,7 +929,7 @@
             node.addEventListener('click', function (event) { event.preventDefault(); event.stopImmediatePropagation(); if (isTerminalWrapperHost()) requestTerminalBuild(true); else post('menu-action', {action:'build-story'}); }, true);
         }
     }
-    function apply() { installCinterForgeMenu(); bindBuildIcon(); installZMachinePanelTab(); }
+    function apply() { installCinterForgeMenu(); bindBuildIcon(); refreshBuildCapability(); installZMachinePanelTab(); }
     function installZMachinePanelTab() {
         // Server authoring exposes Z-Machine as a peer of PROBLEMS / OUTPUT /
         // TERMINAL while retaining Code's native terminal-instance selector on

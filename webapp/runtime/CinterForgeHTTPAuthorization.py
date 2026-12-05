@@ -56,6 +56,29 @@ from runtime.CinterForgeGuest import CinterForgeGuestSupervisor
 
 
 
+def _code_workspace_name_script(workspace) -> bytes:
+    """Set only the label; the existing virtual root and authorization stay unchanged."""
+    details = workspace.details()
+    name = Path(details['path']).name if details['workspace_kind'] == 'workspace' else details['folders'][0]['name']
+    # JSON quoting plus escaping '<' prevents a folder name ending the script.
+    value = json.dumps(name, ensure_ascii=True).replace('<', '\\u003c')
+    return ('<script nonce="cinterforge">globalThis._CINTERFORGE_WORKSPACE_NAME=' + value + ';</script>\n').encode('ascii')
+
+
+def _code_workspace_configuration(source: bytes, workspace) -> bytes:
+    import html
+    config_path = workspace.details().get('workspace_config')
+    if not config_path:
+        return source
+    pattern = rb'(<meta\s+id="vscode-workbench-web-configuration"\s+data-settings=")([^"]*)(")'
+    def update(match):
+        settings = json.loads(html.unescape(match[2].decode('utf-8')))
+        settings.pop('folderUri',None)
+        settings['workspaceUri'] = {'scheme':'cinterforge','path':config_path}
+        return match[1] + html.escape(json.dumps(settings,separators=(',',':')),quote=True).encode('utf-8') + match[3]
+    return re.sub(pattern,update,source,count=1)
+
+
 class CinterForgeHTTPAuthorization:
     def _local(self) -> bool:
         """The listener accepts its actual IP, mDNS hostname, and Host aliases.
@@ -154,11 +177,8 @@ class CinterForgeHTTPAuthorization:
         map_document = (same_origin_frame and ctype.startswith('text/html') and
                         urlsplit(self.path).path.startswith('/craftmaster-map/'))
         self.send_header('Referrer-Policy', 'same-origin' if map_document else 'no-referrer')
-        # CraftMaster's owner report also embeds its two brand images as data URLs.
-        report_document = (same_origin_frame and ctype.startswith('text/html') and
-                           urlsplit(self.path).path == '/bedrock-report/index.html')
-        images = "img-src 'self' data:; " if (map_document or report_document) else ''
-        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; " + images + "connect-src 'self' ws://*:20303; frame-src 'self' https://infinitemac.org; object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
+        images = "img-src 'self' data:; " if map_document else ''
+        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; " + images + "connect-src 'self' ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330; object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -224,14 +244,15 @@ class CinterForgeHTTPAuthorization:
         code_workbench = is_code and rel == 'out/vs/code/browser/workbench/workbench.html'
         workbench_body = None
         if code_workbench:
-            source = file.read_bytes()
+            source = _code_workspace_configuration(file.read_bytes(), self.server.code_workspace)
             # The upstream page uses a nonce-bearing script bootstrap. Place
             # the observer before that first script so module startup failures
             # reach Terminal, while retaining the original CSP and assets.
             import re
             marker = re.search(rb'<script\b', source, flags=re.IGNORECASE)
             if marker:
-                workbench_body = source[:marker.start()] + _CinterForgeSettings.CODEOSS_OBSERVER + source[marker.start():]
+                workbench_body = (source[:marker.start()] + _code_workspace_name_script(self.server.code_workspace)
+                                  + _CinterForgeSettings.CODEOSS_OBSERVER + source[marker.start():])
             # Other static fixtures and simple diagnostic HTML keep their
             # original bytes; producer.validate_codeoss_web checks real builds.
         total = len(workbench_body) if workbench_body is not None else file.stat().st_size
@@ -308,6 +329,9 @@ class CinterForgeHTTPAuthorization:
         if not self._local():
             self._json(403, {'error': 'invalid host'})
             return
+        from runtime.CinterForgePreview import serve_preview
+        if serve_preview(self,urlsplit(self.path).path,head=True):
+            return
         if not self._serve_artifact(urlsplit(self.path).path, head=True):
             self._json(404, {'error': 'not found'})
 
@@ -336,7 +360,7 @@ class CinterForgeHTTPAuthorization:
         # Log useful errors/terminal lifecycle without recording private bodies,
         # bearer tokens, query strings or every Server tab poll.
         route = urlsplit(self.path).path
-        if route in ('/api/server/log', '/api/terminal/poll'):
+        if route.startswith('/code/preview/') or route in ('/api/server/log', '/api/terminal/poll'):
             return
         status = str(args[1]) if len(args) > 1 else ''
         if status.startswith(('4', '5')) or route in ('/api/terminal/open', '/api/terminal/close'):

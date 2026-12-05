@@ -256,7 +256,10 @@ def _stage_complete_resources(builds: Path, app: Path) -> None:
     # CURRENT authored extension source. Setup's verified upstream build cache
     # is not evidence that Terminal's own extension.js is unchanged.
     from host.codeoss.producer import _stage_cinterforge_extension, validate_codeoss_web
-    _stage_cinterforge_extension(payload / 'CodeOSS')
+    # Reinject the Setup-acquired PDF.js closure as well as authored code:
+    # this helper replaces the extension directory, including its vendor tree.
+    _stage_cinterforge_extension(payload / 'CodeOSS',
+                                dependency_root=builds / 'InteractiveFiction/CodeOSS')
     # A Build consumer must never repair Setup outputs. Reject absent browser
     # tokenizer/extension files in the final app before codesign and Steam Stage.
     validate_codeoss_web(payload / 'CodeOSS')
@@ -278,6 +281,11 @@ def _stage_complete_resources(builds: Path, app: Path) -> None:
         receipt['files']['webapp/' + name] = digest
         if hashlib.sha256(destination.read_bytes()).hexdigest() != digest:
             raise RuntimeError('Mac app embedded Terminal asset differs from repository: ' + name)
+    from host.lifecycle.story_starter import verify_lobby_stage
+    verify_lobby_stage(craftmaster_stage)
+    # Remove a retired Terminal-owned starter from a reused Host payload.
+    (embedded/'data/CraftUStarter.zip').unlink(missing_ok=True)
+    receipt['files'].pop('webapp/data/CraftUStarter.zip', None)
     # Required launcher/game payloads must be present in the same authored
     # inventory; there are no separate hardcoded copy passes or script lists.
     if not (embedded / 'joshua/index.html').is_file() or not (embedded / 'joshua/LICENSE').is_file():

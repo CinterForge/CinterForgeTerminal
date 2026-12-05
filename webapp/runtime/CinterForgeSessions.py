@@ -135,7 +135,11 @@ def _install_shell_commands(root: Path, system: str, env: dict[str, str]) -> Pat
     python = str(Path(sys.executable).resolve())
     functions = '\n'.join(
         f'{name}() {{ {shlex.quote(python)} {shlex.quote(str(cli))} --terminal-cli {name} "$@"; }}'
-        for name in ('help', 'play', 'build', 'devtools', 'debugger', 'bedrock', 'java', 'minecraft', 'lagomorph', 'infinite-mac', 'wargames', 'setpass', 'code', 'htmlmenus', 'craftmaster', 'joshua', 'infinitemac'))
+        for name in ('help', 'play', 'build', 'devtools', 'debugger', 'bedrock', 'java', 'minecraft', 'lagomorph', 'infinite-mac', 'wargames', 'setpass', 'code', 'htmlmenus', 'craftmaster', 'joshua', 'infinitemac', 'story', 'services', 'worlds', 'deploy'))
+    functions += ('\nsystem() { if [ "$#" -eq 0 ] || [ "$1" = help ]; then '
+                  + shlex.quote(python) + ' ' + shlex.quote(str(cli))
+                  + ' --terminal-cli system help; elif [ "$1" = devtools ]; then '
+                  + 'shift; devtools "$@"; else command "$@"; fi; }')
     permitted = set(env.get('CINTER_TERMINAL_ALLOWED_COMMANDS', '').split(','))
     functions += '\n' + '\n'.join(
         f'function {name} {{ {shlex.quote(python)} {shlex.quote(str(cli))} --terminal-cli {name} "$@"; }}'
@@ -167,7 +171,7 @@ def _install_shell_commands(root: Path, system: str, env: dict[str, str]) -> Pat
     reserved = {'help', 'play', 'devtools', 'debugger', 'bedrock', 'java', 'minecraft',
                 'lagomorph', 'infinite-mac', 'wargames', 'games', 'stories',
                 'install', 'craftmaster', 'assets', 'discord', 'joshua',
-                'infinitemac', 'yes', 'code', 'htmlmenus', 'setpass'}
+                'infinitemac', 'yes', 'code', 'htmlmenus', 'setpass', 'story', 'services', 'worlds', 'deploy', 'system'}
     if any(name in reserved for name in story_names):
         raise RuntimeError('IF command collides with a Terminal command')
     functions += '\n' + '\n'.join(
@@ -175,7 +179,7 @@ def _install_shell_commands(root: Path, system: str, env: dict[str, str]) -> Pat
         for name in ['games', 'stories'] + story_names)
     functions += '\nyes() { games "$@"; }'  # Startup yes is exactly the games command.
     mac_names = list(_mac_catalog())
-    if set(mac_names) & set(['help', 'play', 'devtools', 'debugger', 'bedrock', 'java', 'minecraft', 'lagomorph', 'infinite-mac', 'wargames', 'games', 'stories', 'install', 'craftmaster', 'assets', 'discord', 'joshua', 'infinitemac', 'yes'] + story_names):
+    if set(mac_names) & set(['help', 'play', 'devtools', 'debugger', 'bedrock', 'java', 'minecraft', 'lagomorph', 'infinite-mac', 'wargames', 'games', 'stories', 'install', 'craftmaster', 'assets', 'discord', 'joshua', 'infinitemac', 'yes', 'story', 'services', 'worlds', 'deploy', 'system'] + story_names):
         raise RuntimeError('Mac game command collides with existing Terminal command')
     functions += '\n' + '\n'.join(
         f'function {name} {{ {shlex.quote(python)} {shlex.quote(str(cli))} --terminal-cli {name} "$@"; }}'

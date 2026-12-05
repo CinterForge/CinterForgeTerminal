@@ -919,6 +919,7 @@
     CinterForgeState.$('terminal-keys').hidden = true;
     CinterForgeState.codeError.hidden = true;
     if (CinterForgeState.museumKind(profile) !== 'codeoss') {
+      CinterForgeState.setCodeWrapperHidden(false);
       CinterForgeState.codeFrame.hidden = true;
       CinterForgeState.frame.hidden = CinterForgeState.museumKind(profile) !== 'joshua';
       delete CinterForgeState.frame.dataset.launcher;
@@ -930,10 +931,9 @@
     } else if (CinterForgeState.museumKind(profile) === 'codeoss') {
       CinterForgeState.frame.hidden = true;
       CinterForgeState.codeFrame.hidden = false;
+      CinterForgeState.setCodeWrapperHidden(CinterForgeState.codeWrapperPreference);
       if (!CinterForgeState.codeFrame.dataset.loaded) {
         // Initialize exactly once until the user explicitly closes Code-OSS.
-        if (CinterForgeState.terminalOverlay.dataset.codeWrapperHidden === 'true')
-          CinterForgeState.setCodeWrapperHidden(false);
         const stamp = ++CinterForgeState.codeLoad;
         CinterForgeState.codeReady = false;
         CinterForgeState.codeLastError = '';

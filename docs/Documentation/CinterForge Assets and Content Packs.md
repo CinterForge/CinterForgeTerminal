@@ -1,6 +1,8 @@
 # CinterForge Terminal — Assets and Content Packs
 
-## Current architecture and integration evidence (2026-11-20)
+[Back to the User Manual](CinterForge%20Terminal%20User%20Manual.md)
+
+## Asset architecture and integration
 
 **Terminal owns the shared asset technology.** No Terminal command, lifecycle
 step, viewer, or stage may require `./CC build web` or a checked-out
@@ -70,19 +72,7 @@ snapshot. The shell adapter is `webapp/runtime/CinterForgeAssetOriginal.py`.
   implementation, streams progress, and delegates pack assembly to the original
   Server migration implementation. No new voxelizer or pack generator exists.
 
-**Evidence limits:** Python import/UCI/lookup and source-versus-stage SHA checks
-passed on a temporary Assets library. A real Chromium DOM check rendered the
-original saved-asset card and action controls. This container's Chromium could
-not initialize WebGL and the native Mac/Linux/Windows application was not run;
-animated GLB playback, full voxelization, and installed-app acceptance therefore
-remain unverified. An original Mixamo animation search index is required by
-some original authoring paths. The Server's standalone Minecraft test-server
-controls are not yet wired into Terminal's existing Bedrock lifecycle. Selected
-user-pack installation and Converter queue/UI adaptation remain separate work.
-Do not advertise unverified capabilities as accepted. The existing Bedrock Comms behavior pack remains installed
-alongside the one user-selected behavior pack (two in total) once selection is
-implemented. Neither this patch nor the offline tests is evidence of a live
-Cloudflare publish or native Mac/Linux/Windows toolchain success.
+The shared asset pipeline packages model geometry, textures, animations, and portrait media for the supported consumers. Select the appropriate content pack alongside the Bedrock communications pack. Verify imported artwork and model rendering before deploying a pack.
 
 ## Canonical source data and outputs
 
@@ -217,3 +207,7 @@ and signed native macOS/Windows/Linux acceptance remain unverified.
 ## Saving dimensions on a local UCI asset
 
 In Asset View, use **Re-Blockify** on a saved Block representation to enter the desired block dimensions and regenerate its preview and Minecraft Add-On. **Block Preview** opens the existing representation without changing it. Width, height and depth specify a bounding box; the conversion preserves the asset aspect ratio, so another dimension may limit its achieved height. The saved representation retains the source and Solid asset and binds its voxel data and generated Add-On by SHA-256. Export downloads the committed UCI Add-On and rejects known out-of-sync data; re-Blockify and save to repair an older split save. Reopen the asset to verify its dimensions and inspect the exported geometry and collision bounds before deployment.
+
+## Character portraits
+
+Each person in a Story uses a shared portrait reference in its `Data/people.json` binding, resolved from the character asset or an explicitly supplied image. The same resolved image appears in the Site, Talk, custom Minecraft conversation and trading dialog, and Companion. Preserve original source media and let Build package portable derivatives.

@@ -262,10 +262,6 @@ namespace CinterForgePlatformMenus {
                     }
                     return;
                 }
-                if (kind == "lan-popup") {
-                    window.dispatch([&window] { window.eval("window.CinterShowLAN && window.CinterShowLAN()"); });
-                    return;
-                }
                 window.dispatch([&window, kind]
                                 { window.eval("window.CinterTerminalNewTab && window.CinterTerminalNewTab(\"" + CinterForgeApplicationPaths::jsonEscape(kind) + "\")"); });
             };
@@ -342,126 +338,38 @@ namespace CinterForgePlatformMenus {
             [appItem setSubmenu:appMenu];
             [bar addItem:appItem];
 
-            // Every app-wide editor menu is represented once. Code-OSS sends the
-            // live actions when its workbench is ready; these native items are
-            // enabled only in Code mode. Terminal and the quit/copy/paste items
-            // remain usable in the historical terminal modes.
-            NSArray<NSString *> *codeGroups = @[@"File", @"Edit", @"Selection", @"View",
-                                                @"Go", @"Run", @"Terminal", @"Help"];
-            NSMutableDictionary<NSString *, NSMenu *> *menus = [NSMutableDictionary dictionary];
-            for (NSString *group in codeGroups)
-            {
-                NSMenuItem *entry = [[NSMenuItem alloc] initWithTitle:group action:nil keyEquivalent:@""];
-                NSMenu *menu = [[NSMenu alloc] initWithTitle:group];
-                [entry setSubmenu:menu];
-                [entry setEnabled:YES]; // All modes share the same menu skeleton.
-                [bar addItem:entry];
-                menus[group] = menu;
-            }
-            const auto addAction = [&](NSString *group, NSString *name, NSString *action) {
-                NSMenuItem *item = [menus[group] addItemWithTitle:name
-                                                           action:@selector(dispatchCodeMenu:)
-                                                    keyEquivalent:@""];
-                [item setRepresentedObject:action];
-                [item setTarget:target];
-                return item;
+            // Application menus share the authored catalog, including Machines.
+            // The native bar never depends on workbench startup.
+            fs::path menuPath = fs::path(cfg.service).parent_path() / "data/application_menus.json";
+            NSData *menuData = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:menuPath.string().c_str()]];
+            id groups = menuData ? [NSJSONSerialization JSONObjectWithData:menuData options:0 error:nil] : nil;
+            if (![groups isKindOfClass:[NSArray class]])
+                throw std::runtime_error("Missing application menu catalog: " + menuPath.string());
+            std::function<void(NSMenu *, NSArray *)> populate = [&](NSMenu *menu, NSArray *items) {
+                for (NSDictionary *value in items) {
+                    if ([value[@"separator"] boolValue]) { [menu addItem:[NSMenuItem separatorItem]]; continue; }
+                    NSString *title = value[@"title"], *action = value[@"action"];
+                    if (![title isKindOfClass:[NSString class]] || ![action isKindOfClass:[NSString class]]) continue;
+                    NSString *key = value[@"key"] ?: @"";
+                    NSMenuItem *entry = [menu addItemWithTitle:title action:@selector(dispatchCodeMenu:) keyEquivalent:key];
+                    [entry setTarget:target]; [entry setRepresentedObject:action];
+                    [entry setEnabled:![value[@"enabled"] respondsToSelector:@selector(boolValue)] || [value[@"enabled"] boolValue]];
+                    if ([action isEqualToString:@"edit:copy"]) { [entry setAction:@selector(copyTerminal:)]; [entry setKeyEquivalent:@"c"]; }
+                    if ([action isEqualToString:@"edit:paste"]) { [entry setAction:@selector(pasteTerminal:)]; [entry setKeyEquivalent:@"v"]; }
+                    if ([action isEqualToString:@"terminal:minecraft"]) target->minecraftItem = entry;
+                    NSArray *children = value[@"children"];
+                    if ([children isKindOfClass:[NSArray class]]) {
+                        NSMenu *child = [[NSMenu alloc] initWithTitle:title];
+                        [child setAutoenablesItems:NO]; [entry setSubmenu:child]; populate(child, children);
+                    }
+                }
             };
-            addAction(@"File", @"Relaunch CinterForge Terminal", @"app:relaunch");
-            addAction(@"File", @"Quit CinterForge Terminal", @"app:quit");
-            // Native Edit menu owns the standard macOS keyboard equivalents.
-            // Route them to the same working actions used by mouse selection.
-            NSMenuItem *copyItem = addAction(@"Edit", @"Copy", @"edit:copy");
-            NSMenuItem *pasteItem = addAction(@"Edit", @"Paste", @"edit:paste");
-            [copyItem setAction:@selector(copyTerminal:)];
-            [pasteItem setAction:@selector(pasteTerminal:)];
-            [copyItem setKeyEquivalent:@"c"];
-            [pasteItem setKeyEquivalent:@"v"];
-            NSDictionary *terminalLabels = @{
-                @"code": @"New CinterForge Code Terminal", @"mac": @"New Mac Bash",
-                @"linux": @"Open Linux Bash in Code-OSS", @"win": @"Open Windows Bash in Code-OSS",
-                @"launcher:mac": @"Mac Launcher", @"launcher:win": @"Windows Launcher",
-                @"launcher:linux": @"Linux Launcher",
-                @"server": @"New Server Log Terminal", @"if": @"New Z-Machine Terminal",
-                @"minecraft": @"New Minecraft Terminal"
-            };
-            for (NSString *kind in @[@"code", @"mac", @"linux", @"win", @"launcher:mac",
-                                    @"launcher:win", @"launcher:linux", @"server", @"if", @"minecraft"])
-            {
-                NSMenuItem *item = addAction(@"Terminal", terminalLabels[kind],
-                    [@"terminal:" stringByAppendingString:kind]);
-                if ([kind isEqualToString:@"minecraft"])
-                {
-                    target->minecraftItem = item;
-                    [item setEnabled:NO];
-                }
-            }
-            // Finder/Explorer opens the active writable Logs tree. The
-            // authenticated native WebView calls the host, which resolves the
-            // actual installed Steam library or developer sibling Builds.
-            addAction(@"Terminal", @"Open Logs Folder", @"app:open-logs");
-            // These CinterForge catalogs stay at the far right of both bars.
-            for (NSString *group in @[@"LAN", @"Macintosh", @"BeOS", @"NeXTSTEP", @"Machines"])
-            {
-                NSMenuItem *entry = [[NSMenuItem alloc] initWithTitle:group action:nil keyEquivalent:@""];
-                NSMenu *menu = [[NSMenu alloc] initWithTitle:group];
-                [entry setSubmenu:menu];
-                [bar addItem:entry];
-                menus[group] = menu;
-            }
-            NSMenuItem *connect = [menus[@"LAN"] addItemWithTitle:@"Connect / Refresh…"
-                                                            action:@selector(newTerminal:) keyEquivalent:@""];
-            [connect setRepresentedObject:@"lan-popup"];
-            [connect setTarget:target];
-            fs::path stagedProfiles = fs::path(cfg.service).parent_path() / "data/terminal_styles.json";
-            NSData *data = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:stagedProfiles.string().c_str()]];
-            NSDictionary *catalog = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-            NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
-            if ([catalog isKindOfClass:[NSDictionary class]])
-            {
-                for (NSString *source in @[ @"profiles", @"emulators" ])
-                {
-                    NSArray *items = catalog[source];
-                    if ([items isKindOfClass:[NSArray class]])
-                        for (id entry in items)
-                            if ([entry isKindOfClass:[NSDictionary class]])
-                                [entries addObject:entry];
-                }
-                if ([catalog[@"codeoss"] isKindOfClass:[NSDictionary class]])
-                    [entries addObject:catalog[@"codeoss"]];
-            }
-            [entries sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-              NSInteger ay = [a[@"year"] respondsToSelector:@selector(integerValue)] ? [a[@"year"] integerValue] : 0;
-              NSInteger by = [b[@"year"] respondsToSelector:@selector(integerValue)] ? [b[@"year"] integerValue] : 0;
-              if (ay != by)
-                  return ay < by ? NSOrderedAscending : NSOrderedDescending;
-              return [a[@"name"] compare:b[@"name"]];
-            }];
-            NSMutableSet<NSString *> *added = [NSMutableSet set];
-            for (NSDictionary *entry in entries)
-            {
-                NSString *identifier = entry[@"id"], *name = entry[@"name"];
-                if (![identifier isKindOfClass:[NSString class]] ||
-                    ![name isKindOfClass:[NSString class]] || identifier.length > 100 || !identifier.length ||
-                    [identifier rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789-"] invertedSet]].location != NSNotFound)
-                    continue;
-                if ([identifier isEqualToString:@"quadra-650"] || [added containsObject:identifier])
-                    continue;
-                [added addObject:identifier];
-                NSString *group = @"Machines";
-                if ([entry[@"kind"] isEqualToString:@"emulator"])
-                {
-                    if ([identifier hasPrefix:@"beos-"])
-                        group = @"BeOS";
-                    else if ([identifier hasPrefix:@"next-"])
-                        group = @"NeXTSTEP";
-                    else
-                        group = @"Macintosh";
-                }
-                NSNumber *year = entry[@"year"];
-                NSString *title = [NSString stringWithFormat:@"%@ %@", year ?: @"", name];
-                NSMenuItem *item = [menus[group] addItemWithTitle:title action:@selector(newTerminal:) keyEquivalent:@""];
-                [item setRepresentedObject:[@"profile:" stringByAppendingString:identifier]];
-                [item setTarget:target];
+            for (NSDictionary *group in groups) {
+                NSString *title = group[@"name"];
+                NSMenuItem *entry = [[NSMenuItem alloc] initWithTitle:title action:nil keyEquivalent:@""];
+                NSMenu *menu = [[NSMenu alloc] initWithTitle:title];
+                [menu setAutoenablesItems:NO];
+                [entry setSubmenu:menu]; [bar addItem:entry]; populate(menu, group[@"items"]);
             }
             [NSApp setMainMenu:bar];
         }

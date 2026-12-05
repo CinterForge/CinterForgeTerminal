@@ -20,18 +20,29 @@ CinterForgeState.saveTerminalLayout = function saveTerminalLayout(force = false)
     // open local tabs and retain only the *unrestored* guest tabs from the
     // previous layout. Do not serialize PTY IDs or live emulator state.
     if (CinterForgeState.acceptUI || !CinterForgeState.activeTab || (CinterForgeState.guestRestoreRunning && !force)) return;
+    if (CinterForgeState.retainingPriorLayout && !CinterForgeState.startupSavedActiveApplied && !CinterForgeState.startupUserSelectedTab) return;
     try {
       const restorable = CinterForgeState.tabs.filter(tab => !tab.closed &&
         (tab.profileId === 'codeoss' || tab.kind === 'terminal' ||
-         tab.kind === 'server' || tab.kind === 'emulator' || tab.kind === 'launcher'));
+         tab.kind === 'server' || tab.kind === 'emulator' || tab.kind === 'launcher' || tab.kind === 'joshua') &&
+        tab.backend !== 'minecraft');
       const current = restorable.map(tab =>
         ({profileId: tab.profileId, backend: tab.backend, kind: tab.kind}));
       const pending = CinterForgeState.retainingPriorLayout && Array.isArray(CinterForgeState.startupGuestRestore?.tabs)
         ? CinterForgeState.startupGuestRestore.tabs.filter((tab, index) => !CinterForgeState.restoredGuestTabs.has(index) &&
             (tab.profileId === 'codeoss' || tab.kind === 'launcher' ||
              ['win', 'linux'].includes(tab.backend))) : [];
+      // A non-restorable live console/game must not erase the last usable
+      // selection. Prefer its previous restorable counterpart if available.
+      let active = restorable.indexOf(CinterForgeState.activeTab);
+      if (active < 0) {
+        const old = JSON.parse(localStorage.getItem(CinterForgeState.layoutKey) || 'null');
+        const selected = old?.tabs?.[old.active];
+        active = selected ? current.findIndex(tab => tab.kind === selected.kind &&
+          tab.profileId === selected.profileId && tab.backend === selected.backend) : -1;
+      }
       localStorage.setItem(CinterForgeState.layoutKey, JSON.stringify({
-        active: restorable.indexOf(CinterForgeState.activeTab), tabs: [...current, ...pending]
+        active: active < 0 && current.length ? 0 : active, tabs: [...current, ...pending]
       }));
     } catch (_) { /* Unavailable storage must never block closing the app. */ }
   };
@@ -73,38 +84,13 @@ CinterForgeState.titleMenus = Array.from(document.querySelectorAll('.terminal-me
 CinterForgeState.setWindowsApplicationMenus = () => {};
 
   // Original source lines 2643–2647
-CinterForgeState.titleMenus.forEach(menu => menu.addEventListener('toggle', () => {
-    if (menu.open) CinterForgeState.titleMenus.forEach(other => {
-      if (other !== menu) other.open = false;
-    });
-  }));
-
   // Original source lines 2648–2654
 document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && CinterForgeState.titleMenus.some(menu => menu.open)) {
       event.preventDefault();
-      CinterForgeState.titleMenus.forEach(menu => menu.open = false);
+      CinterForgeState.closeApplicationMenus();
       CinterForgeState.focusTerminal();
     }
   });
-
-  // Original source lines 2659–2662
-CinterForgeState.openMuseumProfile = id => {
-    CinterForgeState.titleMenus.forEach(menu => menu.open = false);
-    void CinterForgeState.openSession(id);
-  };
-
-  // Original source lines 2666–2674
-CinterForgeState.addMuseumEntry = (target, profile) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'museum-entry';
-    button.textContent = profile.kind === 'emulator'
-      ? `${profile.disk} · ${profile.machine || profile.name}`
-      : `${profile.year} ${profile.name}`;
-    CinterForgeState.appendDecorativeIcon(button, CinterForgeState.iconCategoryForProfile(profile));
-    button.addEventListener('click', () => CinterForgeState.openMuseumProfile(profile.id));
-    target.append(button);
-  };
 
 })();

@@ -3,8 +3,64 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
+import re
+import subprocess
 import sys
 from pathlib import Path
+
+
+def _world_command_name(world: dict) -> str:
+    """A single, human-facing name suitable for `bedrock <name>`.
+
+    Java world exports follow CraftMaster's final parenthesized folder suffix.
+    Bedrock level names are authoritative; their opaque folder IDs are not
+    commands unless the caller explicitly supplies an existing ID.
+    """
+    raw = str(world.get('folder') if world.get('edition') == 'java' else world.get('name') or '')
+    suffix = re.search(r'\(([^()]*)\)\s*$', raw)
+    if suffix and suffix.group(1).strip():
+        return suffix.group(1).strip()
+    return str(world.get('name') or world.get('folder') or '').strip()
+
+
+def scan_java_worlds(binary: Path, roots: list[Path]) -> list[dict]:
+    """Use CraftMaster's existing native inventory without writing to saves."""
+    worlds = []
+    for root in roots:
+        root = root.resolve(strict=True)
+        scan = subprocess.run([str(binary), 'worlds', '--json', '--root', str(root)],
+                              capture_output=True, text=True, timeout=90, check=False)
+        if scan.returncode:
+            raise RuntimeError('CraftMaster Java world scan failed: ' + scan.stderr[-1000:])
+        data = json.loads(scan.stdout)
+        if data.get('schema') != 'cinterforge.craftmaster.worlds.v1':
+            raise RuntimeError('CraftMaster returned unexpected worlds inventory schema')
+        for item in data.get('worlds', []):
+            path = Path(item.get('path', ''))
+            if (not path.is_dir() or path.is_symlink() or path.resolve().parent != root or
+                    not (path / 'level.dat').is_file() or (path / 'db').is_dir()):
+                continue
+            world = {'name': item['name'], 'folder': path.name,
+                     'path': str(path.resolve()), 'root': str(root),
+                     'edition': 'java', 'dimensions': item.get('dimensions', {})}
+            world['command_name'] = _world_command_name(world)
+            world['id'] = hashlib.sha256(('java:' + world['path']).encode('utf-8')).hexdigest()[:24]
+            worlds.append(world)
+    return worlds
+
+
+def java_saves_destination(home: Path, system: str) -> Path:
+    """Native login account's Java save directory; no filesystem changes."""
+    if system == 'mac':
+        path = home / 'Library/Application Support/minecraft/saves'
+    elif system == 'win':
+        path = Path(os.environ.get('APPDATA', str(home / 'AppData/Roaming'))) / '.minecraft/saves'
+    else:
+        path = home / '.minecraft/saves'
+    if path.is_symlink() or any(p.name.casefold() == 'builds' for p in (path.resolve(), *path.resolve().parents)):
+        raise RuntimeError('Unsafe Java saves directory: ' + str(path))
+    return path
 
 
 def _verified_owner(data: Path):
@@ -20,37 +76,6 @@ def _verified_owner(data: Path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def report_status(server):
-    """Lightweight desktop status; use the existing live PTY sessions and global world selection."""
-    from runtime import CinterForgeSessions as sessions
-    if server.bedrock is None:
-        return {'running': False, 'can_start': False}
-    with server.bedrock_terminal_lock:
-        selected = server.bedrock._world_settings().get('selected') or {}
-        with server.sessions_lock:
-            live = [s for s in server.sessions.values() if getattr(s, 'kind', None) == 'java'
-                    and sessions._terminal_process_exit_code(s.process) is None]
-        return {'running': bool(live), 'can_start': selected.get('edition') == 'java',
-                'action': getattr(live[0], 'java_action', None) if live else None}
-
-
-def report_action(server, body):
-    """Report uses the same selected world, Java console and stop path as Terminal."""
-    action = body.get('action')
-    if action not in ('start', 'stop'):
-        raise ValueError('Unknown Java report action')
-    if server.bedrock is None:
-        raise RuntimeError('Minecraft world infrastructure unavailable')
-    if action == 'stop':
-        return session_action(server, {'action': 'stop'})
-    # Resolve the global selected world by ID, never by an ambiguous display name.
-    with server.bedrock_terminal_lock:
-        selected = server.bedrock._world_settings().get('selected') or {}
-        if selected.get('edition') != 'java' or not selected.get('id'):
-            raise ValueError('Select a Java world first')
-        return session_action(server, {'action': 'serve', 'name': selected['id']})
 
 
 def session_action(server, body):
@@ -112,6 +137,9 @@ def session_action(server, body):
         args=[sys.executable,'-B',str(data / 'CinterForgeJava.py'),action,'--binary',str(binary),'--data',str(data),'--root',str(root)]
         if world: args += ['--world',str(world)]
         if action=='generate': args += ['--size',str(size),'--seed',seed]
+        projects_root=getattr(getattr(server,'code_workspace',None),'project_folder',None)
+        if action=='serve' and projects_root is not None:
+            args += ['--projects-root',str(projects_root)]
         cached = server.bedrock._java_saves_destination()/'CinterForge/ReferenceData/Java'/cm.JAVA_VERSION/f'minecraft_server_{cm.JAVA_VERSION}.jar'
         args += ['--cached-jar',str(cached)]
         with server.sessions_lock:
@@ -133,3 +161,102 @@ def require_stopped_source(server, world):
                and sessions._terminal_process_exit_code(item.process) is None
                for item in server.sessions.values()):
             raise RuntimeError('Stop Java for this world before updating it for Bedrock.')
+
+
+def story_world_command(server, action, project, world):
+    """Delegate the selected Story's world commands to existing CraftMaster owners.
+
+    Terminal's remembered selection is only a convenience. The actual
+    WorldDesign.json and StoryPacks.zip are required before launching or converting.
+    """
+    from runtime import CinterForgeSessions as sessions
+    from runtime.CinterForgeCraftMasterMap import open_world_report
+    if action == 'choose-attach':
+        return open_world_report(server, project=project)
+    if server.bedrock is None:
+        raise RuntimeError('CraftMaster world infrastructure unavailable')
+    with server.bedrock_terminal_lock:
+        # Match the exact native save ID and path; never fall back to a name.
+        record = server.bedrock.find_java_world(world['id'])
+        if record is None or Path(record['path']) != Path(world['path']):
+            raise ValueError('Attached Java save is unavailable; attach an existing local Java world')
+        path = Path(record['path'])
+        # If the real Admin Console owns the game processes, use its existing
+        # management operations instead of starting a competing Terminal host.
+        from runtime.CinterForgeCraftMasterMap import management_request
+        inventory = management_request('/api/bedrock/report', optional=True)
+        if action == 'reload-api':
+            if inventory is None:
+                return {'updated':False,'message':'Live SDK update requires the CraftMaster-managed Java owner'}
+            return management_request('/api/craftmaster/manage/story-reload-api',
+                                      {'world':record['id'],'project':str(project.resolve())})
+        if inventory is not None:
+            if action == 'attach':
+                require_stopped_source(server, record)
+                management_request('/api/craftmaster/manage/story-attach-world',
+                                            {'id': record['id'], 'project': str(project)})
+            else:
+                binding = path / 'CinterForge/WorldDesign.json'
+                pack = path / 'CinterForge/StoryPacks.zip'
+                if (not binding.is_file() or not pack.is_file() or
+                        any(p.is_symlink() for p in (binding, pack, binding.parent)) or
+                        json.loads(binding.read_text('utf-8')).get('story_id') != project.name):
+                    raise ValueError('World has no matching CraftMaster Story attachment; run story attach')
+                if action == 'convert':
+                    return management_request('/api/craftmaster/manage/convert', {'id': record['id']})
+                if inventory.get('selected') != record['id']:
+                    if action == 'stop-java':
+                        raise RuntimeError('A different world is selected in CraftMaster.')
+                    management_request('/api/craftmaster/manage/select', {'id': record['id']})
+                edition = 'bedrock' if action == 'launch-bedrock' else 'java'
+                if action not in ('launch-java', 'launch-bedrock', 'stop-java'):
+                    raise ValueError('Unknown Story world action')
+                result = management_request('/api/craftmaster/manage/' + ('stop' if action == 'stop-java' else 'start'),
+                                            {'edition': edition, 'world': record['id']})
+                if result.get('publication'):
+                    raise RuntimeError('CraftMaster needs a publication choice. Use Start in its Admin Console.')
+                return {'message': result.get('message') or 'CraftMaster server request completed.'}
+        if action == 'attach' and inventory is None:
+            require_stopped_source(server, record)
+            _, data = server.bedrock._craftmaster_cli()
+            entry = data / 'minecraft_data.py'
+            manifest = json.loads((data.parent/'manifest.json').read_text('utf-8'))
+            if (entry.is_symlink() or not entry.is_file() or
+                    hashlib.sha256(entry.read_bytes()).hexdigest() != manifest.get('files', {}).get('data/minecraft_data.py')):
+                raise RuntimeError('Packaged CraftMaster attach command failed verification; rebuild and stage CraftMaster')
+            env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+            # The explicit Code project is authoritative, not a stale developer override.
+            env.pop('CINTER_WORLD_PROJECT', None)
+            env.pop('PYTHONPATH', None)
+            try:
+                result = subprocess.run([sys.executable, '-B', str(entry),
+                                         'story', 'attach', str(project), str(path)],
+                                        cwd=data, env=env, capture_output=True, text=True, timeout=120)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError('CraftMaster story attach timed out') from exc
+            if result.returncode:
+                raise RuntimeError('CraftMaster story attach failed: ' + (result.stderr or result.stdout).strip()[-2000:])
+        binding = path / 'CinterForge/WorldDesign.json'
+        pack = path / 'CinterForge/StoryPacks.zip'
+        if (not binding.is_file() or not pack.is_file() or
+                any(p.is_symlink() for p in (binding, pack, binding.parent)) or
+                json.loads(binding.read_text('utf-8')).get('story_id') != project.name):
+            raise ValueError('World has no matching CraftMaster Story attachment; run story attach')
+        if action == 'attach':
+            return {'message': 'Attached ' + project.name + ' to ' + record['name']}
+        if action == 'launch-java':
+            return session_action(server, {'action': 'serve', 'name': record['id']})
+        if action == 'stop-java':
+            with server.sessions_lock:
+                live = [item for item in server.sessions.values() if getattr(item, 'kind', None) == 'java'
+                        and sessions._terminal_process_exit_code(item.process) is None]
+                if any(getattr(item, 'java_world_path', None) != str(path.resolve()) for item in live):
+                    raise RuntimeError('A different Java world is running')
+            return session_action(server, {'action': 'stop'})
+        require_stopped_source(server, record)
+        if action == 'convert':
+            from runtime.CinterForgeCraftMasterMap import run_map_conversion
+            return run_map_conversion(server, record['id'])
+        if action == 'launch-bedrock':
+            return sessions.open_bedrock_terminal(server, record['id'])
+        raise ValueError('Unknown Story world action')

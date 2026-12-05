@@ -1,5 +1,7 @@
 # CinterForge Terminal · Acknowledgments and third-party work
 
+[Back to the User Manual](CinterForge%20Terminal%20User%20Manual.md)
+
 This reference identifies notable projects, code, services, and media that CinterForge Terminal builds on, calls, or can retrieve. It is a communications inventory, not a substitute for the license files and notices shipped with each release. Verify each item against the exact release artifact before publication.
 
 ## Product code and frameworks
@@ -30,7 +32,7 @@ These are build/runtime inputs rather than the headline creative experience. Ver
 - **Microsoft WebView2** is the Windows native browser runtime/SDK; macOS uses Apple WKWebView and Linux uses WebKitGTK.
 - **MSYS2**, **PowerShell**, `pywinpty`, **Node.js**, CMake, Go and other toolchains appear in build or optional development workflows. Include only the components actually redistributed in the applicable release and preserve each component’s license/notices.
 
-This list is a first-pass inventory from source references. It is not yet a complete Software Bill of Materials (SBOM), does not validate every version’s license obligations, and does not clear third-party art, game media, or trademarks. The release engineering owner should reconcile it with the generated manifests, Code-OSS `ThirdPartyNotices.txt`, each bundled component’s license, the exact game/story catalogs, and platform-specific archives.
+This list is an acknowledgment inventory, not a Software Bill of Materials (SBOM) or a license grant for third-party art, game media or trademarks. The release engineering owner should reconcile it with the generated manifests, Code-OSS `ThirdPartyNotices.txt`, each bundled component’s license, the exact game/story catalogs, and platform-specific archives.
 
 ## Release-specific review checklist
 

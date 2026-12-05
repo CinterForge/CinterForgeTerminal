@@ -606,63 +606,111 @@ a {
       animation: none
    }
 }
-/* LAN selector reuses the same compact titlebar popover/menu elements. */
-#lan-menu-list { max-height: 360px; overflow: auto; min-width: 280px; }
-#lan-menu-list .museum-entry { overflow-wrap: anywhere; }
-#lan-menu-list .lan-manual { display: flex; gap: .35rem; padding: .5rem; }
-#lan-menu-list .lan-manual input { min-width: 0; flex: 1; }
-
-/* The Terminal HTML menu row is available on macOS, Windows and Linux.
-   Only the explicit Cinter button's data-code-wrapper-hidden state hides
-   it alongside the Session tabs and bottom status bar. */
+/* Desktop application chrome is independent of the active retro CRT palette. */
 .terminal-titlebar {
    display: flex;
-   flex-wrap: nowrap;
+   flex-wrap: wrap;
    align-items: center;
-   justify-content: space-between;
-   gap: 8px;
+   gap: 0;
+   padding: 0 3px;
    min-width: 0;
+   background: #292929;
+   border-bottom: 1px solid #444;
+   color: #e9e9e9;
+   font: 13px/1.35 system-ui, 'Segoe UI', sans-serif;
+   text-shadow: none;
 }
 .terminal-titlebar #terminal-mode-title { display: none; }
 #code-menu-zone {
    display: flex;
    align-items: center;
-   gap: 2px;
+   flex: 1 1 auto;
+   flex-wrap: wrap;
+   gap: 0;
    min-width: 0;
 }
-#code-menu-zone .terminal-menu summary { padding: 4px 5px; }
-#code-menu-zone .terminal-menu-list { right: auto; left: 0; min-width: 200px; max-height: 72vh; overflow-y: auto; }
-#code-menu-zone .terminal-menu-list button { text-align: left; }
-#terminal-mode-title {
+#code-menu-zone .terminal-menu { position: relative; }
+#code-menu-zone .terminal-menu > summary {
+   font: inherit;
+   color: inherit;
+   border: 0;
+   border-radius: 0;
+   background: transparent;
+   padding: 5px 10px;
+   min-height: 28px;
    display: flex;
    align-items: center;
-   justify-content: center;
-   gap: 7px;
-   min-width: 0;
+   list-style: none;
    white-space: nowrap;
 }
-#terminal-mode-title #terminal-shell {
-   margin: 0;
-   max-width: 210px;
-   overflow: hidden;
-   text-overflow: ellipsis;
+#code-menu-zone .terminal-menu > summary::marker { content: ''; }
+#code-menu-zone .terminal-menu > summary:hover,
+#code-menu-zone .terminal-menu[open] > summary,
+#code-menu-zone .terminal-menu-list button:not(:disabled):hover,
+#code-menu-zone .terminal-menu-list button:focus-visible {
+   background: #414c5c;
 }
-.terminal-titlebar #terminal-menus {
-   justify-self: end;
-   margin-left: 0;
+#code-menu-zone .terminal-menu-list {
+   position: fixed;
+   top: 0; left: 0; right: auto;
+   z-index: 100;
+   width: max-content;
+   min-width: min(220px, calc(100vw - 8px));
+   max-width: calc(100vw - 8px);
+   max-height: min(72vh, calc(100vh - 8px));
+   overflow: auto;
+   padding: 3px 0;
+   background: #303030;
+   color: #eee;
+   border: 1px solid #555;
+   border-radius: 2px;
+   box-shadow: 2px 4px 12px #0007;
+   font: inherit;
 }
-/* Keep the Code and museum menu groups on the same single row. */
-#code-menu-zone { flex: 1 1 auto; }
-#terminal-menus { flex: 0 0 auto; flex-wrap: nowrap; }
-
-#code-menu-zone .code-menu-disabled summary { opacity: .45; cursor: default; }
-#code-menu-zone .code-menu-disabled:not([open]) .terminal-menu-list { display: none; }
-
-#code-menu-zone .terminal-code-submenu > .terminal-menu-list {
-   left: 100%; top: 0; right: auto; min-width: 210px;
+#code-menu-zone .terminal-menu-list.menu-inline {
+   position: static;
+   width: 100%;
+   min-width: 0;
+   max-width: 100%;
+   max-height: 45vh;
+   box-shadow: none;
+   border: 0;
+   border-left: 2px solid #555;
 }
-#code-menu-zone .terminal-code-submenu { position: relative; }
-#code-menu-zone .terminal-code-submenu > summary { border: 0; }
+#code-menu-zone .terminal-menu-list.menu-inline > button { white-space: normal; overflow-wrap: anywhere; }
+#code-menu-zone .terminal-menu-list button,
+#code-menu-zone .terminal-code-submenu > summary {
+   font: inherit;
+   color: inherit;
+   min-height: 27px;
+   padding: 4px 16px;
+   gap: 22px;
+   width: 100%;
+   border: 0;
+   border-radius: 0;
+   text-align: left;
+   white-space: nowrap;
+}
+#code-menu-zone .terminal-code-submenu > summary::after {
+   content: '▸';
+   margin-left: auto;
+   font-size: 11px;
+}
+#code-menu-zone .terminal-menu-list button:disabled,
+#code-menu-zone summary[aria-disabled="true"] { opacity: .45; cursor: default; }
+#code-menu-zone summary[aria-disabled="true"]:hover { background: transparent; }
+#code-menu-zone .terminal-menu-list hr { border: 0; border-top: 1px solid #555; margin: 3px 0; }
+#code-menu-zone .terminal-shortcut { margin-left: auto; padding-left: 12px; }
+#code-menu-zone :is(button,summary):focus-visible { outline: 1px solid #8cb9ff; outline-offset: -1px; }
+@media (prefers-color-scheme: light) {
+   .terminal-titlebar { background: #f1f1f1; color: #222; border-color: #ccc; }
+   #code-menu-zone .terminal-menu-list { background: #fff; color: #222; border-color: #bcbcbc; }
+   #code-menu-zone .terminal-menu > summary:hover,
+   #code-menu-zone .terminal-menu[open] > summary,
+   #code-menu-zone .terminal-menu-list button:not(:disabled):hover,
+   #code-menu-zone .terminal-menu-list button:focus-visible { background: #dce8fa; }
+   #code-menu-zone .terminal-menu-list hr { border-color: #ddd; }
+}
 
 /* Code-OSS full-workbench mode: only outer Terminal chrome is hidden.
    Keep the iframe, PTYs, native application menus and guest state intact. */
@@ -731,3 +779,7 @@ a {
 .emulator-gallery-desktop-window-text{margin:9px 8px 0;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .emulator-gallery-desktop-window-lines{margin:7px 8px;font-size:19px;letter-spacing:5px;white-space:nowrap}
 @media(max-width:640px){.emulator-gallery-header{gap:8px}.emulator-gallery-header h2{width:100%}.emulator-gallery-count{margin-left:0}.emulator-gallery-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,180px),1fr))}.emulator-gallery-section{padding:10px}}
+
+/* Identical visible startup on every platform. Only an explicit hide
+   command or the Code full-workbench toggle may hide this row. */
+html[data-html-menus="hide"] #terminal-overlay > .terminal-titlebar { display:none; }

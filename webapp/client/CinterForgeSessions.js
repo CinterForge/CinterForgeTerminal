@@ -57,6 +57,7 @@ CinterForgeState.renderTabs = () => {
       close.title = 'Close ' + tab.label;
       close.setAttribute('aria-label', 'Close ' + tab.label);
       close.addEventListener('click', () => {
+        CinterForgeState.startupUserSelectedTab = true;
         void CinterForgeState.closeTab(tab);
       });
       CinterForgeState.tabBar.append(close);
@@ -76,6 +77,7 @@ CinterForgeState.renderTabs = () => {
   // Original source lines 794–886
 CinterForgeState.activateTab = async function activateTab(tab) {
     if (!tab || !CinterForgeState.tabs.includes(tab) || CinterForgeState.activeTab === tab) return;
+    if (tab.profileId === 'codeoss' && !await CinterForgeState.ensureStoryFolders()) return;
     // The shell, each IF interpreter and each emulator own separate tabs.
     if (CinterForgeState.activeTab?.kind === 'if' && CinterForgeState.activeTab.game) CinterForgeState.activeTab.game.draft = CinterForgeState.$('terminal-input').value;
     if (CinterForgeState.activeTab?.kind === 'discord') CinterForgeState.activeTab.draft = CinterForgeState.$('terminal-input').value;
@@ -138,6 +140,7 @@ CinterForgeState.activateTab = async function activateTab(tab) {
         tab.viewerConnected ? tab.label + ' VNC connected' :
         tab.launcherResult ? tab.label + ' viewer connecting…' : 'Opening ' + tab.label + '…');
       CinterForgeState.renderTabs();
+      CinterForgeState.saveTerminalLayout();
       return;
     }
     if (tab.kind === 'if') {

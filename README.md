@@ -133,3 +133,15 @@ At runtime Terminal serves the same manifest-verified CraftMaster 0.2.0 Atlas/re
 ### Native RuntimeEnv iteration
 
 Server owns the independent RuntimeEnv lifecycle (`./Cinter setup runtimeenv mac`, `./Cinter build runtimeenv mac`, `./Cinter stage runtimeenv mac`). Terminal uses its ordinary `./Cinter setup mac`, `./Cinter build mac`, `./Cinter stage mac` commands. Setup uses `../Builds/CinterForgeServer/Environments/mac/arm64/RuntimeEnv.zip` if present, otherwise downloads the verified published RuntimeEnv into that exact location. Build reads the latest owner archive offline, whether built locally or downloaded, and Stage copies the verified unpacked runtime into the existing Steam TerminalState. After a local Server rebuild, ordinary Terminal Build and Stage pick up the changed archive without rerunning Setup or contacting Cloudflare for RuntimeEnv. Windows and Linux use their own platform/architecture cache paths on their native hosts. A macOS cross-build does not download, extract, copy or test the independent foreign RuntimeEnv installations; Linux archives contain case-sensitive filenames and must be installed on a Linux filesystem. RuntimeEnv remains separately published; a standalone Terminal on each target host can acquire it using `code install`. There is no extra Terminal lifecycle target, CinterEnv change or Inform compiler migration in this drop.
+
+### Story source previews (Code - OSS)
+
+Use **Preview File** on an existing `.ni` or `.rive` workspace document. Inform 7 uses the Server-owned provisional source outline (not compiler certification): People, Places, Things, Actions, Rules, Scenes, authored topology/doors, relationships, initial state, sections and tests. Entries navigate to their source lines; unsaved edits are inspected without compiling or writing the file. Physical layouts continue to use the existing `layout.json` preview.
+
+RiveScript has its own language and TextMate grammar. Its preview is a chat thread with input, Send and Reset. The verified native Server RuntimeEnv supplies the existing RiveScript Standard Brain and `Conversation` adapter, with the selected document's current buffer loaded as the script. A private subprocess preserves actual dialogue state while the preview is open, and is closed on reset, edit, tab disposal, workspace change or Terminal shutdown; abandoned sessions expire after 30 minutes. There is no extra service, client-side interpreter, character configuration UI or live game-state mutation. The script is never saved by the preview. `code install` / `code update` installs the accepted Server RuntimeEnv if needed.
+
+Normal Terminal Build and Stage refresh the workbench/extension; the native Test phase verifies actual installed RuntimeEnv source inspection and RiveScript replies, memory, unsaved buffers and session isolation. No preview tests execute in Setup, Build or Stage.
+
+### Preview design and customization
+
+See [PreviewStyles](docs/PreviewStyles.md) for the shared preview stylesheet, project-owned Play and Website overrides, offline dependencies, and installed visual/interactive acceptance.

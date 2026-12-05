@@ -45,7 +45,10 @@
     "onCommand:cinterforge.previewHtml",
     "onCommand:cinterforge.debugStory",
     "onLanguage:inform7",
-    "onCommand:cinterforge.previewFile"
+    "onCommand:cinterforge.previewFile",
+    "onCommand:cinterforge.previewFile.load",
+    "onLanguage:rivescript",
+    "onCommand:cinterforge.previewFile.close"
   ],
   "contributes": {
     "commands": [
@@ -63,7 +66,8 @@
       },
       {
         "command": "cinterforge.buildStory",
-        "title": "CinterForge: Build Story Package"
+        "title": "CinterForge: Build Story Package",
+        "enablement": "!cinterforge.hostTerminal || cinterforge.canBuildStory"
       },
       {
         "command": "cinterforge.newTerminal",
@@ -87,7 +91,7 @@
       },
       {
         "command": "cinterforge.newStory",
-        "title": "New Story\u2026"
+        "title": "New Project\u2026"
       },
       {
         "command": "cinterforge.importStory",
@@ -131,7 +135,8 @@
       },
       {
         "command": "cinterforge.debugStory",
-        "title": "CinterForge: Build and Play Story"
+        "title": "CinterForge: Build and Play Story",
+        "enablement": "!cinterforge.hostTerminal || cinterforge.canBuildStory"
       },
       {
         "command": "cinterforge.previewFile",
@@ -182,6 +187,16 @@
           ".zil"
         ],
         "configuration": "./zil-language-configuration.json"
+      },
+      {
+        "id": "rivescript",
+        "aliases": [
+          "RiveScript"
+        ],
+        "extensions": [
+          ".rive"
+        ],
+        "configuration": "./rivescript-language-configuration.json"
       }
     ],
     "grammars": [
@@ -199,6 +214,11 @@
         "language": "zil",
         "scopeName": "source.zil",
         "path": "./syntaxes/zil.tmLanguage.json"
+      },
+      {
+        "language": "rivescript",
+        "scopeName": "source.rivescript",
+        "path": "./syntaxes/rivescript.tmLanguage.json"
       }
     ],
     "terminal": {
@@ -221,7 +241,7 @@
         },
         {
           "command": "cinterforge.previewFile",
-          "when": "resourceExtname =~ /\\.(gltf|glb|svg|png|html?)$/i",
+          "when": "resourceFilename == layout.json || resourceFilename == ImageProperties.xml || resourceFilename =~ / Zoomify$/ || resourceExtname =~ /\\.(gltf|glb|svg|png|jpg|jpeg|webp|gif|html?|md|markdown|docx|schem|ogg|mp3|pdf|pff|zfy|csv|tsv|tab|json|ni|rive)$/i",
           "group": "navigation@35"
         }
       ],
@@ -250,7 +270,7 @@
         },
         {
           "command": "cinterforge.previewFile",
-          "when": "resourceExtname =~ /\\.(gltf|glb|svg|png|html?)$/i",
+          "when": "resourceFilename == layout.json || resourceFilename == ImageProperties.xml || resourceFilename =~ / Zoomify$/ || resourceExtname =~ /\\.(gltf|glb|svg|png|jpg|jpeg|webp|gif|html?|md|markdown|docx|schem|ogg|mp3|pdf|pff|zfy|csv|tsv|tab|json|ni|rive)$/i",
           "group": "navigation@35"
         }
       ],
@@ -262,7 +282,7 @@
         },
         {
           "command": "cinterforge.previewFile",
-          "when": "resourceExtname =~ /\\.(gltf|glb|svg|png|html?)$/i",
+          "when": "resourceFilename == layout.json || resourceFilename == ImageProperties.xml || resourceFilename =~ / Zoomify$/ || resourceExtname =~ /\\.(gltf|glb|svg|png|jpg|jpeg|webp|gif|html?|md|markdown|docx|schem|ogg|mp3|pdf|pff|zfy|csv|tsv|tab|json|ni|rive)$/i",
           "group": "navigation@35"
         }
       ],
@@ -279,7 +299,7 @@
         },
         {
           "command": "cinterforge.previewFile",
-          "when": "resourceExtname =~ /\\.(gltf|glb|svg|png|html?)$/i",
+          "when": "resourceFilename == layout.json || resourceFilename == ImageProperties.xml || resourceFilename =~ / Zoomify$/ || resourceExtname =~ /\\.(gltf|glb|svg|png|jpg|jpeg|webp|gif|html?|md|markdown|docx|schem|ogg|mp3|pdf|pff|zfy|csv|tsv|tab|json|ni|rive)$/i",
           "group": "navigation@35"
         }
       ]

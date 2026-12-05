@@ -71,71 +71,33 @@ CinterForgeState.connectToLAN = async url => {
         const result = await window.cinterConnect({ url: parsed.href });
         if (result === 'invalid LAN URL') throw new Error(result);
       } else window.open(parsed.href, '_blank', 'noopener');
-      CinterForgeState.$('lan-menu').open = false;
+      CinterForgeState.closeApplicationMenus?.();
     } catch (error) {
       CinterForgeState.notice('LAN connection: ' + error.message);
     }
   };
 
-  // Original source lines 1264–1309
-CinterForgeState.refreshLAN = async () => {
-    const container = CinterForgeState.$('lan-menu-list');
-    if (!container) return;
+  // LAN discovery is represented by the same menu model on both surfaces.
+  CinterForgeState.refreshLAN = async () => {
     const [info, found] = await Promise.all([CinterForgeState.api('/api/lan/info'), CinterForgeState.api('/api/lan/peers')]);
-    container.replaceChildren();
-    /**
-     * Add a plain-text informational row to the LAN connection menu.
-     */
-    const line = text => {
-      const item = document.createElement('div');
-      item.className = 'museum-entry';
-      item.textContent = text;
-      container.append(item);
-    };
-    line(info.enabled ? `${info.name} · port ${info.port}` : 'LAN server unavailable');
-    line(info.configured ? `Login: ${info.username}` : 'Login not configured — run setpass in a Terminal shell');
+    const line = title => ({title, action:'lan:info', enabled:false});
+    const items = [
+      {title:'Connect…',action:'lan:manual',enabled:true},
+      {title:'Refresh',action:'lan:refresh',enabled:true},
+      {separator:true},
+      line(info.enabled ? `${info.name} · port ${info.port}` : 'LAN server unavailable'),
+      line(info.configured ? `Login: ${info.username}` : 'Login not configured — run setpass in a Terminal shell')
+    ];
     const peers = found.peers || [];
-    if (!peers.length) line('No other CinterForge web services discovered');
-    for (const peer of peers) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'museum-entry';
-      button.textContent = `${peer.name} (${peer.app || 'web'}) · ${peer.url}`;
-      button.addEventListener('click', () => {
-        void CinterForgeState.connectToLAN(peer.url);
-      });
-      container.append(button);
-    }
-    const manual = document.createElement('form');
-    manual.className = 'lan-manual';
-    const field = document.createElement('input');
-    field.placeholder = 'LAN IP[:port] (e.g. 192.168.1.20:20310)';
-    field.setAttribute('aria-label', 'Connect to LAN IP address');
-    const button = document.createElement('button');
-    button.type = 'submit';
-    button.textContent = 'Connect';
-    manual.append(field, button);
-    container.append(manual);
-    manual.addEventListener('submit', event => {
-      event.preventDefault();
-      const input = field.value.trim().replace(/^https?:\/\//, '');
-      const destination = /:[0-9]{5}(?:\/|$)/.test(input) ? input : input + ':20300/';
-      void CinterForgeState.connectToLAN('http://' + destination);
-    });
-    void CinterForgeState.nativeEvent('lan-peers', { peers });
+    if (!peers.length) items.push(line('No other CinterForge web services discovered'));
+    for (const peer of peers) items.push({title:`${peer.name} (${peer.app || 'web'}) · ${peer.url}`,action:'lan:connect:'+peer.url,enabled:true});
+    CinterForgeState.setMachineMenuGroups({lan:items});
   };
-
-  // Original source lines 1313–1318
-window.CinterShowLAN = () => {
-    const menu = CinterForgeState.$('lan-menu');
-    if (menu) {
-      if (menu.open) void CinterForgeState.refreshLAN().catch(error => CinterForgeState.notice('LAN: ' + error.message)); else menu.open = true;
-    }
+  CinterForgeState.promptLAN = () => {
+    const value = window.prompt('Connect to LAN IP[:port]', '');
+    if (!value?.trim()) return;
+    const input = value.trim().replace(/^https?:\/\//, '');
+    const destination = /:[0-9]{5}(?:\/|$)/.test(input) ? input : input + ':20300/';
+    return CinterForgeState.connectToLAN('http://' + destination);
   };
-
-  // Original source lines 1319–1321
-CinterForgeState.$('lan-menu')?.addEventListener('toggle', event => {
-    if (event.target.open) void CinterForgeState.refreshLAN().catch(error => CinterForgeState.notice('LAN: ' + error.message));
-  });
-
 })();

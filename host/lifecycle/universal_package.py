@@ -364,7 +364,6 @@ def _terminal_resource_members() -> tuple[str, ...]:
     # Its installation policy is owned by CraftMaster; verify the complete pack
     # inventory here without importing an application runtime at build time.
     return ('runtime/CinterForgeBedrockAccess.py', 'runtime/CinterForgeBedrockProperties.py',
-            'views/BedrockReport.html', 'client/minecraft/CinterForgeBedrockReport.js',
             'bedrock_status_bridge/manifest.json', 'bedrock_status_bridge/scripts/main.js',
             'bedrock_testgrounds/manifest.json', 'bedrock_testgrounds/scripts/main.js',
             'bedrock_terminal_resources/manifest.json',
@@ -390,7 +389,8 @@ def _authored_webapp_assets(repo: Path) -> tuple[str, ...]:
     """Inventory the entire authored webapp once, with no filename allowlist.
 
     New client scripts, images, views and supporting runtime files are shipped
-    automatically on every platform. Ignore only non-source OS/cache metadata.
+    automatically on every platform. Ignore OS/cache metadata and retired
+    desktop report copies: CraftMaster is the sole Admin Console owner.
     """
     root = repo / 'webapp'
     if root.is_symlink() or not root.is_dir():
@@ -398,7 +398,7 @@ def _authored_webapp_assets(repo: Path) -> tuple[str, ...]:
     members: list[str] = []
     for item in sorted(root.rglob('*')):
         relative = item.relative_to(root)
-        if _python_cache_member(relative):
+        if _python_cache_member(relative) or relative.as_posix() in ('views/BedrockReport.html', 'client/minecraft/CinterForgeBedrockReport.js', 'client/minecraft/CinterForgeJavaReport.js'):
             continue
         if item.is_symlink():
             raise RuntimeError('Authored webapp symlink forbidden: ' + str(item))
@@ -408,7 +408,7 @@ def _authored_webapp_assets(repo: Path) -> tuple[str, ...]:
             raise RuntimeError('Unsupported authored webapp resource: ' + str(item))
         members.append(relative.as_posix())
     for required in ('index.html', 'CinterForgeTerminal.py', 'runtime/CinterForgeBedrock.py',
-                     'client/minecraft/CinterForgeBedrock.js', 'client/minecraft/CinterForgeJavaReport.js'):
+                     'client/minecraft/CinterForgeBedrock.js'):
         if required not in members:
             raise FileNotFoundError('Authored webapp resource missing: ' + required)
     return tuple(members)
@@ -583,11 +583,6 @@ def _verify_mac_if_runtime(app: Path) -> None:
         member = shell / 'runtime' / name
         if not source.is_file() or not member.is_file() or source.read_bytes() != member.read_bytes():
             raise RuntimeError('Mac ZIP refused: stale CraftMaster runtime: ' + name)
-    for relative in ('views/BedrockReport.html', 'client/minecraft/CinterForgeBedrockReport.js'):
-        source = embedded / 'CinterForgeCraftMaster/mac/data/BedrockReport' / relative
-        member = shell / relative
-        if not source.is_file() or not member.is_file() or source.read_bytes() != member.read_bytes():
-            raise RuntimeError('Mac ZIP refused: stale CraftMaster report: ' + relative)
     for pack in ('bedrock_status_bridge', 'bedrock_terminal_resources', 'bedrock_testgrounds'):
         owner = embedded / 'CinterForgeCraftMaster/mac/data' / pack
         if not (owner / 'manifest.json').is_file():
@@ -815,6 +810,13 @@ exec "$HERE/CinterForge Terminal" --builds "$BUILDS" --python "$BUILDS/Python/En
         from host.lifecycle.craftmaster_dependency import craftmaster_minecraft_runtime
         for relative, source in craftmaster_minecraft_runtime(builds, target).items():
             assets[host_root + '/webapp/' + relative] = source
+        from host.lifecycle.story_starter import verify_lobby_stage
+        from host.lifecycle.craftmaster_dependency import staged_craftmaster
+        verify_lobby_stage(staged_craftmaster(builds, target))
+        docs = repo / 'docs/Documentation'
+        if not (docs / 'CinterForge Terminal User Manual.md').is_file():
+            raise FileNotFoundError('Required Documentation User Manual missing: ' + str(docs))
+        assets.update(_files_under(docs, host_root + '/webapp/data/Documentation'))
         assets[host_root + '/webapp/data/cloudflare_r2_sync.py'] = (
             repo / 'host/publishing/cloudflare_r2_sync.py')
         # All three releases embed the Terminal-owned verified Asset Engine.

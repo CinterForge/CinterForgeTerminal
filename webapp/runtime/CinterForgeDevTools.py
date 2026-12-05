@@ -994,7 +994,7 @@ def runtime_if_context(root: Path, storage: Path) -> tuple[Path, Path, dict]:
     dot = executable(tools / 'bin', ('dot',))
     env = dict(os.environ)
     for key in ('PYTHONHOME', 'CINTERFORGE_INSTALL_STORAGE_ROOT', 'CINTERFORGE_IF_IMMUTABLE_GRAPH_ROOT',
-                'CINTERFORGE_INFORM7_COMPILE', 'CINTERFORGE_INF7'):
+                'CINTERFORGE_INFORM7_COMPILE', 'CINTERFORGE_INF7', 'CINTERFORGE_IF_BUILD_PROJECT'):
         env.pop(key, None)
     env.update(PYTHONPATH=str(server), PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1',
                CINTERFORGE_IF_TOOLCHAIN_ROOT=str(bundle), CINTERFORGE_STORAGE_ROOT=str(storage.resolve()),

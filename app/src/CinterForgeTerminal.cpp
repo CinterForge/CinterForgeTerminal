@@ -16,6 +16,7 @@
 #include "CinterPythonHost.h"
 #include "webview/webview.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cerrno>
@@ -722,6 +723,40 @@ namespace cinterforge {
 #endif
             window.set_title(config.title);
             window.set_size(config.width, config.height, WEBVIEW_HINT_NONE);
+#ifdef __APPLE__
+            // AppKit persists the main window frame on move/resize in the
+            // per-user preferences domain, independent of the installed bundle.
+            // Restore before showing the window; never let smoke or LAN windows
+            // overwrite the user's local Terminal frame.
+            if (local && !config.accept_ui) {
+                if (auto *native = webview_get_window(static_cast<webview_t>(&window))) {
+                    NSWindow *main = (NSWindow *)native;
+                    NSString *name = @"CinterForgeTerminal.MainWindow";
+                    if ([main setFrameUsingName:name]) {
+                        // A disconnected display must not strand the title bar.
+                        NSRect frame = [main frame];
+                        NSRect title = NSMakeRect(NSMinX(frame), NSMaxY(frame) - 24,
+                                                  NSWidth(frame), 24);
+                        bool visible = false;
+                        for (NSScreen *screen in [NSScreen screens]) {
+                            NSRect overlap = NSIntersectionRect(title, [screen visibleFrame]);
+                            if (NSWidth(overlap) >= 80 && NSHeight(overlap) >= 12) {
+                                visible = true; break;
+                            }
+                        }
+                        if (!visible && [NSScreen mainScreen]) {
+                            NSRect work = [[NSScreen mainScreen] visibleFrame];
+                            frame.size.width = std::min(NSWidth(frame), NSWidth(work));
+                            frame.size.height = std::min(NSHeight(frame), NSHeight(work));
+                            frame.origin = NSMakePoint(NSMidX(work) - NSWidth(frame) / 2,
+                                                       NSMidY(work) - NSHeight(frame) / 2);
+                            [main setFrame:frame display:NO];
+                        }
+                    }
+                    [main setFrameAutosaveName:name];
+                }
+            }
+#endif
             splash.followMainWindow(window);
 #ifdef __APPLE__
             CinterForgePlatformMenus::installMacFileMenu(window, config);
@@ -874,9 +909,11 @@ namespace cinterforge {
                     if (![name isKindOfClass:[NSString class]] || !name.length) return;
                     NSMenu *menu = [[NSApp.mainMenu itemWithTitle:name] submenu];
                     if (!menu || ![items isKindOfClass:[NSArray class]]) return;
+                    id owner = [NSApp delegate];
+                    if (![owner isKindOfClass:[CinterForgeFileMenuTarget class]]) return;
+                    CinterForgeFileMenuTarget *target = (CinterForgeFileMenuTarget *)owner;
+                    [menu setAutoenablesItems:NO];
                     [menu removeAllItems];
-                    CinterForgeFileMenuTarget *target = (CinterForgeFileMenuTarget *)
-                        [[[NSApp.mainMenu itemWithTitle:@"LAN"] submenu] itemAtIndex:0].target;
                     // Reproduce Monaco submenus recursively; all leaf commands
                     // route back to the Code workbench, never native substitutes.
                     std::function<void(NSMenu *, NSArray *, int)> fill =
@@ -895,12 +932,12 @@ namespace cinterforge {
                             if (![title isKindOfClass:[NSString class]] || !title.length ||
                                 ![action isKindOfClass:[NSString class]] || !action.length) continue;
                             NSMenuItem *entry = [destination addItemWithTitle:title
-                                action:@selector(dispatchCodeMenu:) keyEquivalent:@""];
+                                action:@selector(dispatchCodeMenu:) keyEquivalent:
+                                    ([item[@"key"] isKindOfClass:[NSString class]] ? item[@"key"] : @"")];
                             [entry setRepresentedObject:action];
                             [entry setTarget:target];
-                            // The live menu is replaced during tab switches. Route
-                            // Terminal's Edit actions to their actual native handlers;
-                            // Code-OSS's code:* actions continue to use its menu service.
+                            // The fixed application catalog retains native clipboard
+                            // actions while Code commands route to the workbench.
                             if ([name isEqualToString:@"Edit"] && depth == 0) {
                                 if ([title isEqualToString:@"Cut"]) {
                                     // Code-OSS loses editor focus while the
@@ -938,37 +975,13 @@ namespace cinterforge {
                             NSArray *children = item[@"children"];
                             if ([children isKindOfClass:[NSArray class]] && children.count) {
                                 NSMenu *sub = [[NSMenu alloc] initWithTitle:title];
+                                [sub setAutoenablesItems:NO];
                                 [entry setSubmenu:sub];
                                 fill(sub, children, depth + 1);
                             }
                         }
                     };
                     fill(menu, items, 0);
-                });
-            }
-            if (args.find("\"event\":\"lan-peers\"") != std::string::npos) {
-                // Parse only after dispatch: no autoreleased Foundation object
-                // crosses the native WebView thread boundary.
-                const std::string payload = args;
-                window.dispatch([payload] {
-                    NSData *encoded = [NSData dataWithBytes:payload.data() length:payload.size()];
-                    id parsed = [NSJSONSerialization JSONObjectWithData:encoded options:0 error:nil];
-                    NSDictionary *detail = [parsed isKindOfClass:[NSArray class]] && [parsed count] ? [parsed firstObject] : parsed;
-                    NSArray *peers = [detail isKindOfClass:[NSDictionary class]] ? detail[@"peers"] : nil;
-                    NSMenu *list = [[[NSApp mainMenu] itemWithTitle:@"LAN"] submenu];
-                    if (!list) return;
-                    while ([list numberOfItems] > 1) [list removeItemAtIndex:1];
-                    CinterForgeFileMenuTarget *target = (CinterForgeFileMenuTarget *)[[list itemAtIndex:0] target];
-                    for (id peer in peers) {
-                        if (![peer isKindOfClass:[NSDictionary class]]) continue;
-                        NSString *url = peer[@"url"];
-                        NSString *name = peer[@"name"];
-                        if (![url isKindOfClass:[NSString class]] || !CinterForgeApplicationPaths::validLanUrl([url UTF8String])) continue;
-                        NSMenuItem *item = [list addItemWithTitle:[NSString stringWithFormat:@"%@ — %@", name ?: @"Terminal", url]
-                                                         action:@selector(newTerminal:) keyEquivalent:@""];
-                        [item setRepresentedObject:[@"lan:" stringByAppendingString:url]];
-                        [item setTarget:target];
-                    }
                 });
             }
 #endif
@@ -994,7 +1007,6 @@ namespace cinterforge {
                 changedCodeMenuMode = lastLoggedCodeMenuMode.exchange(mode) != mode;
             }
             if (args.find("\"event\":\"code-menu-model\"") == std::string::npos &&
-                args.find("\"event\":\"lan-peers\"") == std::string::npos &&
                 (!codeMenuMode || changedCodeMenuMode))
                 std::cerr << "[CinterForgeTerminal] UI event: " << args << '\n';
             if (config.accept_ui && (isError || (ready.load() && museum.load() && returned.load())))

@@ -195,6 +195,9 @@ class CinterForgeHTTPRoutes:
         if not self._local():
             self._json(403, {'error': 'invalid host'})
             return
+        from runtime.CinterForgePreview import serve_preview
+        if serve_preview(self,path):
+            return
         # Host readiness is not a session and must remain available after
         # setpass; the native launcher probes this route before opening a view.
         if path == '/healthz':
@@ -283,21 +286,17 @@ class CinterForgeHTTPRoutes:
                 return
             if _CinterForgeAssetViews.serve(self, path):
                 return
-        if path == '/bedrock-report/index.html':
-            page = _CinterForgeSettings.ASSETS / 'views/BedrockReport.html'
-            if not self._code_authorized() or not page.is_file() or page.is_symlink():
-                self._json(403, {'error': 'Bedrock report unavailable'})
+        if path in ('/bedrock-report/index.html', '/views/BedrockReport.html'):
+            if not self._code_authorized() or self.client_address[0] not in ('127.0.0.1', '::1'):
+                self._json(403, {'error': 'Use the local CraftMaster Admin Console'})
             else:
-                # The report is supplied by CraftMaster; only the desktop console adapter is ours.
-                body = page.read_bytes().replace(b'</body>', b'<script src="/client/minecraft/CinterForgeJavaReport.js" defer></script></body>', 1)
-                self._send(200, body, 'text/html; charset=utf-8', same_origin_frame=True)
+                self.send_response(302)
+                self.send_header('Location', _CinterForgeCraftMasterMap.CRAFTMASTER_ADMIN_URL)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
             return
-        if path == '/api/bedrock/report/java':
-            if not self._code_authorized():
-                self._json(403, {'error': 'Not authorized'})
-                return
-            from runtime.CinterForgeJava import report_status
-            self._json(200, report_status(self.server))
+        if path in ('/client/minecraft/CinterForgeJavaReport.js', '/client/minecraft/CinterForgeBedrockReport.js'):
+            self._json(410, {'error': 'Use CraftMaster Admin Console'})
             return
         if path == '/api/bedrock/report':
             if not self._code_authorized() or self.server.bedrock is None:
@@ -370,6 +369,8 @@ class CinterForgeHTTPRoutes:
                 self._json(200, _CinterForgeCraftMasterMap.map_progress(self.server, mid))
             except ValueError as exc:
                 self._json(404, {'error': str(exc)})
+            return
+        if _CinterForgeCraftMasterMap.serve_code_zoomify(self, path):
             return
         if _CinterForgeCraftMasterMap.serve_map_asset(self, path):
             return
@@ -617,7 +618,9 @@ class CinterForgeHTTPRoutes:
                 return
             with self.server.debug_lock:
                 action = self.server.code_actions.popleft() if self.server.code_actions else None
-            self._json(200, {'open': bool(action), 'reload': bool(action and action['reload'])})
+            self._json(200, {'open': bool(action and not action.get('close')),
+                             'reload': bool(action and action.get('reload')),
+                             'close': bool(action and action.get('close'))})
             return
         if path == '/api/wargames/next':
             if not self._authorized():
@@ -712,7 +715,11 @@ class CinterForgeHTTPRoutes:
                 self._json(404, {'error': 'Not found'})
                 return
             with self.server.asset_actions_lock:
-                action = self.server.asset_actions.popleft() if self.server.asset_actions else None
+                action = self.server.asset_actions[0] if self.server.asset_actions else None
+                if action and action.get('kind') == 'craftmaster-admin' and self.client_address[0] not in ('127.0.0.1', '::1'):
+                    action = None
+                elif action:
+                    self.server.asset_actions.popleft()
             self._json(200, action or {'kind': None})
             return
         if path == '/api/craftmaster/map/next':
@@ -850,6 +857,9 @@ class CinterForgeHTTPRoutes:
         from runtime import CinterForgeSettings as _CinterForgeSettings
         from runtime import CinterForgeVMOperations as _CinterForgeVMOperations
         route = urlsplit(self.path).path
+        from runtime.CinterForgePreview import serve_site_talk
+        if serve_site_talk(self, route):
+            return
         if _CinterForgeCraftMasterMap.write_map_annotation(self, route):
             return
         if route == '/_native_orphan_shutdown':
@@ -893,8 +903,14 @@ class CinterForgeHTTPRoutes:
                 if not isinstance(body, dict):
                     raise ValueError('Expected a Code-OSS object')
                 if route == '/code/command':
+                    args = body.get('args')
+                    if (body.get('operation') == 'application-command' and isinstance(args, list) and len(args) >= 2
+                            and args[0] == 'story' and args[1] in ('bind','attach','launch','stop','convert')
+                            and self.client_address[0] not in ('127.0.0.1', '::1')):
+                        raise PermissionError('Story world operations require the local CraftMaster owner')
                     result = self.server.code_workspace.operation(body)
-                    if body.get('operation') in ('open-folder', 'open-workspace'):
+                    workspace_action = result.get('workspace_action')
+                    if body.get('operation') in ('open-folder', 'open-workspace') or workspace_action in ('reload', 'close'):
                         # A workspace change replaces the workbench and its PTYs.
                         # Release the old sessions before new tabs connect.
                         with self.server.code_sessions_lock:
@@ -903,6 +919,9 @@ class CinterForgeHTTPRoutes:
                         for item in old_sessions:
                             if isinstance(item, _CinterForgeSessions.CinterForgeTerminalSession) and not _CinterForgeGuestShells._is_owned_guest_shell(self.server, item):
                                 item.close()
+                    if workspace_action in ('reload','open','close'):
+                        with self.server.debug_lock:
+                            self.server.code_actions.append({'reload': workspace_action == 'reload', 'close': workspace_action == 'close'})
                 else:
                     result = self._code_shell_action(route, body)
                 self._json(200, {'ok': True, **result})
@@ -1063,7 +1082,6 @@ class CinterForgeHTTPRoutes:
         browser_world_actions = ('/api/bedrock/world/select', '/api/bedrock/report/open',
                                  '/api/bedrock/run', '/api/bedrock/start', '/api/bedrock/stop',
                                  '/api/bedrock/eula', '/api/bedrock/pack/set', '/api/assets/packs/open',
-                                 '/api/bedrock/report/java',
                                  '/api/craftmaster/map/open', '/api/craftmaster/map/run',
                                  '/api/assets/packs/download')
         browser_asset_write = (route in (('/assets/command', '/api/assets/view',
@@ -1397,11 +1415,9 @@ class CinterForgeHTTPRoutes:
                 from runtime.CinterForgeJava import session_action
                 self._json(200, session_action(self.server, body))
                 return
-            if route == '/api/bedrock/report/java':
-                from runtime.CinterForgeJava import report_action
-                self._json(200, report_action(self.server, body))
-                return
             if route == '/api/bedrock/report/open':
+                if self.client_address[0] not in ('127.0.0.1', '::1'):
+                    raise ValueError('Use the local CraftMaster Admin Console.')
                 self._json(200, _CinterForgeCraftMasterMap.open_world_report(self.server))
                 return
             if route == '/api/bedrock/world/select':

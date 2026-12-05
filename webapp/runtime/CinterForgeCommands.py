@@ -55,12 +55,10 @@ from runtime.CinterForgeGuest import CinterForgeGuestSupervisor
 
 
 
-# Only the canonical commands are shown to every user. Optional commands
-# are added according to the running Host's DevTools and external grants.
+# The command directory is stable; execution remains capability-gated.
 HELP = '''Commands:
   games                         List of playable games
-  play <title>                  Launch a game (play is optional)
-  build <story>                 Build an authored Inform project'''
+  play <title>                  Launch a game (play is optional)'''
 
 GAMES_HELP = '''Games:
   joshua                        WarGames (JOSHUA) simulator'''
@@ -84,8 +82,8 @@ CODE_HELP = '''code [open|status|install|update|uninstall|help]
 '''
 
 CRAFTMASTER_HELP = '''craftmaster [command|world]
-  craftmaster                   Open the Java and Bedrock worlds report
-  craftmaster report            Open the same report
+  craftmaster                   Open the CraftMaster Admin Console (Worlds)
+  craftmaster report            Open the same Admin Console
   craftmaster <world>           Convert a Java world and open its live map
   craftmaster setup content local|interserver|beta|release
                                 Verify and install published University content
@@ -97,7 +95,7 @@ CRAFTMASTER_HELP = '''craftmaster [command|world]
 '''
 
 BEDROCK_HELP = '''bedrock [command]
-  bedrock report                Open the Java and Bedrock worlds report
+  bedrock report                Open the CraftMaster Admin Console (Worlds)
   bedrock packs                 Open Minecraft behavior pack gallery
   bedrock <name>                Fetch latest beta Java world if published; start it
   bedrock testgrounds           Install TestGrounds materials and host the beta world
@@ -183,17 +181,24 @@ def _cfdev_config_present() -> bool:
 
 def _visible_help(capabilities: dict[str, bool], *, devtools_installed: bool,
                    cfdev_config: bool) -> str:
-    """The single conditional main-help ordering, independent of game details."""
-    lines = [HELP, '', '  craftmaster                   Open the Java and Bedrock worlds report. See craftmaster help', '  java                          Generate and host Java worlds. See java help', '  devtools                      Manage Developer Tools. See devtools help']
-    if cfdev_config:
-        if capabilities.get('assets'):
-            lines.append('  assets                        Manage the Assets library. See assets help')
-        if capabilities.get('discord'):
-            lines.append('  discord                       Open a Discord Session. See discord help')
-    lines.append('  code                          Open CinterForge Code. See code help')
-    if devtools_installed:
-        lines.append('  debugger                      Debug the current WebView. See debugger help')
-    lines.extend(('  Other commands                Run in the real OS shell (zsh, bash, or PowerShell).', ''))
+    """Always show the same three groups; visibility is not authorization."""
+    def availability(name):
+        return '' if cfdev_config and capabilities.get(name) else ' (not configured)'
+
+    lines = [HELP, '',
+             '  craftmaster                   Open the CraftMaster Admin Console',
+             '  worlds                        Manage the Worlds library',
+             '  discord                       Open a Discord Session' + availability('discord'),
+             '  java                          Generate and host Java worlds',
+             '  bedrock                       Manage Bedrock worlds and hosting',
+             '  services                      Configure library synchronization and deployment',
+             '  deploy                        Deploy published server software', '',
+             '  code                          Open CinterForge Code',
+             '  debugger                      Debug the current WebView' + ('' if devtools_installed else ' (DevTools required)'),
+             '  build <story>                 Build an authored Inform project',
+             '  assets                        Manage the Assets library' + availability('assets'),
+             '  stories                       List Stories; see stories help',
+             '  system                        Run OS shell commands; see system help', '']
     return '\n'.join(lines)
 
 
@@ -427,8 +432,10 @@ def _api(path: str, *, body: dict | None = None) -> dict:
     request = Request(origin.rstrip('/') + path,
                       data=json.dumps(body).encode('utf-8') if body is not None else None,
                       headers=headers, method='POST' if body is not None else 'GET')
+    story_world = (path == '/code/command' and body and body.get('operation') == 'application-command'
+                   and body.get('args', [])[:2] in (['story','attach'], ['story','bind'], ['story','launch'], ['story','convert'], ['story','stop']))
     try:
-        with urlopen(request, timeout=1800 if path in ('/api/bedrock/run', '/api/bedrock/start', '/api/bedrock/restart') or (path == '/api/bedrock/world/select' and body and body.get('published') is True) else 120 if path in ('/api/bedrock/install', '/api/craftmaster/map/run') else 120 if path == '/api/java' else 90 if path == '/api/bedrock/stop' else 10) as response:
+        with urlopen(request, timeout=1800 if story_world or path in ('/api/bedrock/run', '/api/bedrock/start', '/api/bedrock/restart') or (path == '/api/bedrock/world/select' and body and body.get('published') is True) else 120 if path in ('/api/bedrock/install', '/api/craftmaster/map/run', '/api/bedrock/report/open') else 120 if path == '/api/java' else 90 if path == '/api/bedrock/stop' else 650 if path == '/code/command' and body and body.get('operation') == 'choose-story-folder' else 10) as response:
             return json.loads(response.read().decode('utf-8'))
     except HTTPError as error:
         try:
@@ -740,9 +747,100 @@ def _games_download() -> int:
     return 0
 
 
+def _application_command(args):
+    if args == ['story'] or args == ['story','help']:
+        print('story new|open|recent [1–5]|close|attach [world]|build|launch java|stop java|convert|launch bedrock|folders projects|assets [path]')
+        return 0
+    if args == ['services'] or args == ['services','help']:
+        print('services setup|publish|source|destinations|configure|server|status')
+        return 0
+    result = _api('/code/command', body={'operation':'application-command','args':args})
+    if result.get('choose_folder'):
+        group=result['choose_folder']
+        picked=_api('/code/command',body={'operation':'choose-story-folder','group':group})
+        path=picked.get('path') or (input('Existing absolute folder path: ').strip() if picked.get('manual_folder') else '')
+        return _application_command(['story','folders',group,path]) if path else 0
+    if result.get('new_story'):
+        name = input('New Story name: ').strip()
+        return _application_command(['story','new',name]) if name else 0
+    if result.get('choose_story'):
+        for project in result.get('projects', []):
+            print(project['name'] + ' — ' + project['path'])
+        chosen = input('Story project name or absolute path: ').strip()
+        return _application_command(['story','open',chosen]) if chosen else 0
+    if result.get('admin'):
+        print('Select a Java world in CraftMaster → Worlds, then Bind Story.')
+        return 0
+    if result.get('choose_source'):
+        for source in result['sources']: print(source)
+        chosen = input('Inform source relative path: ').strip()
+        return _application_command(['story','build',chosen]) if chosen else 0
+    if result.get('world_bound'):
+        print('Bound Java world: ' + result['bound_world']['name'] + ' — ' + result['bound_world']['path'])
+        return 0
+    if result.get('message'):
+        print(result['message'], flush=True)
+        return 0
+    if result.get('map'):
+        print('CraftMaster conversion requested; see Map progress.', flush=True)
+        map_id = result['map']['id']
+        previous = ''
+        while True:
+            progress = _api('/api/craftmaster/map/status?id=' + map_id)
+            message = progress.get('message', '')
+            if message and message != previous:
+                print('[CraftMaster] ' + message, flush=True)
+                previous = message
+            if progress['phase'] == 'failed':
+                return 1
+            if progress['phase'] == 'ready':
+                return 0
+            time.sleep(1.5)
+    if result.get('terminal_session'):
+        print('Minecraft Session requested; see the server console.', flush=True)
+        return 0
+    if result.get('not_implemented'):
+        print('Not implemented: ' + ' '.join(args) + ((' — ' + result['reason']) if result.get('reason') else ''))
+        return 2
+    if result.get('build'):
+        job = result['build']; cursor = 0
+        while True:
+            output = _api('/code/command', body={'operation':'build-story-output','id':job['id'],'cursor':cursor})
+            print(output.get('output',''), end='', flush=True)
+            cursor = output['cursor']
+            if output['state'] != 'running':
+                return 0 if output['state'] == 'passed' else 1
+            time.sleep(0.4)
+    if args == ['story','recent']:
+        for index, project in enumerate(result.get('recent',[]),1):
+            print(f"{index}. {project['name']} — {project['path']}")
+    elif result.get('current'):
+        print('Story: ' + result['current']['name'])
+    elif args == ['story','close']:
+        print('Story closed.')
+    return 0
+
+
 def execute(args: list[str]) -> int:
     from runtime import CinterForgeDevTools as _CinterForgeDevTools
     capabilities = _external_capabilities()
+    if args in (['system'], ['system','help'], ['help','system']):
+        print('system <command>  Run a native OS shell command (ordinary shell commands also work directly).\n'
+              'system devtools [command]  Manage Developer Tools; see system devtools help')
+        return 0
+    if args and args[:2] == ['system','devtools']:
+        return execute(['devtools', *args[2:]])
+    if args in (['stories','help'], ['help','stories'], ['help','story']):
+        print('stories  List playable Stories\n'
+              'stories report|setup|publish  Story library operations\n'
+              'story help  Manage the current authored Story project')
+        return 0
+    if args and (args[0] in ('story','services','worlds','deploy') or
+                 args[0] == 'stories' and len(args)>1 and args[1] in ('report','setup','publish') or
+                 args[0] == 'assets' and len(args)>1 and args[1] in ('setup','publish','import') and
+                 (len(args)>3 or (args[1] in ('setup','publish') and len(args)==2) or
+                  (args[1]=='import' and len(args)==3 and args[2] in ('internal','beta','release','interserver')))):
+        return _application_command(args)
     if args and args[0] in ('assets', 'discord') and not capabilities.get(args[0]):
         print('Unknown custom command. Type help.', file=sys.stderr)
         return 2
@@ -814,7 +912,7 @@ def execute(args: list[str]) -> int:
     if args[0] == 'craftmaster':
         if not args[1:] or args[1:] == ['report']:
             _api('/api/bedrock/report/open', body={})
-            print('[CraftMaster] Opening Java and Bedrock Worlds report.', flush=True)
+            print('[CraftMaster] Opening CraftMaster Admin Console (Worlds).', flush=True)
             return 0
         if args[1:] in (['help'], ['--help'], ['-h']):
             print(CRAFTMASTER_HELP)
@@ -1069,6 +1167,14 @@ def execute(args: list[str]) -> int:
             print('Usage: build <story>', file=sys.stderr)
             return 2
         job = _api('/code/command', body={'operation': 'build-story-start', 'story': selected})
+        if job.get('choose_source'):
+            for source in job['sources']: print(source)
+            chosen = input('Inform source relative path: ').strip()
+            if not chosen: return 0
+            job = _api('/code/command', body={'operation': 'build-story-start', 'story': selected, 'source': chosen})
+        if job.get('not_implemented'):
+            print('Not implemented: ' + job['reason'], file=sys.stderr)
+            return 2
         cursor = 0
         while True:
             result = _api('/code/command', body={'operation': 'build-story-output', 'id': job['id'], 'cursor': cursor})
@@ -1272,7 +1378,7 @@ def execute(args: list[str]) -> int:
             return 0
         if action == 'report' and len(options) == 1:
             _api('/api/bedrock/report/open', body={})
-            print('[bedrock] Opening Java and Bedrock Worlds report.', flush=True)
+            print('[bedrock] Opening CraftMaster Admin Console (Worlds).', flush=True)
             return 0
         if action == 'world' and len(options) >= 2:
             result = _api('/api/bedrock/world/select', body={'name': ' '.join(options[1:])})

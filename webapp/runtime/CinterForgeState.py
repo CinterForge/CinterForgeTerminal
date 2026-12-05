@@ -148,6 +148,8 @@ def _if_project_dirs(storage: Path | None, workspace_roots=()) -> list[Path]:
     roots = []
     for workspace in workspace_roots:
         workspace = Path(workspace).resolve()
+        if workspace.is_dir() and any(p.is_dir() for p in workspace.glob('STORY-*')) and workspace not in roots:
+            roots.append(workspace)
         for candidate in (workspace / 'Builds', workspace):
             projects = candidate / 'InteractiveFiction/Projects'
             if (projects.is_dir() and not any(part.is_symlink() for part in

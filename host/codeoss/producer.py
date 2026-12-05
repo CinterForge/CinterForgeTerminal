@@ -41,6 +41,7 @@ import tempfile
 import time
 from typing import Any
 from urllib.request import urlopen
+from urllib.parse import quote
 import zipfile
 
 from .adapters import run_process
@@ -78,6 +79,47 @@ def codeoss_web_root(repo_root: Path | None = None) -> Path:
     return codeoss_build_root(repo_root) / "Web"
 
 
+# Code runs on its own static resource origin. Reuse the exact Terminal-owned
+# Setup pins, but force the UMD browser-global branch without touching Code's
+# AMD/CommonJS globals. Suppress the optional upstream source-map directive
+# (the static consumer intentionally does not ship debug maps).
+_BABYLON_PREVIEW_PREFIX = b"(function(define,module,exports){\n"
+_BABYLON_PREVIEW_SUFFIX = b"\n}).call(globalThis,undefined,undefined,undefined);\n"
+
+
+def _preview_babylon_bytes(raw: bytes) -> bytes:
+    return (_BABYLON_PREVIEW_PREFIX
+            + raw.replace(b"\n//# sourceMappingURL=", b"\n// sourceMappingURL=")
+            + _BABYLON_PREVIEW_SUFFIX)
+
+
+def _validate_preview_babylon(vendor: Path) -> None:
+    from host.lifecycle.assets_dependency import _pins, PIN_FILES
+    pins = _pins()["assets"]
+    for name in PIN_FILES:
+        path = vendor / name
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f"Staged Code Babylon resource missing: {path}")
+        data = path.read_bytes()
+        if not data.startswith(_BABYLON_PREVIEW_PREFIX) or not data.endswith(_BABYLON_PREVIEW_SUFFIX):
+            raise RuntimeError(f"Staged Code Babylon wrapper invalid: {path}")
+        raw = data[len(_BABYLON_PREVIEW_PREFIX):-len(_BABYLON_PREVIEW_SUFFIX)]
+        raw = raw.replace(b"\n// sourceMappingURL=", b"\n//# sourceMappingURL=")
+        if hashlib.sha256(raw).hexdigest() != pins[name]["sha256"]:
+            raise RuntimeError(f"Staged Code Babylon pin mismatch: {path}")
+
+
+def _stage_preview_babylon(builds: Path, vendor: Path) -> None:
+    from host.lifecycle.assets_dependency import _pins, PIN_FILES, asset_dependencies_ready
+    if not asset_dependencies_ready(builds):
+        raise RuntimeError("Run Setup to acquire Terminal's pinned Babylon browser libraries")
+    source = builds / "Dependencies/Babylon" / _pins()["version"]
+    vendor.mkdir(parents=True, exist_ok=True)
+    for name in PIN_FILES:
+        (vendor / name).write_bytes(_preview_babylon_bytes((source / name).read_bytes()))
+    _validate_preview_babylon(vendor)
+
+
 def validate_codeoss_web(web: Path) -> None:
     """Validate the staged tree exactly as a static consumer sees it."""
     import re
@@ -110,6 +152,12 @@ def validate_codeoss_web(web: Path) -> None:
             "Code-OSS compiled built-in extension scanner lacks CinterForge discovery. "
             "Rebuild the CodeOSS Web product through WebApp Setup; an HTML manifest cannot activate the extension."
         )
+    if not (web / "extensions/cinterforge-if/vendor/pdfjs/legacy/build/pdf.min.mjs").is_file() or not (web / "extensions/cinterforge-if/vendor/pdfjs/legacy/build/pdf.worker.min.mjs").is_file():
+        raise RuntimeError("Staged PDF.js runtime missing; run Setup and Build")
+    _validate_preview_babylon(web / "extensions/cinterforge-if/vendor/babylon")
+    for name, version, files in PREVIEW_PACKAGES:
+        if not _spreadsheet_package_ready(web / "extensions/cinterforge-if/vendor" / name, name, version, files):
+            raise RuntimeError(f"Staged {name} browser runtime missing or invalid; run Setup and Build")
     if "cinterforge-codeoss-menu-model" not in (web / "out/vs/code/browser/workbench/workbench.js").read_text(encoding="utf-8"):
         raise RuntimeError(
             "Code-OSS compiled workbench lacks the real MenubarControl bridge; rebuild through Build"
@@ -222,7 +270,7 @@ def _run_checked(
         raise RuntimeError(f"Code - OSS command failed ({' '.join(args)}): {detail[-4000:]}")
 
 
-CINTERFORGE_PROVIDER_SOURCE = "// CINTERFORGE_BOOTSTRAP_FILESYSTEM_PROVIDER_V1\nclass CinterForgeBootstrapFileSystemProvider implements IFileSystemProvider {\n\treadonly capabilities = FileSystemProviderCapabilities.FileReadWrite;\n\treadonly onDidChangeCapabilities = Event.None;\n\tprivate readonly _onDidChangeFile = new Emitter<readonly IFileChange[]>();\n\treadonly onDidChangeFile = this._onDidChangeFile.event;\n\tprivate revision = '';\n\tprivate watchers = 0;\n\tprivate timer: Timeout | undefined;\n\t// Coalesce Code's duplicate startup probes before they reach /code/command.\n\tprivate readonly pendingReads = new Map<string, Promise<any>>();\n\tprivate readonly readCache = new Map<string, { expires: number; value: any }>();\n\n\tprivate async rawRequest(operation: string, resource?: URI, extra: Record<string, unknown> = {}): Promise<any> {\n\t\tif (globalThis.location?.protocol === 'file:') {\n\t\t\tconst id = `cinterforge-code-${Date.now()}-${Math.random().toString(36).slice(2)}`;\n\t\t\treturn await new Promise<any>((resolve, reject) => {\n\t\t\t\tconst onMessage = (event: MessageEvent) => {\n\t\t\t\t\tif (event.source !== globalThis.parent || event.data?.type !== 'cinterforge-code-response' || event.data?.id !== id) return;\n\t\t\t\t\tclearTimeout(timer); globalThis.removeEventListener('message', onMessage);\n\t\t\t\t\tif (event.data?.ok === false) { const code=String(event.data?.error_code||''); const message=String(event.data?.error||'Local workspace request failed'); if(code==='not_found') reject(createFileSystemProviderError(message,FileSystemProviderErrorCode.FileNotFound)); else if(code==='not_directory') reject(createFileSystemProviderError(message,FileSystemProviderErrorCode.FileNotADirectory)); else if(code==='permission_denied') reject(createFileSystemProviderError(message,FileSystemProviderErrorCode.NoPermissions)); else reject(createFileSystemProviderError(message,FileSystemProviderErrorCode.Unknown)); }\n\t\t\t\t\telse resolve(event.data?.payload || {});\n\t\t\t\t};\n\t\t\t\tconst timer = setTimeout(() => { globalThis.removeEventListener('message', onMessage); reject(new Error('Local CinterForge workspace bridge timed out')); }, 5000);\n\t\t\t\tglobalThis.addEventListener('message', onMessage);\n\t\t\t\tglobalThis.parent.postMessage({ type: 'cinterforge-code-request', id, body: { operation, path: resource?.path ?? '', ...extra } }, '*');\n\t\t\t});\n\t\t}\n\t\tconst controller = new AbortController();\n\t\tconst timeout = setTimeout(() => controller.abort(), 10000);\n\t\tlet response: Response;\n\t\ttry {\n\t\t\tresponse = await fetch('/code/command', { method: 'POST', cache: 'no-store', signal: controller.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation, path: resource?.path ?? '', ...extra }) });\n\t\t} catch (error) {\n\t\t\tconsole.error('[cinterforge-code] workspace request failed', operation, resource?.path ?? '', error);\n\t\t\tthrow createFileSystemProviderError(`CinterForge workspace ${operation} failed: ${String(error)}`, FileSystemProviderErrorCode.Unavailable);\n\t\t} finally {\n\t\t\tclearTimeout(timeout);\n\t\t}\n\t\tconst payload = await response.json().catch(() => ({}));\n\t\tif (!response.ok || payload.ok === false) {\n\t\t\tconst code = String(payload.error_code || '');\n\t\t\tif (code === 'not_found') throw createFileSystemProviderError(String(payload.error || 'Not found'), FileSystemProviderErrorCode.FileNotFound);\n\t\t\tif (code === 'not_directory') throw createFileSystemProviderError(String(payload.error || 'Not a directory'), FileSystemProviderErrorCode.FileNotADirectory);\n\t\t\tif (code === 'permission_denied') throw createFileSystemProviderError(String(payload.error || 'Permission denied'), FileSystemProviderErrorCode.NoPermissions);\n\t\t\tthrow createFileSystemProviderError(String(payload.error || `HTTP ${response.status}`), FileSystemProviderErrorCode.Unknown);\n\t\t}\n\t\treturn payload;\n\t}\n\tprivate async request(operation: string, resource?: URI, extra: Record<string, unknown> = {}): Promise<any> {\n\t\tconst readOnly = operation === 'stat' || operation === 'read-directory' || operation === 'read-file' || operation === 'workspace-state';\n\t\tif (!readOnly) { this.readCache.clear(); return this.rawRequest(operation, resource, extra); }\n\t\tconst key = `${operation}|${resource?.toString(true) ?? ''}|${JSON.stringify(extra)}`;\n\t\tconst now = Date.now();\n\t\tconst cached = this.readCache.get(key);\n\t\tif (cached && cached.expires > now) return cached.value;\n\t\tconst pending = this.pendingReads.get(key);\n\t\tif (pending) return pending;\n\t\tconst promise = this.rawRequest(operation, resource, extra).then(value => {\n\t\t\tthis.readCache.set(key, { expires: Date.now() + 250, value });\n\t\t\treturn value;\n\t\t}).finally(() => this.pendingReads.delete(key));\n\t\tthis.pendingReads.set(key, promise);\n\t\treturn promise;\n\t}\n\tprivate decode(value: string): Uint8Array { const binary = atob(value || ''); const bytes = new Uint8Array(binary.length); for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i); return bytes; }\n\tprivate encode(bytes: Uint8Array): string { let binary = ''; for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(binary); }\n\twatch(_resource: URI, _opts: IWatchOptions): IDisposable { this.watchers++; this.startPolling(); return toDisposable(() => { this.watchers = Math.max(0, this.watchers - 1); if (!this.watchers && this.timer) { clearInterval(this.timer); this.timer = undefined; } }); }\n\tprivate startPolling(): void { if (this.timer) return; const poll = async () => { try { const state = await this.request('workspace-state'); const next = String(state.revision || ''); if (this.revision && next && next !== this.revision) this._onDidChangeFile.fire([{ type: FileChangeType.UPDATED, resource: URI.parse('cinterforge:/') }]); this.revision = next; } catch { } }; void poll(); this.timer = setInterval(poll, 5000); }\n\tasync stat(resource: URI): Promise<IStat> { const p = await this.request('stat', resource); return { type: p.type === 'directory' ? FileType.Directory : FileType.File, ctime: 0, mtime: Number(p.mtime || 0), size: Number(p.size || 0) }; }\n\tasync readdir(resource: URI): Promise<[string, FileType][]> { const p = await this.request('read-directory', resource); return (p.entries || []).map((e: any) => [String(e.name), e.type === 'directory' ? FileType.Directory : FileType.File]); }\n\tasync readFile(resource: URI): Promise<Uint8Array> { const p = await this.request('read-file', resource); return this.decode(String(p.data || '')); }\n\tasync writeFile(resource: URI, content: Uint8Array, opts: IFileWriteOptions): Promise<void> { await this.request('write-file', resource, { data: this.encode(content), create: !!opts.create, overwrite: !!opts.overwrite }); this._onDidChangeFile.fire([{ type: FileChangeType.UPDATED, resource }]); }\n\tasync mkdir(resource: URI): Promise<void> { await this.request('create-directory', resource); this._onDidChangeFile.fire([{ type: FileChangeType.ADDED, resource }]); }\n\tasync delete(resource: URI, opts: IFileDeleteOptions): Promise<void> { await this.request('delete', resource, { recursive: !!opts.recursive }); this._onDidChangeFile.fire([{ type: FileChangeType.DELETED, resource }]); }\n\tasync rename(from: URI, to: URI, opts: IFileOverwriteOptions): Promise<void> { await this.request('rename', from, { target: to.path, overwrite: !!opts.overwrite }); this._onDidChangeFile.fire([{ type: FileChangeType.DELETED, resource: from }, { type: FileChangeType.ADDED, resource: to }]); }\n}\n\n"
+CINTERFORGE_PROVIDER_SOURCE = "// CINTERFORGE_BOOTSTRAP_FILESYSTEM_PROVIDER_V1\nclass CinterForgeBootstrapFileSystemProvider implements IFileSystemProvider {\n\treadonly capabilities = FileSystemProviderCapabilities.FileReadWrite;\n\treadonly onDidChangeCapabilities = Event.None;\n\tprivate readonly _onDidChangeFile = new Emitter<readonly IFileChange[]>();\n\treadonly onDidChangeFile = this._onDidChangeFile.event;\n\tprivate revision = '';\n\tprivate watchers = 0;\n\tprivate timer: Timeout | undefined;\n\t// Coalesce Code's duplicate startup probes before they reach /code/command.\n\tprivate readonly pendingReads = new Map<string, Promise<any>>();\n\tprivate readonly readCache = new Map<string, { expires: number; value: any }>();\n\n\tprivate async rawRequest(operation: string, resource?: URI, extra: Record<string, unknown> = {}): Promise<any> {\n\t\tif (globalThis.location?.protocol === 'file:') {\n\t\t\tconst id = `cinterforge-code-${Date.now()}-${Math.random().toString(36).slice(2)}`;\n\t\t\treturn await new Promise<any>((resolve, reject) => {\n\t\t\t\tconst onMessage = (event: MessageEvent) => {\n\t\t\t\t\tif (event.source !== globalThis.parent || event.data?.type !== 'cinterforge-code-response' || event.data?.id !== id) return;\n\t\t\t\t\tclearTimeout(timer); globalThis.removeEventListener('message', onMessage);\n\t\t\t\t\tif (event.data?.ok === false) { const code=String(event.data?.error_code||''); const message=String(event.data?.error||'Local workspace request failed'); if(code==='not_found') reject(createFileSystemProviderError(message,FileSystemProviderErrorCode.FileNotFound)); else if(code==='not_directory') reject(createFileSystemProviderError(message,FileSystemProviderErrorCode.FileNotADirectory)); else if(code==='permission_denied') reject(createFileSystemProviderError(message,FileSystemProviderErrorCode.NoPermissions)); else reject(createFileSystemProviderError(message,FileSystemProviderErrorCode.Unknown)); }\n\t\t\t\t\telse resolve(event.data?.payload || {});\n\t\t\t\t};\n\t\t\t\tconst timer = setTimeout(() => { globalThis.removeEventListener('message', onMessage); reject(new Error('Local CinterForge workspace bridge timed out')); }, 5000);\n\t\t\t\tglobalThis.addEventListener('message', onMessage);\n\t\t\t\tglobalThis.parent.postMessage({ type: 'cinterforge-code-request', id, body: { operation, path: resource?.path ?? '', ...extra } }, '*');\n\t\t\t});\n\t\t}\n\t\tconst controller = new AbortController();\n\t\tconst timeout = setTimeout(() => controller.abort(), 10000);\n\t\tlet response: Response;\n\t\ttry {\n\t\t\tresponse = await fetch('/code/command', { method: 'POST', cache: 'no-store', signal: controller.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ operation, path: resource?.path ?? '', ...extra }) });\n\t\t} catch (error) {\n\t\t\tconsole.error('[cinterforge-code] workspace request failed', operation, resource?.path ?? '', error);\n\t\t\tthrow createFileSystemProviderError(`CinterForge workspace ${operation} failed: ${String(error)}`, FileSystemProviderErrorCode.Unavailable);\n\t\t} finally {\n\t\t\tclearTimeout(timeout);\n\t\t}\n\t\tconst payload = await response.json().catch(() => ({}));\n\t\tif (!response.ok || payload.ok === false) {\n\t\t\tconst code = String(payload.error_code || '');\n\t\t\tif (code === 'not_found') throw createFileSystemProviderError(String(payload.error || 'Not found'), FileSystemProviderErrorCode.FileNotFound);\n\t\t\tif (code === 'not_directory') throw createFileSystemProviderError(String(payload.error || 'Not a directory'), FileSystemProviderErrorCode.FileNotADirectory);\n\t\t\tif (code === 'permission_denied') throw createFileSystemProviderError(String(payload.error || 'Permission denied'), FileSystemProviderErrorCode.NoPermissions);\n\t\t\tthrow createFileSystemProviderError(String(payload.error || `HTTP ${response.status}`), FileSystemProviderErrorCode.Unknown);\n\t\t}\n\t\treturn payload;\n\t}\n\tprivate async request(operation: string, resource?: URI, extra: Record<string, unknown> = {}): Promise<any> {\n\t\tconst readOnly = operation === 'stat' || operation === 'read-directory' || operation === 'read-file' || operation === 'workspace-state';\n\t\tif (!readOnly) { this.readCache.clear(); return this.rawRequest(operation, resource, extra); }\n\t\tconst key = `${operation}|${resource?.toString(true) ?? ''}|${JSON.stringify(extra)}`;\n\t\tconst now = Date.now();\n\t\tconst cached = this.readCache.get(key);\n\t\tif (cached && cached.expires > now) return cached.value;\n\t\tconst pending = this.pendingReads.get(key);\n\t\tif (pending) return pending;\n\t\tconst promise = this.rawRequest(operation, resource, extra).then(value => {\n\t\t\tthis.readCache.set(key, { expires: Date.now() + 250, value });\n\t\t\treturn value;\n\t\t}).finally(() => this.pendingReads.delete(key));\n\t\tthis.pendingReads.set(key, promise);\n\t\treturn promise;\n\t}\n\tprivate decode(value: string): Uint8Array { const binary = atob(value || ''); const bytes = new Uint8Array(binary.length); for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i); return bytes; }\n\tprivate encode(bytes: Uint8Array): string { let binary = ''; for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(binary); }\n\twatch(_resource: URI, _opts: IWatchOptions): IDisposable { this.watchers++; this.startPolling(); return toDisposable(() => { this.watchers = Math.max(0, this.watchers - 1); if (!this.watchers && this.timer) { clearInterval(this.timer); this.timer = undefined; } }); }\n\tprivate startPolling(): void { if (this.timer) return; const poll = async () => { try { const state = await this.request('workspace-state'); const next = String(state.revision || ''); if (this.revision && next && next !== this.revision) this._onDidChangeFile.fire([{ type: FileChangeType.UPDATED, resource: URI.parse('cinterforge:/') }]); this.revision = next; } catch { } }; void poll(); this.timer = setInterval(poll, 5000); }\n\tasync stat(resource: URI): Promise<IStat> { const p = await this.request('stat', resource); return { type: p.type === 'directory' ? FileType.Directory : FileType.File, ctime: 0, mtime: Number(p.mtime || 0), size: Number(p.size || 0) }; }\n\tasync readdir(resource: URI): Promise<[string, FileType][]> { const p = await this.request('read-directory', resource); return (p.entries || []).map((e: any) => [String(e.name), e.type === 'directory' ? FileType.Directory : FileType.File]); }\n\tasync readFile(resource: URI): Promise<Uint8Array> {\n\t\tconst stat = await this.request('stat', resource);\n\t\tif (Number(stat.size || 0) <= 8 * 1024 * 1024) { const p = await this.request('read-file', resource); return this.decode(String(p.data || '')); }\n\t\tlet offset = 0; let bytes: Uint8Array | undefined;\n\t\twhile (!bytes || offset < bytes.length) {\n\t\t\tconst p = await this.rawRequest('preview-read', resource, { offset });\n\t\t\tif (!bytes) { bytes = new Uint8Array(Number(p.size)); }\n\t\t\tconst chunk = this.decode(String(p.data || ''));\n\t\t\tif (p.size !== bytes.length || p.next !== offset + chunk.length || p.next > bytes.length || (!chunk.length && offset < bytes.length)) { throw new Error('File changed during chunked read'); }\n\t\t\tbytes.set(chunk, offset); offset = p.next;\n\t\t}\n\t\treturn bytes;\n\t}\n\tasync writeFile(resource: URI, content: Uint8Array, opts: IFileWriteOptions): Promise<void> { await this.request('write-file', resource, { data: this.encode(content), create: !!opts.create, overwrite: !!opts.overwrite }); this._onDidChangeFile.fire([{ type: FileChangeType.UPDATED, resource }]); }\n\tasync mkdir(resource: URI): Promise<void> { await this.request('create-directory', resource); this._onDidChangeFile.fire([{ type: FileChangeType.ADDED, resource }]); }\n\tasync delete(resource: URI, opts: IFileDeleteOptions): Promise<void> { await this.request('delete', resource, { recursive: !!opts.recursive }); this._onDidChangeFile.fire([{ type: FileChangeType.DELETED, resource }]); }\n\tasync rename(from: URI, to: URI, opts: IFileOverwriteOptions): Promise<void> { await this.request('rename', from, { target: to.path, overwrite: !!opts.overwrite }); this._onDidChangeFile.fire([{ type: FileChangeType.DELETED, resource: from }, { type: FileChangeType.ADDED, resource: to }]); }\n}\n\n"
 
 
 CINTERFORGE_STATIC_FILE_PROVIDER_SOURCE = """// CINTERFORGE_STATIC_FILE_PROVIDER_V2
@@ -255,6 +303,12 @@ def _patch_cinterforge_bootstrap_provider(source: Path) -> None:
     text = target.read_text(encoding="utf-8")
     marker = "// CINTERFORGE_BOOTSTRAP_FILESYSTEM_PROVIDER_V1"
     if marker in text:
+        # Upgrade an existing pinned checkout too, not just a fresh source tree.
+        start = text.index(marker)
+        end = text.index("// CINTERFORGE_STATIC_FILE_PROVIDER_V2", start)
+        if text[start:end] != CINTERFORGE_PROVIDER_SOURCE:
+            target.write_text(text[:start] + CINTERFORGE_PROVIDER_SOURCE + text[end:], encoding="utf-8")
+            _log("refreshed Code - OSS workspace provider for chunked file reads")
         return
     old_import = "import { IFileService } from '../../platform/files/common/files.js';"
     new_import = "import { createFileSystemProviderError, FileChangeType, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType, IFileChange, IFileDeleteOptions, IFileOverwriteOptions, IFileService, IFileSystemProvider, IFileWriteOptions, IStat, IWatchOptions } from '../../platform/files/common/files.js';"
@@ -275,6 +329,204 @@ def _patch_cinterforge_bootstrap_provider(source: Path) -> None:
     text = text.replace(register_anchor, register_anchor + "\n\t\t// CinterForge workspace provider must exist before workspace configuration is resolved.\n\t\tfileService.registerProvider('cinterforge', new CinterForgeBootstrapFileSystemProvider());\n\t\tif (globalThis.location?.protocol === 'file:') { fileService.registerProvider('file', new CinterForgeStaticFileSystemProvider()); }", 1)
     target.write_text(text, encoding="utf-8")
     _log("patched upstream browser bootstrap with early cinterforge: filesystem provider")
+
+
+def _patch_cinterforge_workspace_name(source: Path) -> None:
+    """Use the host folder's name for the virtual root without changing its URI."""
+    target = source / "src/vs/platform/workspace/common/workspace.ts"
+    text = target.read_text(encoding="utf-8")
+    marker = "/* CINTERFORGE_WORKSPACE_NAME_V1 */"
+    if marker in text:
+        return
+    start = text.index("export function toWorkspaceFolder(")
+    end = text.index("\n}", start)
+    section = text[start:end]
+    old = "basenameOrAuthority(resource)"
+    if section.count(old) != 1:
+        raise RuntimeError("Code - OSS workspace folder name expression changed upstream")
+    expression = (
+        "(resource.scheme === 'cinterforge' && resource.path === '/' "
+        "? ((globalThis as typeof globalThis & { _CINTERFORGE_WORKSPACE_NAME?: string })._CINTERFORGE_WORKSPACE_NAME "
+        "|| basenameOrAuthority(resource)) : basenameOrAuthority(resource)) " + marker
+    )
+    text = text[:start] + section.replace(old, expression, 1) + text[end:]
+    target.write_text(text, encoding="utf-8")
+    _log("patched Code - OSS virtual root display name")
+
+
+CINTERFORGE_LAYOUT_PREVIEW_SOURCE = r'''
+// CinterForge local, read-only layout editor. Installed into the disposable
+// Code-OSS build snapshot; the authored project and upstream checkout stay intact.
+import { Dimension } from '../../../../base/browser/dom.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { Emitter } from '../../../../base/common/event.js';
+import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { URI } from '../../../../base/common/uri.js';
+import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
+import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
+import { Registry } from '../../../../platform/registry/common/platform.js';
+import { IStorageService } from '../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../editor.js';
+import { EditorExtensions, IEditorOpenContext, IUntypedEditorInput } from '../../../common/editor.js';
+import { EditorInput } from '../../../common/editor/editorInput.js';
+import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorResolverService, RegisteredEditorPriority } from '../../../services/editor/common/editorResolverService.js';
+import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { IEditorService, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
+import { EditorPane } from './editorPane.js';
+
+class LayoutPreviewInput extends EditorInput {
+    static readonly ID = 'cinterforge.layoutPreview.input';
+    readonly resource: URI;
+    readonly changed = this._register(new Emitter<void>());
+    message: unknown;
+    autoLoad = false;
+    loading = false;
+    constructor(readonly key: string) {
+        super();
+        this.resource = URI.from({scheme: 'cinterforge-layout-preview', path: URI.parse(key).path, query: key});
+    }
+    override get typeId(): string { return LayoutPreviewInput.ID; }
+    override get editorId(): string { return LayoutPreviewInput.ID; }
+    override getName(): string {
+        const name = URI.parse(this.key).path.split('/').pop() || 'File';
+        return (/\.(csv|tsv|tab)$/i.test(name) ? 'Spreadsheet: ' : 'Preview: ') + name;
+    }
+    override matches(other: EditorInput | IUntypedEditorInput): boolean {
+        return super.matches(other) || (other instanceof LayoutPreviewInput && other.key === this.key);
+    }
+    update(message: unknown): void { this.message = message; this.changed.fire(); }
+}
+
+class LayoutPreviewPane extends EditorPane {
+    static readonly ID = 'cinterforge.layoutPreview.editor';
+    private body!: HTMLElement;
+    private readonly inputDisposables = this._register(new DisposableStore());
+    constructor(group: IEditorGroup, @ITelemetryService telemetry: ITelemetryService,
+        @IThemeService theme: IThemeService, @IStorageService storage: IStorageService,
+        @ICommandService private readonly commands: ICommandService) {
+        super(LayoutPreviewPane.ID, group, telemetry, theme, storage);
+    }
+    protected createEditor(parent: HTMLElement): void {
+        this.body = parent.ownerDocument.createElement('div');
+        this.body.className = 'cinterforge-layout-preview';
+        this.body.style.cssText = 'display:flex;flex-direction:column;overflow:auto;box-sizing:border-box;';
+        this.body.tabIndex = 0;
+        parent.appendChild(this.body);
+    }
+    override async setInput(input: EditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
+        this.inputDisposables.clear();
+        await super.setInput(input, options, context, token);
+        if (token.isCancellationRequested || !(input instanceof LayoutPreviewInput)) { return; }
+        this.inputDisposables.add(input.changed.event(() => this.render(input)));
+        this.render(input);
+        if (input.autoLoad && !input.message && !input.loading) {
+            input.loading = true;
+            void this.commands.executeCommand('cinterforge.previewFile.load', input.key).catch(error => {
+                input.update({ type: 'file-preview', id: input.key, error: String(error) });
+            }).finally(() => { input.loading = false; });
+        }
+    }
+    override clearInput(): void {
+        this.inputDisposables.clear();
+        this.disposePreview();
+        this.body.replaceChildren();
+        super.clearInput();
+    }
+    private disposePreview(): void {
+        (globalThis as typeof globalThis & { __cinterForgeDisposePreview?: (body: HTMLElement) => void }).__cinterForgeDisposePreview?.(this.body);
+    }
+    override dispose(): void { this.disposePreview(); super.dispose(); }
+    private render(input: LayoutPreviewInput): void {
+        // The renderer owns refresh versus disposal (HTML retains its history).
+        if (!input.message) { this.body.textContent = 'Loading preview...'; return; }
+        const renderer = (globalThis as typeof globalThis & {
+            __cinterForgeRenderFilePreview?: (message: unknown, body: HTMLElement) => void;
+        }).__cinterForgeRenderFilePreview;
+        if (!renderer) { this.body.textContent = 'Local preview renderer unavailable.'; return; }
+        try { renderer(input.message, this.body); }
+        catch (error) { this.body.textContent = 'Preview: ' + String(error); }
+    }
+    override layout(dimension: Dimension): void {
+        this.body.style.width = dimension.width + 'px';
+        this.body.style.height = dimension.height + 'px';
+    }
+    override focus(): void { super.focus(); if (!this.body.contains(this.body.ownerDocument.activeElement)) { this.body.focus(); } }
+}
+
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
+    EditorPaneDescriptor.create(LayoutPreviewPane, LayoutPreviewPane.ID, 'File Preview'),
+    [new SyncDescriptor(LayoutPreviewInput)]);
+const inputs = new Map<string, LayoutPreviewInput>();
+function getPreviewInput(key: string, commands: ICommandService): LayoutPreviewInput {
+    let input = inputs.get(key);
+    if (!input) {
+        input = new LayoutPreviewInput(key);
+        inputs.set(key, input);
+        const owned = input;
+        input.onWillDispose(() => {
+            if (inputs.get(key) === owned) {
+                inputs.delete(key);
+                void commands.executeCommand('cinterforge.previewFile.close', key).catch(console.error);
+            }
+        });
+    }
+    return input;
+}
+class CinterForgeBinaryPreviewEditors {
+    private readonly registrations = new DisposableStore();
+    constructor(@IEditorResolverService resolver: IEditorResolverService, @ICommandService commands: ICommandService) {
+        for (const extension of ['glb', 'schem', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'pdf', 'ogg', 'mp3', 'pff', 'csv', 'tsv', 'tab', 'docx']) {
+            this.registrations.add(resolver.registerEditor('*.' + extension,
+                { id: LayoutPreviewInput.ID, label: 'CinterForge Preview', priority: RegisteredEditorPriority.default },
+                { canSupportResource: resource => resource.scheme === 'cinterforge', singlePerResource: true },
+                { createEditorInput: ({ resource, options }) => {
+                    const editor = getPreviewInput(resource.toString(), commands);
+                    editor.autoLoad = true;
+                    return { editor, options };
+                } }));
+        }
+    }
+    dispose(): void { this.registrations.dispose(); }
+}
+registerWorkbenchContribution2('cinterforge.binaryPreviewEditors', CinterForgeBinaryPreviewEditors, WorkbenchPhase.BlockRestore);
+CommandsRegistry.registerCommand('cinterforge.layoutPreview.open', async (accessor, key: string, focus = false, activeGroup = false) => {
+    const editors = accessor.get(IEditorService);
+    const input = getPreviewInput(key, accessor.get(ICommandService));
+    const group = editors.findEditors(input.resource)[0]?.groupId ?? (activeGroup ? undefined : SIDE_GROUP);
+    await editors.openEditor(input, { pinned: true, preserveFocus: !focus }, group);
+});
+// Update the cached preview input after Save without destroying the live grid.
+CommandsRegistry.registerCommand('cinterforge.layoutPreview.saved', (_accessor, key: string, data: string) => {
+    const input = inputs.get(key);
+    if (input && input.message) { input.message = { ...(input.message as Record<string, unknown>), data }; }
+});
+CommandsRegistry.registerCommand('cinterforge.layoutPreview.update', (_accessor, key: string, message: unknown) => {
+    const input = inputs.get(key);
+    if (!input) { return false; }
+    input.update(message);
+    return true;
+});
+'''
+
+
+def _patch_codeoss_layout_preview(source: Path) -> None:
+    """Register the existing layout renderer as a native editor, without an iframe."""
+    workbench = source / "src/vs/workbench"
+    main = workbench / "workbench.web.main.ts"
+    if not main.is_file():
+        raise RuntimeError(f"Code - OSS web workbench source is missing: {main}")
+    target = workbench / "browser/parts/editor/cinterforgeLayoutPreview.ts"
+    if not target.is_file() or target.read_text(encoding="utf-8") != CINTERFORGE_LAYOUT_PREVIEW_SOURCE:
+        target.write_text(CINTERFORGE_LAYOUT_PREVIEW_SOURCE, encoding="utf-8")
+    text = main.read_text(encoding="utf-8")
+    line = "import './browser/parts/editor/cinterforgeLayoutPreview.js';"
+    if line not in text:
+        main.write_text(text + "\n" + line + "\n", encoding="utf-8")
+    _log("registered local layout preview editor pane")
 
 
 def _patch_codeoss_menubar_bridge(source: Path) -> None:
@@ -990,6 +1242,8 @@ def _ensure_browser_extension_products(source: Path) -> int:
 
 CODEOSS_PATCHED_COMPILE_INPUTS = (
     "src/vs/workbench/browser/web.main.ts",
+    "src/vs/workbench/workbench.web.main.ts",
+    "src/vs/workbench/browser/parts/editor/cinterforgeLayoutPreview.ts",
     "src/vs/workbench/browser/parts/titlebar/menubarControl.ts",
     "src/vs/workbench/contrib/terminal/browser/terminalMenus.ts",
     "src/vs/workbench/services/extensionManagement/browser/builtinExtensionsScannerService.ts",
@@ -998,6 +1252,13 @@ CODEOSS_PATCHED_COMPILE_INPUTS = (
     "src/vs/workbench/api/common/extHost.protocol.ts",
     "src/vs/workbench/api/worker/extHostExtensionService.ts",
 )
+
+
+def _is_preview_vendor_member(root: Path, path: Path) -> bool:
+    # Preview distributions are staged from Setup's verified acquisition. The
+    # receipt hashes (and Babylon's upstream pins) describe the exact bytes;
+    # upstream Code-OSS cleanup must never rewrite those bytes.
+    return path.is_relative_to(root / "extensions/cinterforge-if/vendor")
 
 
 def _strip_dangling_source_map_references(root: Path) -> int:
@@ -1014,6 +1275,8 @@ def _strip_dangling_source_map_references(root: Path) -> int:
     css_pattern = re.compile(r"/\*[#@] sourceMappingURL=([^*]+?)\*/")
     changed = 0
     for script in list(root.rglob("*.js")) + list(root.rglob("*.css")):
+        if _is_preview_vendor_member(root, script):
+            continue
         try:
             text = script.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
@@ -1070,7 +1333,182 @@ def _ensure_extension_nls_files(web: Path) -> int:
     return created
 
 
-def _stage_cinterforge_extension(web: Path) -> None:
+PDFJS_VERSION = "4.10.38"
+PDFJS_FILES = ("legacy/build/pdf.min.mjs", "legacy/build/pdf.worker.min.mjs", "LICENSE")
+
+
+def _pdfjs_ready(root: Path) -> bool:
+    try:
+        directory = root / "PDFjs" / PDFJS_VERSION
+        receipt = json.loads((directory / "receipt.json").read_text(encoding="utf-8"))
+        files = receipt["files"]
+        return (receipt["version"] == PDFJS_VERSION and all(name in files for name in PDFJS_FILES)
+                and all((directory / name).is_file() and not (directory / name).is_symlink()
+                        and hashlib.sha256((directory / name).read_bytes()).hexdigest() == digest
+                        for name, digest in files.items()))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _provision_pdfjs(root: Path) -> None:
+    """Acquire the exact npm release and verify its registry SHA-512 integrity."""
+    if _pdfjs_ready(root):
+        return
+    base = root / "PDFjs"
+    base.mkdir(parents=True, exist_ok=True)
+    _log("Setup acquiring PDF.js " + PDFJS_VERSION)
+    with urlopen("https://registry.npmjs.org/pdfjs-dist/" + PDFJS_VERSION, timeout=60) as response:
+        metadata = json.load(response)
+    if metadata.get("version") != PDFJS_VERSION:
+        raise RuntimeError("PDF.js registry version mismatch")
+    dist = metadata["dist"]
+    integrity = dist["integrity"]
+    expected = "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-" + PDFJS_VERSION + ".tgz"
+    if dist["tarball"] != expected or not integrity.startswith("sha512-"):
+        raise RuntimeError("Unexpected PDF.js distribution")
+    with tempfile.TemporaryDirectory(prefix="pdfjs-", dir=base) as scratch:
+        scratch = Path(scratch)
+        archive = scratch / "package.tgz"
+        with urlopen(expected, timeout=120) as response, archive.open("wb") as out:
+            shutil.copyfileobj(response, out)
+        if "sha512-" + base64.b64encode(hashlib.sha512(archive.read_bytes()).digest()).decode("ascii") != integrity:
+            raise RuntimeError("PDF.js integrity mismatch")
+        output = scratch / "runtime"
+        output.mkdir()
+        files = {}
+        with tarfile.open(archive, "r:gz") as tar:
+            for member in tar:
+                name = member.name.removeprefix("package/")
+                parts = name.split("/")
+                if not member.isfile() or any(p in ("", ".", "..") or "\\" in p for p in parts):
+                    continue
+                if name not in PDFJS_FILES and not (parts[0] in ("cmaps", "standard_fonts") and len(parts)==2):
+                    continue
+                data = tar.extractfile(member).read()
+                destination = output / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(data)
+                files[name] = hashlib.sha256(data).hexdigest()
+        if not all(name in files for name in PDFJS_FILES):
+            raise RuntimeError("PDF.js runtime incomplete")
+        (output / "receipt.json").write_text(json.dumps({"version":PDFJS_VERSION,"integrity":integrity,"files":files}), encoding="utf-8")
+        target = base / PDFJS_VERSION
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(output,target)
+    if not _pdfjs_ready(root):
+        raise RuntimeError("PDF.js Setup verification failed")
+
+
+# Published CE browser distribution (not the commercial Pro package).
+SPREADSHEET_PACKAGES = (
+    ("jspreadsheet-ce", "5.0.4", ("dist/index.js", "dist/jspreadsheet.css")),
+    ("jsuites", "5.13.5", ("dist/jsuites.js", "dist/jsuites.css")),
+    ("@jspreadsheet/formula", "2.0.2", ("dist/index.js",)),
+)
+
+
+# Offline browser-ready distributions, acquired using the same verified npm
+# archive pipeline as Jspreadsheet. No npm install/build or CDN at runtime.
+DOCUMENT_PREVIEW_PACKAGES = (
+    ("jszip", "3.10.1", ("dist/jszip.min.js",)),
+    ("docx-preview", "0.3.6", ("dist/docx-preview.min.js",)),
+    ("vanilla-jsoneditor", "3.9.0", ("standalone.js", "themes/jse-theme-dark.css")),
+)
+PREVIEW_PACKAGES = SPREADSHEET_PACKAGES + DOCUMENT_PREVIEW_PACKAGES
+
+
+def _preview_package_base(root: Path, name: str) -> Path:
+    # Keep the existing CSV dependency cache; no unnecessary downloads.
+    return root / ("Jspreadsheet" if name in {p[0] for p in SPREADSHEET_PACKAGES} else "PreviewLibraries") / name
+
+
+def _spreadsheet_package_ready(directory: Path, name: str, version: str, required: tuple) -> bool:
+    try:
+        receipt = json.loads((directory / "receipt.json").read_text(encoding="utf-8"))
+        files = receipt["files"]
+        return (receipt["name"] == name and receipt["version"] == version
+                and all(rel in files for rel in required)
+                and any(rel.lower().startswith("license") for rel in files)
+                and all((directory / rel).is_file() and not (directory / rel).is_symlink()
+                        and hashlib.sha256((directory / rel).read_bytes()).hexdigest() == digest
+                        for rel, digest in files.items()))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _spreadsheet_ready(root: Path) -> bool:
+    return all(_spreadsheet_package_ready(root / "Jspreadsheet" / name / version, name, version, files)
+               for name, version, files in SPREADSHEET_PACKAGES)
+
+
+def _document_previews_ready(root: Path) -> bool:
+    return all(_spreadsheet_package_ready(_preview_package_base(root, name) / version, name, version, files)
+               for name, version, files in DOCUMENT_PREVIEW_PACKAGES)
+
+
+def _provision_spreadsheet(root: Path) -> None:
+    """Acquire pinned browser distributions only in Setup; retain licenses and integrity receipts."""
+    for name, version, required in PREVIEW_PACKAGES:
+        base = _preview_package_base(root, name)
+        target = base / version
+        if _spreadsheet_package_ready(target, name, version, required):
+            continue
+        base.mkdir(parents=True, exist_ok=True)
+        _log(f"Setup acquiring {name} {version}")
+        with urlopen(f"https://registry.npmjs.org/{quote(name, safe='@')}/{version}", timeout=60) as response:
+            metadata = json.load(response)
+        basename = name.rsplit("/", 1)[-1]
+        expected = f"https://registry.npmjs.org/{name}/-/{basename}-{version}.tgz"
+        dist = metadata["dist"]
+        integrity = dist["integrity"]
+        if metadata.get("name") != name or metadata.get("version") != version or dist["tarball"] != expected or not integrity.startswith("sha512-"):
+            raise RuntimeError(f"Unexpected {name} distribution")
+        with tempfile.TemporaryDirectory(prefix="spreadsheet-", dir=base) as scratch:
+            scratch = Path(scratch)
+            archive = scratch / "package.tgz"
+            with urlopen(expected, timeout=120) as response, archive.open("wb") as out:
+                shutil.copyfileobj(response, out)
+            if "sha512-" + base64.b64encode(hashlib.sha512(archive.read_bytes()).digest()).decode("ascii") != integrity:
+                raise RuntimeError(f"{name} integrity mismatch")
+            output = scratch / "runtime"
+            output.mkdir()
+            files = {}
+            with tarfile.open(archive, "r:gz") as tar:
+                for member in tar:
+                    if not member.isfile() or not member.name.startswith("package/"):
+                        continue
+                    rel = member.name.removeprefix("package/")
+                    if rel not in required and rel != "package.json" and not ("/" not in rel and rel.lower().startswith(("license", "notice", "thirdparty", "third-party"))):
+                        continue
+                    data = tar.extractfile(member).read()
+                    destination = output / rel
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_bytes(data)
+                    files[rel] = hashlib.sha256(data).hexdigest()
+            # Formula Basic 2.0.2 omits a standalone LICENSE in its npm tarball;
+            # the upstream Basic project explicitly declares MIT. Retain its
+            # published attribution and the MIT terms alongside the unmodified JS.
+            if name == "@jspreadsheet/formula" and not any(rel.lower().startswith("license") for rel in files):
+                notice = ("Jspreadsheet Formula Basic 2.0.2 (MIT)\n"
+                          "Author: Jspreadsheet (contact@jspreadsheet.com)\n"
+                          "Upstream license declaration: https://github.com/jspreadsheet/formula-basic\n\n"
+                          "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the Software), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\n"
+                          "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\n"
+                          "THE SOFTWARE IS PROVIDED AS IS, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n")
+                data = notice.encode("utf-8")
+                (output / "LICENSE-MIT.txt").write_bytes(data)
+                files["LICENSE-MIT.txt"] = hashlib.sha256(data).hexdigest()
+            (output / "receipt.json").write_text(json.dumps({"name": name, "version": version, "integrity": integrity, "files": files}), encoding="utf-8")
+            if not _spreadsheet_package_ready(output, name, version, required):
+                raise RuntimeError(f"{name} browser distribution incomplete")
+            if target.exists():
+                shutil.rmtree(target)
+            os.replace(output, target)
+        _log(f"Setup verified {name} {version}")
+
+
+def _stage_cinterforge_extension(web: Path, *, dependency_root: Path | None = None) -> None:
     """Refresh the CinterForge-owned extension without rebuilding upstream Code - OSS."""
     # The actual authored extension and its bundler are copied with this
     # established producer, so a clean Terminal checkout is self-contained.
@@ -1081,11 +1519,24 @@ def _stage_cinterforge_extension(web: Path) -> None:
     if extension_target.exists():
         shutil.rmtree(extension_target)
     extension_target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(extension_source, extension_target)
+    shutil.copytree(extension_source, extension_target, ignore=shutil.ignore_patterns(".DS_Store", "__MACOSX", "._*"))
+    # One authored CSS source for the wrapper and embedded preview panes.
+    shutil.copy2(extension_source.parents[1] / "css/12-code.css", extension_target / "Preview.css")
     # Publish one self-contained browser-worker entry. The worker cannot use
     # vscode.workspace.fs + new Function to load its own split source at startup.
     from .extension_bundle import build_extension_bundle
     build_extension_bundle(extension_target)
+    if dependency_root is not None:
+        _stage_preview_babylon(dependency_root.parents[1], extension_target / "vendor/babylon")
+        if not _pdfjs_ready(dependency_root):
+            raise RuntimeError("Run Setup to acquire PDF.js")
+        shutil.copytree(dependency_root / "PDFjs" / PDFJS_VERSION, extension_target / "vendor/pdfjs")
+        if not _spreadsheet_ready(dependency_root):
+            raise RuntimeError("Run Setup to acquire Jspreadsheet CE")
+        if not _document_previews_ready(dependency_root):
+            raise RuntimeError("Run Setup to acquire DOCX and JSON preview libraries")
+        for name, version, _ in PREVIEW_PACKAGES:
+            shutil.copytree(_preview_package_base(dependency_root, name) / version, extension_target / "vendor" / name)
 
 
 def _referenced_root_node_modules(*roots: Path) -> set[str]:
@@ -1180,7 +1631,7 @@ def _prune_static_web_runtime(staging: Path) -> dict[str, int]:
         if not path.is_file():
             continue
         lower = path.name.casefold()
-        if lower.endswith(".map"):
+        if lower.endswith(".map") and not _is_preview_vendor_member(staging, path):
             path.unlink()
             removed_maps += 1
         elif lower == ".ds_store":
@@ -1578,7 +2029,7 @@ def _staged_builtin_inventory(web: Path) -> list[dict]:
         catalog = path.parent / "package.nls.json"
         nls = json.loads(catalog.read_text(encoding="utf-8")) if catalog.is_file() else {}
         records.append({"extensionPath": path.parent.name, "packageJSON": manifest, "packageNLS": nls})
-    required = {"json", "jsonc", "javascript", "python", "html", "inform7", "inform6", "zil"}
+    required = {"json", "jsonc", "javascript", "python", "html", "inform7", "inform6", "zil", "markdown", "rivescript"}
     if (not required <= language_ids or not required <= grammar_ids or
             not theme_modes.intersection({"vs-dark", "hc-black"}) or not theme_modes.intersection({"vs", "hc-light"})):
         raise RuntimeError(f"Code-OSS staged languages/grammars/themes incomplete: languages={sorted(required-language_ids)} grammars={sorted(required-grammar_ids)} themes={theme_count}")
@@ -1634,6 +2085,7 @@ def _render_static_workbench(web: Path) -> None:
         # URI components. A string is treated as a scheme and throws UriError.
         "folderUri": {"scheme": "cinterforge", "path": "/"},
         "additionalBuiltinExtensions": [],
+        "webviewEndpoint": "../../../../../out/vs/workbench/contrib/webview/browser/pre",
         "productConfiguration": {
             "enableTelemetry": False,
             "extensionEnabledApiProposals": extension_api_proposals,
@@ -1687,8 +2139,10 @@ def _render_static_workbench(web: Path) -> None:
         "{const m=document.getElementById('vscode-workbench-web-configuration');"
         "const c=JSON.parse(m.getAttribute('data-settings')||'{}');"
         "c.additionalBuiltinExtensions=[];"
+        "c.webviewEndpoint=new URL(c.webviewEndpoint,location.href).href;"
         "m.setAttribute('data-settings',JSON.stringify(c));}\n"
         "</script>\n"
+        "<link rel=\"stylesheet\" href=\"../../../../../extensions/cinterforge-if/Preview.css\">\n"
         "<script id=\"cinterforge-workbench-ui\" nonce=\"cinterforge\" src=\"../../../../../extensions/cinterforge-if/workbench_ui.js\"></script>\n"
     )
     marker = "</head>"
@@ -1734,6 +2188,8 @@ def _validate_required_browser_runtime(web: Path) -> None:
         'node_modules/vscode-oniguruma/release/main.js',
         'node_modules/vscode-oniguruma/release/onig.wasm',
         'node_modules/@vscode/vscode-languagedetection/dist/lib/index.js',
+        'out/vs/workbench/contrib/webview/browser/pre/index.html',
+        'out/vs/workbench/contrib/webview/browser/pre/service-worker.js',
     )
     missing = [name for name in required
                if not (web / name).is_file() or (web / name).is_symlink()]
@@ -1830,7 +2286,7 @@ def _stage_web(source: Path, web: Path) -> None:
         # CinterForge owns this web extension. It is injected into the staged
         # runtime at build time; the pinned upstream checkout remains pristine.
         _log("injecting current CinterForge extension into Code-OSS")
-        _stage_cinterforge_extension(staging)
+        _stage_cinterforge_extension(staging, dependency_root=source.parent)
         pruned = _prune_static_web_runtime(staging)
         _log(
             "pruned static Code - OSS runtime "
@@ -1891,6 +2347,8 @@ def _apply_code_patches(source: Path) -> None:
     # The newer fork's pnpm workspace owns Copilot installation. Do not apply
     # the retired npm directory-list patch to its new workspace/lock structure.
     _patch_cinterforge_bootstrap_provider(source)
+    _patch_cinterforge_workspace_name(source)
+    _patch_codeoss_layout_preview(source)
     _patch_codeoss_menubar_bridge(source)
     _patch_codeoss_terminal_menus(source)
     _patch_builtin_extension_scanner(source)
@@ -1907,7 +2365,7 @@ def codeoss_setup_ready(repo_root: Path | None = None) -> bool:
         if receipt.get("inputs") != _code_setup_inputs(selected) or not (root / "pnpm-store").is_dir():
             return False
         _code_tools(root / "Source")
-        return (root / "Source/node_modules").is_dir()
+        return (root / "Source/node_modules").is_dir() and _pdfjs_ready(root) and _spreadsheet_ready(root) and _document_previews_ready(root)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return False
 
@@ -1926,6 +2384,8 @@ def provision_codeoss(repo_root: Path | None = None, *, force: bool = False) -> 
     selected, commit, fingerprint = _selected_code(repo)
     inputs = _code_setup_inputs(selected)
     receipt = root / "code-setup.json"
+    _provision_pdfjs(root)
+    _provision_spreadsheet(root)
     if not force and codeoss_setup_ready(repo):
         _log("reusing acquired Code fork dependencies")
         return json.loads(receipt.read_text(encoding="utf-8"))

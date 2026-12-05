@@ -786,6 +786,14 @@ def retire_removed_host_members(product: Path, receipt: dict) -> int:
     return retired
 
 
+def stage_code_documentation(repo: Path, webapp: Path) -> None:
+    source = repo / 'docs/Documentation'
+    if not source.is_dir() or not (source / 'CinterForge Terminal User Manual.md').is_file():
+        raise FileNotFoundError(f'Code Documentation or User Manual missing: {source}')
+    shutil.copytree(source, webapp / 'data/Documentation',
+                    ignore=shutil.ignore_patterns('.DS_Store', '__MACOSX', '.AppleDouble', '._*', '__pycache__', '*.pyc', '*.pyo'))
+
+
 def stage_host(builds: Path) -> dict:
     """Build and reconcile a version-labelled Host working stage.
 
@@ -867,6 +875,9 @@ def stage_host(builds: Path) -> dict:
         # Generated caches and Finder metadata are not authored resources.
         shutil.copytree(repo / 'webapp', candidate / 'webapp',
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store'))
+        # Documentation is authored exactly once in docs/Documentation; copy
+        # only this customer-facing collection, never the surrounding docs.
+        stage_code_documentation(repo, candidate / 'webapp')
         if app_shell:
             from host.lifecycle.craftmaster_dependency import craftmaster_minecraft_runtime
             for relative, source in craftmaster_minecraft_runtime(builds, system).items():

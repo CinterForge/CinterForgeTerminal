@@ -1,0 +1,13 @@
+{
+  "pack": {
+    "description": "CinterForge Story item artwork",
+    "min_format": [
+      97,
+      1
+    ],
+    "max_format": [
+      97,
+      1
+    ]
+  }
+}

@@ -124,7 +124,7 @@
         // Prefer the verified Terminal host before the file: IFPlayer bridge.
         // WebKit may execute this worker at file: even in the HTTP Terminal.
         if (terminalEndpoint && terminalViaParent) {
-            return terminalParentRequest('host-request', path, body || {}, method, 12000);
+            return terminalParentRequest('host-request', path, body || {}, method, body?.operation === 'inform7-preview' ? 60000 : /^rive-preview-/.test(body?.operation||'') ? 90000 : 12000);
         }
         const shouldUseLocalBridge =
             !runtimeBaseOverride &&

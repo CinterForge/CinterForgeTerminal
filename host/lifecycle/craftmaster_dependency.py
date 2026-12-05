@@ -931,7 +931,7 @@ def staged_craftmaster(builds: Path, target: str, *, candidate: Path | None = No
             files = manifest.get('files')
             if not isinstance(files, dict) or not files:
                 raise RuntimeError('Stage has no file inventory')
-            if not {'data/world_artifacts.py', 'data/minecraft_data.py', 'data/java_server.py', 'data/CinterForgeJava.py', 'data/JavaGenerate.mcfunction', 'data/ResourcesNew.json', 'data/AuxValueToBlockStateMap.md',
+            if not {'data/management.py', 'data/lifecycle/driver.py', 'data/lifecycle/__init__.py', 'data/world_artifacts.py', 'data/minecraft_data.py', 'data/java_server.py', 'data/CinterForgeJava.py', 'data/JavaGenerate.mcfunction', 'data/ResourcesNew.json', 'data/AuxValueToBlockStateMap.md',
                     'data/IntrinsicBlockStatesList.md', 'data/BlockStateAndTraitListings.md',
                     'data/CinterForgeBedrockAccess.py', 'data/CinterForgeBedrockProperties.py', 'data/CinterForgeLifecycleBedrock.py',
                     'data/bedrock_status_bridge/manifest.json', 'data/bedrock_status_bridge/scripts/main.js',
@@ -1118,12 +1118,6 @@ def craftmaster_minecraft_files(data: Path) -> dict[str, Path]:
     declared = json.loads((data.parent / 'manifest.json').read_text('utf-8'))['files']
     files = {'runtime/' + name: data / name for name in (
         'CinterForgeBedrockAccess.py', 'CinterForgeBedrockProperties.py')}
-    # Use the actual owner report, not a second authored desktop copy.
-    for relative in ('views/BedrockReport.html', 'client/minecraft/CinterForgeBedrockReport.js'):
-        source = data / 'BedrockReport' / relative
-        if not source.is_file() or source.is_symlink():
-            raise RuntimeError('CraftMaster Stage missing report asset: ' + relative)
-        files[relative] = source
     for pack in ('bedrock_status_bridge', 'bedrock_terminal_resources', 'bedrock_testgrounds'):
         if not (data / pack / 'manifest.json').is_file():
             raise RuntimeError('CraftMaster Stage missing ' + pack)
@@ -1187,7 +1181,7 @@ def verify_embedded_craftmaster(app_root: Path, target: str) -> Path:
     if 'bin/' + binary_name not in files or not binary.is_file():
         raise RuntimeError('Installed CraftMaster native CLI missing')
     if not all('data/' + data in files for data in
-               ('Resources.json', 'Contours.json', 'MCTemplate.mcworld',
+               ('management.py', 'lifecycle/driver.py', 'lifecycle/__init__.py', 'Resources.json', 'Contours.json', 'MCTemplate.mcworld',
                 'world-template.htm', 'zoomify-viewer.min.js', 'CinterForgeAtlas.js', 'TownNames.json', 'preview.py', 'world_artifacts.py',
                 'AuxValueToBlockStateMap.md', 'IntrinsicBlockStatesList.md', 'BlockStateAndTraitListings.md',
                 'ResourcesNew.json', 'minecraft_data.py', 'java_server.py', 'JavaGenerate.mcfunction')):

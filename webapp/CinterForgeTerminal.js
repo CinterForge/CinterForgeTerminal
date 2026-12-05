@@ -61,6 +61,7 @@
       CinterForgeState.updateGuestCapabilities(status);
       document.documentElement?.setAttribute?.('data-cinter-platform', CinterForgeState.platform);
       CinterForgeState.setWindowsApplicationMenus();
+      await CinterForgeState.initializeApplicationMenus();
 
       const data = await (await fetch('/data/terminal_styles.json', { cache: 'no-store' })).json();
       CinterForgeState.profiles = [
@@ -69,9 +70,10 @@
         data.codeoss,
         { id: 'joshua', name: 'JOSHUA', year: 2026, kind: 'joshua' }
       ].filter(Boolean);
+      const byId = new Map(CinterForgeState.profiles.map(profile => [profile.id, profile]));
+      CinterForgeState.initializeMachineMenus(data, byId);
       const macData = await (await fetch('/data/mac_games.json', { cache: 'no-store' })).json();
       CinterForgeState.macCatalog = new Map((macData.games || []).map(game => [game.command, game]));
-      const byId = new Map(CinterForgeState.profiles.map(profile => [profile.id, profile]));
       const stored = localStorage.getItem('cinterterminal.profile.' + CinterForgeState.platform);
       const initial = stored === 'quadra-650' ? data.defaults[CinterForgeState.platform] : (stored || data.defaults[CinterForgeState.platform]);
       // Normal startup keeps the default Session non-blocking while the
@@ -108,7 +110,7 @@
           // Filtering obsolete tab records must also translate the saved
           // active index; otherwise a different emulator steals the foreground.
           const kept = previous.map((tab, index) => ({ tab, index })).filter(({ tab }) =>
-            tab && (tab.kind === 'server' || tab.kind === 'launcher' &&
+            tab && tab.backend !== 'minecraft' && (tab.kind === 'server' || tab.kind === 'launcher' &&
               ['mac', 'win', 'linux'].includes(tab.backend) ||
               tab.profileId === 'codeoss' || byId.has(tab.profileId) &&
               ['terminal', 'emulator', 'joshua'].includes(tab.kind)));
@@ -121,57 +123,20 @@
           void CinterForgeState.openSession('modern', 'native');
           void CinterForgeState.openServerTab(false); // Live background log, never startup foreground.
         } else {
-          void CinterForgeState.openSession(initialId);
+          let saved;
+          try { saved=JSON.parse(localStorage.getItem(CinterForgeState.layoutKey)||'null'); } catch (_) {}
+          const selected=saved?.tabs?.[saved.active];
+          if (selected?.profileId==='codeoss') {
+            void (async()=>{
+              if(await CinterForgeState.ensureStoryFolders()) await CinterForgeState.openSession('codeoss');
+              if (!CinterForgeState.tabs.some(t=>!t.closed)) await CinterForgeState.openSession(initialId);
+            })();
+          } else void CinterForgeState.openSession(initialId);
         }
       }
       // The JOSHUA welcome is spoken once per Terminal WebView startup,
       // not once per Bash tab, and does not run during native UI acceptance.
       if (!CinterForgeState.acceptUI) playJoshuaWelcome();
-      // Historical categories are four independent menus; don't flatten
-      // Macintosh, BeOS and NeXTSTEP into the existing Terminals list.
-      const menuLists = {
-        terminal: CinterForgeState.$('terminal-menu-list'),
-        macintosh: CinterForgeState.$('macintosh-menu-list'),
-        beos: CinterForgeState.$('beos-menu-list'),
-        nextstep: CinterForgeState.$('nextstep-menu-list')
-      };
-      if (Object.values(menuLists).some(list => !list)) throw new Error('Museum menus missing');
-      Object.values(menuLists).forEach(list => list.replaceChildren());
-      const serverEntry = document.createElement('button');
-      serverEntry.type = 'button';
-      serverEntry.className = 'museum-entry';
-      serverEntry.textContent = 'Server · Live log';
-      CinterForgeState.appendDecorativeIcon(serverEntry, 'server');
-      serverEntry.addEventListener('click', () => {
-        CinterForgeState.titleMenus.forEach(menu => menu.open = false);
-        void window.CinterTerminalNewTab('server');
-      });
-      menuLists.terminal.append(serverEntry);
-      /**
-       * Assign a profile to the terminal, Macintosh, BeOS, or NeXTSTEP menu group.
-       */
-      const groupOf = profile => {
-        if (profile.kind !== 'emulator') return 'terminal';
-        if (profile.id.startsWith('beos-')) return 'beos';
-        if (String(profile.disk || '').startsWith('NeXTSTEP')) return 'nextstep';
-        return 'macintosh';
-      };
-      const displayed = new Set();
-      const publicMachines = new Set(CinterForgeState.uniqueMuseumEmulators(data.emulators || [])
-        .map(profile => profile.id));
-      const available = [
-        ...(data.profiles || []),
-        ...(data.museum || []).map(item => byId.get(item.id)),
-        ...(data.emulators || []),
-        data.codeoss
-      ].filter(Boolean);
-      available.sort((a, b) => (a.year || 0) - (b.year || 0) || a.name.localeCompare(b.name));
-      for (const profile of available) {
-        if (!profile || displayed.has(profile.id) || profile.lagomorph ||
-            (profile.kind === 'emulator' && !publicMachines.has(profile.id))) continue;
-        displayed.add(profile.id);
-        CinterForgeState.addMuseumEntry(menuLists[groupOf(profile)], profile);
-      }
       await CinterForgeState.nativeEvent('ready', { menu: (data.museum || []).length, profile: initialId });
       // Restore saved local Macintosh machines immediately. Only verified
       // Linux/Windows guest Bash and VNC tabs wait for guest readiness.
@@ -202,7 +167,7 @@
   // Original source lines 3276–3281
   setInterval(
     () => {
-      if (document.visibilityState === 'visible' && !CinterForgeState.acceptUI && !CinterForgeState.$('lan-menu')?.open)
+      if (document.visibilityState === 'visible' && !CinterForgeState.acceptUI && !CinterForgeState.codeMenuRoots.get('Machines')?.open)
         void CinterForgeState.refreshLAN().catch(() => { });
     },
     12000);

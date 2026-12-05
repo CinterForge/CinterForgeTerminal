@@ -93,17 +93,29 @@ setInterval(async () => {
     if (document.visibilityState === 'hidden') return;
     try {
       const result = await CinterForgeState.api('/api/code/next');
+      if (result.close) {
+        const tab=CinterForgeState.tabs.find(tab=>!tab.closed && tab.profileId==='codeoss');
+        if(tab) await CinterForgeState.closeTab(tab);
+        await CinterForgeState.refreshStoryMenu();
+        return;
+      }
       if (!result.open) return;
       const existing = CinterForgeState.tabs.find(tab => !tab.closed && tab.profileId === 'codeoss');
       if (existing) {
-        if (result.reload && CinterForgeState.activeTab === existing) {
-          // Theme/workspace changed in a shell: reload the workbench so its
-          // existing IF-derived startup applies the persisted preferences.
-          await CinterForgeState.showComputer(CinterForgeState.profiles.find(profile => profile.id === 'codeoss'));
-        } else {
-          await CinterForgeState.activateTab(existing);
-        }
+        if (result.reload) {
+          // A different project must never reuse the prior workbench's file state.
+          delete CinterForgeState.codeFrame.dataset.loaded;
+          CinterForgeState.codeOwnerId=null;
+          CinterForgeState.codeReady=false;
+          CinterForgeState.codeFrame.src='about:blank';
+          if (CinterForgeState.activeTab === existing) {
+            if (await CinterForgeState.ensureStoryFolders())
+              await CinterForgeState.showComputer(CinterForgeState.profiles.find(profile => profile.id === 'codeoss'));
+            else await CinterForgeState.closeTab(existing);
+          } else await CinterForgeState.activateTab(existing);
+        } else await CinterForgeState.activateTab(existing);
       } else await CinterForgeState.openSession('codeoss');
+      await CinterForgeState.refreshStoryMenu();
     } catch (error) {
       CinterForgeState.notice('Code-OSS: ' + String(error.message || error));
     }
@@ -114,8 +126,10 @@ setInterval(async () => {
     if (CinterForgeState.platform !== 'mac' || document.visibilityState === 'hidden') return;
     try {
       const state = await CinterForgeState.api('/api/ui/html-menus');
-      document.documentElement?.setAttribute?.('data-html-menus', state.show ? 'show' : 'hide');
-    } catch (_) { /* Closing webview or server: keep menus hidden by default. */ }
+      // A missing or malformed response must never hide the default menu bar.
+      if (typeof state?.show === 'boolean')
+        document.documentElement.setAttribute('data-html-menus', state.show ? 'show' : 'hide');
+    } catch (_) { /* Closing webview or server: retain current menu visibility. */ }
   }, 1000);
 
   // Original source lines 3131–3140

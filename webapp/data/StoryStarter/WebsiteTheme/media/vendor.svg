@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
+  <rect width="160" height="160" rx="16" fill="#7e2935"/>
+  <circle cx="80" cy="50" r="24" fill="#efd3b2"/><path d="M31 125q0-48 49-48t49 48" fill="#f7ede3"/><path d="M52 43l6-20h44l6 20zM70 83l10 8 10-8v19l-10-8-10 8z" fill="#d8b66f"/>
+  <text x="80" y="146" fill="white" text-anchor="middle" font-family="sans-serif" font-size="11">POPCORN VENDOR</text>
+</svg>

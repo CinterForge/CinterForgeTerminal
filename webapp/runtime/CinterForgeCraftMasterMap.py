@@ -21,6 +21,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import re
 import secrets
 import threading
+import time
+import sys
+import hashlib
 import uuid
 from pathlib import Path
 from urllib.parse import unquote, quote, urlsplit, parse_qs
@@ -28,7 +31,8 @@ from urllib.parse import unquote, quote, urlsplit, parse_qs
 from runtime.CinterForgeHTTPAuthorization import CinterForgeHTTPAuthorization
 
 
-MAP_HTTP_PORT = 20330
+MAP_HTTP_PORT = 20331
+CRAFTMASTER_ADMIN_URL = "http://127.0.0.1:20330/admin/"
 MAX_VISIBLE_MAPS = 16
 MAX_MAP_ASSET_BYTES = 8 * 1024 * 1024
 
@@ -208,14 +212,161 @@ def map_progress(server, map_id: str) -> dict:
         return {'phase': state['phase'], 'message': state['message'], 'name': state['name']}
 
 
-def open_world_report(server) -> dict:
-    """Reuse the existing iframe-tab command queue for the Bedrock report."""
-    if server.bedrock is None:
-        raise RuntimeError(server.bedrock_error or 'Bedrock is unavailable')
-    request = {'kind': 'bedrock-report', 'url': '/bedrock-report/index.html'}
+def management_request(path, payload=None, *, optional=False):
+    """Call the existing local CraftMaster management service, not a second owner.
+
+    A refused connection permits legacy direct CLI operations. A responding
+    but incompatible service is an error, never a reason to start another host.
+    """
+    from http.client import HTTPConnection
+    connection = HTTPConnection('127.0.0.1', 20330, timeout=3 if payload is None else 1800)
+    try:
+        if payload is None:
+            connection.request('GET', path)
+        else:
+            connection.request('POST', path, json.dumps(payload), {
+                'Content-Type': 'application/json', 'Origin': 'http://127.0.0.1:20330'})
+        response = connection.getresponse()
+        raw = response.read(8 * 1024 * 1024)
+        try:
+            result = json.loads(raw)
+        except (ValueError, UnicodeError) as error:
+            raise RuntimeError('Port 20330 is not the CraftMaster management API.') from error
+        if not isinstance(result, dict):
+            raise RuntimeError('Invalid CraftMaster management response.')
+        if response.status != 200:
+            raise RuntimeError(result.get('error') or 'CraftMaster management request failed: ' + str(response.status))
+        if not isinstance(result, dict) or (payload is None and not result.get('owner_access')):
+            raise RuntimeError('CraftMaster Admin Console is not available to this local owner.')
+        return result
+    except ConnectionRefusedError:
+        if optional:
+            return None
+        raise RuntimeError('CraftMaster Admin is not running; type craftmaster to open it.') from None
+    finally:
+        connection.close()
+
+
+def _admin_ready():
+    """Only reuse the canonical local service; never replace another listener."""
+    from http.client import HTTPConnection
+    connection = HTTPConnection('127.0.0.1', 20330, timeout=3)
+    try:
+        connection.request('GET', '/admin/')
+        response = connection.getresponse()
+        page = response.read(1024 * 1024)
+        if response.status != 200 or b'data-hosted data-management' not in page:
+            raise RuntimeError('Port 20330 is not serving the CraftMaster Admin Console.')
+        return True
+    except ConnectionRefusedError:
+        return False
+    finally:
+        connection.close()
+
+
+def _launch_management(server):
+    """Launch the CraftMaster-owned installed controller, not its authoring CLI."""
+    manager = server.bedrock
+    if manager is None or manager.steamapps is None:
+        raise RuntimeError('Installed CraftMaster server state is unavailable.')
+    _, data = manager._craftmaster_cli()
+    package = data.parent
+    manifest = json.loads((package / 'manifest.json').read_text('utf-8'))['files']
+    controller = data / 'management.py'
+    members = {'data/management.py', 'data/__init__.py', 'data/lifecycle/__init__.py',
+               'data/lifecycle/driver.py', 'data/lifecycle/minecraft_data.py',
+               'data/lifecycle/story_sessions.py', 'data/lifecycle/server_logs.py'}
+    if not members <= manifest.keys():
+        raise RuntimeError('Installed CraftMaster is missing its Admin launcher. Install the updated CraftMaster/Terminal package.')
+    # Verify executable Python code against the already-built package receipt.
+    # Do not rehash Story content, assets, or live saves to start management.
+    for name, expected in manifest.items():
+        if not name.startswith('data/') or not name.endswith('.py'):
+            continue
+        if not all(part not in ('', '.', '..') for part in name.split('/')) or '\\' in name or ':' in name:
+            raise RuntimeError('Unsafe CraftMaster controller member: ' + name)
+        path = package / name
+        if not path.is_file() or any(p.is_symlink() for p in (path, *path.parents)) or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise RuntimeError('Installed CraftMaster controller member differs: ' + name)
+    # The actual app owns the server state; no repository/Builds access is required.
+    state = server.mutable_builds
+    logs = manager.steamapps / 'common/CinterForge/Logs/CinterForgeCraftMaster'
+    if any(p.is_symlink() for p in (logs, *logs.parents)):
+        raise RuntimeError('Unsafe CraftMaster management log path')
+    logs.mkdir(parents=True, exist_ok=True)
+    path = logs / ('terminal-management-' + uuid.uuid4().hex + '.log')
+    env = {key: value for key, value in os.environ.items() if not key.startswith('PYTHON')}
+    env['HOME'] = str(manager._login_home())
+    # A direct Java/Bedrock Terminal session must not be displaced by management.
+    from runtime import CinterForgeSessions as sessions
+    with server.sessions_lock:
+        if any(getattr(item, 'kind', None) == 'java' and sessions._terminal_process_exit_code(item.process) is None
+               for item in server.sessions.values()):
+            raise RuntimeError('Stop the existing Java Terminal session before opening CraftMaster Admin.')
+    if manager.status().get('running'):
+        raise RuntimeError('Stop the existing Bedrock Terminal session before opening CraftMaster Admin.')
+    with path.open('xb') as log:
+        process = subprocess.Popen([sys.executable, '-I', '-B', str(controller),
+            '--state', str(state), '--servers', str(manager.root.parent),
+            '--java-saves', str(manager._java_saves_destination())], cwd=package, env=env,
+            stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
+            start_new_session=(os.name != 'nt'))
+    server.craftmaster_admin_process = process
+    server.craftmaster_admin_log = path
+    server.log_event('Starting installed CraftMaster Admin: ' + str(path))
+    return process
+
+
+def ensure_management(server):
+    """Start on demand and wait for the actual HTTP console, not a queued tab."""
+    with server.craftmaster_admin_lock:
+        if getattr(server, '_stopping', False):
+            raise RuntimeError('Terminal is shutting down.')
+        if _admin_ready():
+            return
+        process = server.craftmaster_admin_process
+        if process is None or process.poll() is not None:
+            if process is not None and process.stdin is not None:
+                process.stdin.close()
+            process = _launch_management(server)
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            if getattr(server, '_stopping', False):
+                raise RuntimeError('Terminal is shutting down.')
+            if _admin_ready():
+                return
+            if process.poll() is not None:
+                raise RuntimeError('CraftMaster Admin exited before startup; see ' + str(server.craftmaster_admin_log))
+            time.sleep(.25)
+        raise RuntimeError('CraftMaster Admin did not become ready; see ' + str(server.craftmaster_admin_log))
+
+
+def stop_owned_management(server):
+    """Close only our private lifetime pipe. Leave externally started services alone."""
+    with server.craftmaster_admin_lock:
+        process = server.craftmaster_admin_process
+        if process is not None and process.stdin is not None:
+            process.stdin.close()
+        server.craftmaster_admin_process = None
+    # The controller uses its existing graceful stop/save sequence on EOF.
+    # Never kill a Minecraft process that is still saving.
+    if process is not None:
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            server.log_event('CraftMaster is finishing its graceful shutdown.')
+
+
+def open_world_report(server, *, project=None) -> dict:
+    """Open the actual CraftMaster Admin Console, never a Terminal report clone."""
+    ensure_management(server)
+    request = {'kind': 'craftmaster-admin', 'url': CRAFTMASTER_ADMIN_URL, 'request_id': uuid.uuid4().hex}
+    if project is not None:
+        request['story'] = project.name
+        request['project'] = str(project)
     with server.asset_actions_lock:
         server.asset_actions = type(server.asset_actions)(
-            row for row in server.asset_actions if row['kind'] != 'bedrock-report')
+            row for row in server.asset_actions if row['kind'] not in ('bedrock-report', 'craftmaster-admin'))
         server.asset_actions.append(request)
     return request
 
@@ -724,3 +875,86 @@ class CraftMasterMapHTTPServer(ThreadingHTTPServer):
         # Share authorization and map registry with the primary app owner.
         # The restricted handler never calls the full Terminal HTTP dispatcher.
         return getattr(self.owner, name)
+
+
+# Code preview of existing packed/loose pyramids. Reuse the verified CraftMaster
+# renderer; this read-only route never opens world saves or starts conversion.
+def code_zoomify_file(workspace, uri_path):
+    if any(p.startswith('.') for p in uri_path.split('/') if p):
+        raise ValueError('Hidden map path')
+    target = workspace._path(uri_path)
+    if target is None:
+        raise ValueError('Select a Zoomify file')
+    if target.is_file() and target.suffix.lower() == '.pff':
+        return target, 'pff'
+    if target.name == 'ImageProperties.xml':
+        target = target.parent
+    index = target / 'ImageProperties.xml'
+    if target.is_dir() and index.is_file() and not index.is_symlink():
+        return target, 'zfy'
+    raise FileNotFoundError('Zoomify map unavailable')
+
+
+def serve_code_zoomify(handler, path):
+    prefix = '/code/zoomify/'
+    if not path.startswith(prefix):
+        return False
+    if not handler._code_authorized():
+        handler.send_error(403); return True
+    route = path[len(prefix):]
+    try:
+        workspace = handler.server.code_workspace
+        if route == 'index.html':
+            uri = parse_qs(urlsplit(handler.path).query).get('path', [''])[0]
+            target, kind = code_zoomify_file(workspace, uri)
+            if kind == 'zfy' and uri.endswith('/ImageProperties.xml'):
+                uri = uri.rsplit('/', 1)[0]
+            url = prefix + kind + '/' + quote(uri, safe='')
+            page = ('<!doctype html><html><head><meta charset="utf-8"><title>Zoomify</title>'
+                    '<link rel="stylesheet" href="/codeoss/extensions/cinterforge-if/Preview.css">'
+                    '</head><body class="cinterforge-layout-preview cf-zoomify-page"><canvas data-' + kind + '="' + html.escape(url, quote=True) +
+                    '"></canvas><div id="status">Loading map…</div><script src="renderer.js"></script></body></html>')
+            body = page.encode('utf-8')
+            handler.send_response(200)
+            handler.send_header('Content-Type','text/html; charset=utf-8')
+            handler.send_header('Content-Length',str(len(body)))
+            handler.send_header('Cache-Control','no-store')
+            handler.send_header('X-Content-Type-Options','nosniff')
+            handler.send_header('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'")
+            handler.end_headers(); handler.wfile.write(body)
+        elif route == 'renderer.js':
+            _, data = handler.server.bedrock._craftmaster_cli()
+            renderer = (data / 'zoomify-viewer.min.js').read_bytes()
+            init = b'''\n(()=>{const canvas=document.querySelector('canvas'),status=document.getElementById('status');const map=CinterForgeMap.create({canvas,pff:canvas.dataset.pff,zfy:canvas.dataset.zfy,onStatus:t=>status.textContent=t});map.initialize().catch(e=>status.textContent=e.message);canvas.addEventListener('pointermove',e=>{const p=map.screenToImage(e.offsetX,e.offsetY);status.textContent=`Image X ${Math.floor(p[0])} Y ${Math.floor(p[1])} | ${Math.round(map.viewport().scale*100)}%`;});canvas.addEventListener('dblclick',()=>map.fit());})();\n'''
+            handler._send(200,renderer+init,'application/javascript')
+        elif route.startswith('pff/'):
+            target, kind = code_zoomify_file(workspace, unquote(route[4:]))
+            if kind != 'pff': raise ValueError('Expected PFF')
+            with target.open('rb') as stream:
+                size = os.fstat(stream.fileno()).st_size
+                match = re.fullmatch(r'bytes=(\d+)-(\d+)',handler.headers.get('Range',''))
+                if not match or not 0 <= int(match[1]) <= int(match[2]) < size or int(match[2])-int(match[1])+1 > 64*1024*1024:
+                    handler.send_response(416); handler.send_header('Content-Range',f'bytes */{size}');handler.send_header('Content-Length','0');handler.end_headers();return True
+                start,end = map(int,match.groups())
+                handler.send_response(206);handler.send_header('Content-Type','application/octet-stream');handler.send_header('X-Content-Type-Options','nosniff');handler.send_header('Cache-Control','no-store');handler.send_header('Accept-Ranges','bytes');handler.send_header('Content-Range',f'bytes {start}-{end}/{size}');handler.send_header('Content-Length',str(end-start+1));handler.end_headers()
+                stream.seek(start); remaining=end-start+1
+                while remaining:
+                    chunk=stream.read(min(remaining,1024*1024))
+                    if not chunk: break
+                    handler.wfile.write(chunk);remaining-=len(chunk)
+        elif route.startswith('zfy/'):
+            root, sep, relative = route[4:].partition('/')
+            target,kind = code_zoomify_file(workspace,unquote(root))
+            if kind != 'zfy' or not sep or not (relative == 'ImageProperties.xml' or re.fullmatch(r'TileGroup\d+/\d+-\d+-\d+\.(png|jpg|jpeg)',relative)):
+                raise ValueError('Invalid map tile')
+            file=target / relative
+            if not file.is_file() or file.resolve()!=file or file.stat().st_size>MAX_MAP_ASSET_BYTES:
+                raise FileNotFoundError('Map tile unavailable')
+            handler._send(200,file.read_bytes(),mimetypes.guess_type(file.name)[0] or 'application/octet-stream')
+        else:
+            handler.send_error(404)
+    except (BrokenPipeError,ConnectionResetError):
+        pass
+    except (OSError,ValueError,RuntimeError,AttributeError,IndexError):
+        handler.send_error(404)
+    return True

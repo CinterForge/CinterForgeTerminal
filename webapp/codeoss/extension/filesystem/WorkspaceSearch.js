@@ -79,7 +79,7 @@
             if (
                 name === 'node_modules' ||
                 name === '.git' ||
-                name === '.DS_Store'
+                name === '.DS_Store' || name === '__MACOSX' || name.startsWith('._')
             ) {
                 continue;
             }
@@ -124,9 +124,7 @@
                             token
                         ) {
                             const results = [];
-                            const root = vscode.Uri.parse(
-                                'cinterforge:/'
-                            );
+                            const root = options?.folder || vscode.Uri.parse('cinterforge:/');
 
                             const maxResults = Number(
                                 options?.maxResults || 10000
@@ -191,9 +189,7 @@
                             )
                         );
 
-                        const root = vscode.Uri.parse(
-                            'cinterforge:/'
-                        );
+                        const root = options?.folder || vscode.Uri.parse('cinterforge:/');
 
                         const source = String(
                             query?.pattern || ''

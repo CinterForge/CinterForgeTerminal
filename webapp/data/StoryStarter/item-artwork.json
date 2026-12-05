@@ -1,0 +1,25 @@
+{
+  "schema": "cinterforge.craftu.item-artwork.v1",
+  "records": {
+    "gold-coin": {
+      "name": "Gold Coin",
+      "kind": "story item",
+      "minecraft_id": "cinter:gold_coin",
+      "texture": "java_object_resources/assets/cinterforge/textures/item/story/gold_coin.png",
+      "java_model": "cinterforge:story/gold_coin",
+      "java_item": "minecraft:gold_nugget",
+      "bedrock_item": "cinter:gold_coin",
+      "bedrock_icon": "cinter_story_gold_coin"
+    },
+    "popcorn": {
+      "name": "Popcorn",
+      "kind": "story item",
+      "minecraft_id": "cinter:popcorn",
+      "texture": "java_object_resources/assets/cinterforge/textures/item/story/popcorn.png",
+      "java_model": "cinterforge:story/popcorn",
+      "java_item": "minecraft:paper",
+      "bedrock_item": "cinter:popcorn",
+      "bedrock_icon": "cinter_story_popcorn"
+    }
+  }
+}

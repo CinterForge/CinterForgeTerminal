@@ -124,6 +124,7 @@ CinterForgeState.openSession = async function openSession(profileId, backend = '
     // The museum, typed `code`, restored layouts and native menus all go
     // through this single readiness gate. A saved Code-OSS tab must never
     // load guest PTYs while the VM is still connecting.
+    if (profileId === 'codeoss' && !await CinterForgeState.ensureStoryFolders()) return;
     if (profileId === 'codeoss' && !CinterForgeState.terminalActionEnabled('code') &&
         !await CinterForgeState.requestDevTools('code')) return;
     if ((backend === 'linux' || backend === 'win') && !CinterForgeState.terminalActionEnabled(backend) &&
@@ -256,6 +257,7 @@ CinterForgeState.openSession = async function openSession(profileId, backend = '
     } finally {
       CinterForgeState.waiting = false;
       CinterForgeState.renderTabs();
+      CinterForgeState.saveTerminalLayout();
       const next = CinterForgeState.queuedSessionOpens.shift();
       if (next) void CinterForgeState.openSession(next.profileId, next.backend).then(next.resolve, next.reject);
     }

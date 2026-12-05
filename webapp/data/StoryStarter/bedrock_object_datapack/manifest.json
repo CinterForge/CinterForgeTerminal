@@ -1,0 +1,39 @@
+{
+  "format_version": 2,
+  "header": {
+    "name": "CinterForge Story Behavior",
+    "description": "Story-owned item resources",
+    "uuid": "9556a5d2-9ac2-58e3-a524-bd3ba943af4b",
+    "version": [
+      1,
+      0,
+      0
+    ],
+    "min_engine_version": [
+      1,
+      21,
+      100
+    ]
+  },
+  "modules": [
+    {
+      "type": "data",
+      "uuid": "c72f20fb-4275-5d70-89d9-bbefb1cbdded",
+      "version": [
+        1,
+        0,
+        0
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "uuid": "c60e2126-aff9-5946-8ae7-7dbad811a362",
+      "version": [
+        1,
+        0,
+        0
+      ]
+    }
+  ]
+}

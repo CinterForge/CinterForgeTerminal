@@ -1,0 +1,558 @@
+[
+  {
+    "name": "File",
+    "items": [
+      {
+        "title": "Open Folder…",
+        "action": "code:cinterforge.openFolder",
+        "enabled": true
+      },
+      {
+        "title": "Open Workspace…",
+        "action": "code:cinterforge.openWorkspace",
+        "enabled": true
+      },
+      {
+        "separator": true
+      },
+      {
+        "title": "Save",
+        "action": "code:workbench.action.files.save",
+        "enabled": true
+      },
+      {
+        "title": "Save All",
+        "action": "code:workbench.action.files.saveAll",
+        "enabled": true
+      },
+      {
+        "title": "Close Editor",
+        "action": "code:workbench.action.closeActiveEditor",
+        "enabled": true
+      },
+      {
+        "separator": true
+      },
+      {
+        "title": "Relaunch CinterForge Terminal",
+        "action": "app:relaunch",
+        "enabled": true
+      },
+      {
+        "title": "Quit CinterForge Terminal",
+        "action": "app:quit",
+        "enabled": true
+      }
+    ]
+  },
+  {
+    "name": "Edit",
+    "items": [
+      {
+        "title": "Undo",
+        "action": "code:undo",
+        "enabled": true
+      },
+      {
+        "title": "Redo",
+        "action": "code:redo",
+        "enabled": true
+      },
+      {
+        "separator": true
+      },
+      {
+        "title": "Cut",
+        "action": "code:editor.action.clipboardCutAction",
+        "enabled": true
+      },
+      {
+        "title": "Copy",
+        "action": "edit:copy",
+        "enabled": true
+      },
+      {
+        "title": "Paste",
+        "action": "edit:paste",
+        "enabled": true
+      },
+      {
+        "title": "Select All",
+        "action": "code:editor.action.selectAll",
+        "enabled": true
+      },
+      {
+        "separator": true
+      },
+      {
+        "title": "Find",
+        "action": "code:actions.find",
+        "enabled": true
+      },
+      {
+        "title": "Replace",
+        "action": "code:editor.action.startFindReplaceAction",
+        "enabled": true
+      }
+    ]
+  },
+  {
+    "name": "Selection",
+    "items": [
+      {
+        "title": "Select All",
+        "action": "code:editor.action.selectAll",
+        "enabled": true
+      },
+      {
+        "title": "Expand Selection",
+        "action": "code:editor.action.smartSelect.expand",
+        "enabled": true
+      },
+      {
+        "title": "Shrink Selection",
+        "action": "code:editor.action.smartSelect.shrink",
+        "enabled": true
+      },
+      {
+        "title": "Add Cursor Above",
+        "action": "code:editor.action.insertCursorAbove",
+        "enabled": true
+      },
+      {
+        "title": "Add Cursor Below",
+        "action": "code:editor.action.insertCursorBelow",
+        "enabled": true
+      }
+    ]
+  },
+  {
+    "name": "View",
+    "items": [
+      {
+        "title": "Explorer",
+        "action": "code:workbench.view.explorer",
+        "enabled": true
+      },
+      {
+        "title": "Search",
+        "action": "code:workbench.view.search",
+        "enabled": true
+      },
+      {
+        "title": "Extensions",
+        "action": "code:workbench.view.extensions",
+        "enabled": true
+      },
+      {
+        "separator": true
+      },
+      {
+        "title": "Command Palette…",
+        "action": "code:workbench.action.showCommands",
+        "enabled": true
+      },
+      {
+        "title": "Toggle Panel",
+        "action": "code:workbench.action.togglePanel",
+        "enabled": true
+      },
+      {
+        "title": "Toggle Sidebar",
+        "action": "code:workbench.action.toggleSidebarVisibility",
+        "enabled": true
+      },
+      {
+        "title": "Toggle Color Theme",
+        "action": "code:cinterforge.toggleColorTheme",
+        "enabled": true
+      }
+    ]
+  },
+  {
+    "name": "Terminal",
+    "items": [
+      {
+        "title": "New CinterForge Code Terminal",
+        "action": "terminal:code",
+        "enabled": true
+      },
+      {
+        "title": "New Mac Bash",
+        "action": "terminal:mac",
+        "enabled": true
+      },
+      {
+        "title": "Open Linux Bash in Code-OSS",
+        "action": "terminal:linux",
+        "enabled": false
+      },
+      {
+        "title": "Open Windows Bash in Code-OSS",
+        "action": "terminal:win",
+        "enabled": false
+      },
+      {
+        "title": "Mac Launcher",
+        "action": "terminal:launcher:mac",
+        "enabled": true
+      },
+      {
+        "title": "Windows Launcher",
+        "action": "terminal:launcher:win",
+        "enabled": false
+      },
+      {
+        "title": "Linux Launcher",
+        "action": "terminal:launcher:linux",
+        "enabled": false
+      },
+      {
+        "title": "New Server Log Terminal",
+        "action": "terminal:server",
+        "enabled": true
+      },
+      {
+        "title": "New Z-Machine Terminal",
+        "action": "terminal:if",
+        "enabled": true
+      },
+      {
+        "title": "New Minecraft Terminal",
+        "action": "terminal:minecraft",
+        "enabled": false
+      },
+      {
+        "separator": true
+      },
+      {
+        "title": "Open Logs Folder",
+        "action": "app:open-logs",
+        "enabled": true
+      }
+    ]
+  },
+  {
+    "name": "Story",
+    "items": [
+      {
+        "title": "New Project…",
+        "action": "command:story new",
+        "enabled": false
+      },
+      {
+        "title": "Open…",
+        "action": "command:story open",
+        "enabled": false
+      },
+      {
+        "title": "Open Recent",
+        "action": "story recent",
+        "enabled": false,
+        "children": [
+          {
+            "title": "No Recent Stories",
+            "action": "command:story recent",
+            "enabled": false
+          }
+        ]
+      },
+      {
+        "title": "Close",
+        "action": "command:story close",
+        "enabled": false
+      },
+      {
+        "separator": true
+      },
+      {
+        "title": "Bind World…",
+        "action": "command:story attach",
+        "enabled": false
+      },
+      {
+        "separator": true
+      },
+      {
+        "title": "Build",
+        "action": "command:story build",
+        "enabled": false
+      },
+      {
+        "title": "Launch Java",
+        "action": "command:story launch java",
+        "enabled": false
+      },
+      {
+        "title": "Stop Java",
+        "action": "command:story stop java",
+        "enabled": false
+      },
+      {
+        "title": "Convert to Bedrock",
+        "action": "command:story convert",
+        "enabled": false
+      },
+      {
+        "title": "Launch Bedrock",
+        "action": "command:story launch bedrock",
+        "enabled": false
+      },
+      {
+        "separator": true
+      },
+      {
+        "title": "Projects Folder…",
+        "action": "command:story folders projects",
+        "enabled": true
+      },
+      {
+        "title": "Assets Folder…",
+        "action": "command:story folders assets",
+        "enabled": true
+      }
+    ]
+  },
+  {
+    "name": "Services",
+    "items": [
+      {
+        "title": "Import Asset…",
+        "action": "command:assets import",
+        "enabled": false
+      },
+      {
+        "separator": true
+      },
+      {
+        "title": "Download All",
+        "action": "command:services setup all",
+        "enabled": false,
+        "key": "d"
+      },
+      {
+        "title": "Upload All",
+        "action": "command:services publish all",
+        "enabled": false,
+        "key": "u"
+      },
+      {
+        "separator": true
+      },
+      {
+        "title": "Download",
+        "action": "services setup",
+        "enabled": false,
+        "children": [
+          {
+            "title": "Assets",
+            "action": "command:assets setup",
+            "enabled": false
+          },
+          {
+            "title": "Stories",
+            "action": "command:stories setup",
+            "enabled": false
+          },
+          {
+            "title": "Worlds",
+            "action": "command:worlds setup",
+            "enabled": false
+          }
+        ]
+      },
+      {
+        "title": "Upload",
+        "action": "services publish",
+        "enabled": false,
+        "children": [
+          {
+            "title": "Assets",
+            "action": "command:assets publish",
+            "enabled": false
+          },
+          {
+            "title": "Stories",
+            "action": "command:stories publish",
+            "enabled": false
+          },
+          {
+            "title": "Worlds",
+            "action": "command:worlds publish",
+            "enabled": false
+          }
+        ]
+      },
+      {
+        "separator": true
+      },
+      {
+        "title": "Download Source",
+        "action": "services source",
+        "enabled": false,
+        "children": [
+          {
+            "title": "Internal",
+            "action": "command:services source internal",
+            "enabled": false
+          },
+          {
+            "title": "Beta",
+            "action": "command:services source beta",
+            "enabled": false
+          },
+          {
+            "title": "Release",
+            "action": "command:services source release",
+            "enabled": false
+          },
+          {
+            "separator": true
+          },
+          {
+            "title": "No Servers Configured",
+            "action": "command:services source",
+            "enabled": false
+          }
+        ]
+      },
+      {
+        "title": "Upload Destinations",
+        "action": "services destinations",
+        "enabled": false,
+        "children": [
+          {
+            "title": "Internal",
+            "action": "command:services destinations internal",
+            "enabled": false
+          },
+          {
+            "title": "Beta",
+            "action": "command:services destinations beta",
+            "enabled": false
+          },
+          {
+            "title": "Release",
+            "action": "command:services destinations release",
+            "enabled": false
+          },
+          {
+            "separator": true
+          },
+          {
+            "title": "No Servers Configured",
+            "action": "command:services destinations",
+            "enabled": false
+          }
+        ]
+      },
+      {
+        "title": "Deploy",
+        "action": "deploy",
+        "enabled": false,
+        "children": [
+          {
+            "title": "All Selected Servers",
+            "action": "command:deploy",
+            "enabled": false
+          }
+        ]
+      },
+      {
+        "separator": true
+      },
+      {
+        "title": "Configure",
+        "action": "services configure",
+        "enabled": true,
+        "children": [
+          {
+            "title": "Cloudflare…",
+            "action": "command:services configure cloudflare",
+            "enabled": true
+          },
+          {
+            "separator": true
+          },
+          {
+            "title": "Add Server…",
+            "action": "command:services server add",
+            "enabled": true
+          },
+          {
+            "title": "Edit Server…",
+            "action": "command:services server edit",
+            "enabled": true
+          },
+          {
+            "title": "Remove Server…",
+            "action": "command:services server remove",
+            "enabled": true
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Machines",
+    "items": [
+      {
+        "title": "Terminals",
+        "action": "machines:terminal",
+        "enabled": true,
+        "children": [
+          {
+            "title": "Server · Live log",
+            "action": "terminal:server",
+            "enabled": true
+          }
+        ]
+      },
+      {
+        "title": "Macintosh",
+        "action": "machines:macintosh",
+        "enabled": true,
+        "children": []
+      },
+      {
+        "title": "BeOS",
+        "action": "machines:beos",
+        "enabled": true,
+        "children": []
+      },
+      {
+        "title": "NeXTSTEP",
+        "action": "machines:nextstep",
+        "enabled": true,
+        "children": []
+      },
+      {
+        "title": "LAN",
+        "action": "machines:lan",
+        "enabled": true,
+        "children": [
+          {
+            "title": "Connect…",
+            "action": "lan:manual",
+            "enabled": true
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "Help",
+    "items": [
+      {
+        "title": "Show All Commands",
+        "action": "code:workbench.action.showCommands",
+        "enabled": true
+      },
+      {
+        "title": "Terminal Help",
+        "action": "app:help",
+        "enabled": true
+      }
+    ]
+  }
+]

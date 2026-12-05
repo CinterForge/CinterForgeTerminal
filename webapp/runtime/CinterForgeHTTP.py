@@ -81,7 +81,15 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
         self.builds = builds
         self.mutable_builds = _CinterForgeSessions._terminal_mutable_root(builds)
         self.system = _CinterForgeSessions.target_platform()
-        self.code_workspace = CinterForgeCodeWorkspace(self.mutable_builds, system=self.system)
+        from runtime.CinterForgeStoryFolders import lobby_stage
+        starter = lobby_stage(builds, _CinterForgeSettings.ASSETS, self.system)
+        documentation = _CinterForgeSettings.ASSETS / 'data/Documentation'
+        # A source checkout uses the same authored documentation; installed apps
+        # read only the staged copy and never need the source repository.
+        if not documentation.is_dir():
+            documentation = _CinterForgeSettings.ASSETS.parent / 'docs/Documentation'
+        self.code_workspace = CinterForgeCodeWorkspace(self.mutable_builds, system=self.system,
+                                                       starter_stage=starter, documentation=documentation)
         self.code_sessions = {}  # Code-OSS terminal name -> real host Session or Server Log cursor
         # App-owned Bash PTYs survive Code-OSS tab close/reopen. Exactly one
         # Linux and one Windows process; only this owner may close them.
@@ -113,6 +121,9 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
         self.bedrock_terminal_lock = threading.RLock()
         self.bedrock_terminal_requests = deque()
         # Browser map tabs are read-only views of the existing CraftMaster ZFY cache.
+        self.craftmaster_admin_lock = threading.RLock()
+        self.craftmaster_admin_process = None
+        self.craftmaster_admin_log = None
         self.craftmaster_map_lock = threading.RLock()
         self.craftmaster_map_requests = deque()
         self.craftmaster_maps = {}
@@ -165,6 +176,8 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
             self.bedrock_error = str(exc)
             print('[CinterForgeTerminal] Bedrock unavailable: ' + self.bedrock_error,
                   file=sys.stderr, flush=True)
+        from runtime.CinterForgeJava import story_world_command
+        self.code_workspace.story_world_command = lambda action, project, world: story_world_command(self, action, project, world)
         # Bind the reserved port before creating the persistent Server log.
         # Retrying after Xcode Stop must not create a new log file per failed bind.
         super().__init__((('0.0.0.0', _CinterForgeAuthentication.LAN_HTTP_PORT) if lan else ('127.0.0.1', 0)), CinterForgeHTTPRequestHandler)
@@ -250,6 +263,8 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
             _CinterForgeGuestShells._close_owned_guest_shells(self)
             self.sessions.clear()
             self.code_workspace.close()
+            from runtime.CinterForgeCraftMasterMap import stop_owned_management
+            stop_owned_management(self)
             # Guest VM is application-owned, not HTTP-reload-owned.
             if self.bedrock is not None:
                 self.bedrock.stop()

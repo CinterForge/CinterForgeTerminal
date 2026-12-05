@@ -16,6 +16,12 @@
 .cf-card--game{background-image:url('../cards/GameCard.png')!important}
 .cf-card--asset{background-image:url('../cards/AssetCard.png')!important}
 .cf-card--world{background-image:url('../cards/WorldCard.png')!important}
+.cf-card--person{background-image:url('../cards/PersonCard.png')!important}
+.cf-card--place{background-image:url('../cards/PlaceCard.png')!important}
+.cf-card--thing{background-image:url('../cards/ThingCard.png')!important}
+.cf-card--story{background-image:url('../cards/StoryCard.png')!important}
+.cf-card--person .cf-card__details,.cf-card--place .cf-card__details,.cf-card--thing .cf-card__details,.cf-card--story .cf-card__details,
+.cf-card--person .cf-card__details :is(strong,small),.cf-card--place .cf-card__details :is(strong,small),.cf-card--thing .cf-card__details :is(strong,small),.cf-card--story .cf-card__details :is(strong,small){color:#112432!important}
 .cf-card__media{
   position:absolute!important;left:12%!important;top:15.5%!important;
   width:76%!important;height:49.5%!important;
