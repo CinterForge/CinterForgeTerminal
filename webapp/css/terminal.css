@@ -736,6 +736,8 @@ a {
 .craftmaster-map-controls { display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 12px;background:#172639;color:#dceef8;font:12px system-ui; }
 .craftmaster-map-controls button {background:#30516e;border:1px solid #7095b7;color:#fff;padding:5px 8px;border-radius:5px;cursor:pointer}
 .craftmaster-map-controls button:disabled {opacity:.55;cursor:default}
+.terminal-tabs .craftmaster-map-controls {padding:0;gap:2px;flex-wrap:nowrap;flex-shrink:0;background:transparent;margin-left:6px}
+.terminal-tabs .craftmaster-map-controls button {padding:2px 8px;font-size:inherit;line-height:1.2}
 
 /* Museum gallery: actual terminal palettes first, then the existing
    Macintosh, BeOS and NeXTSTEP emulators. The scroll container, not the grid,

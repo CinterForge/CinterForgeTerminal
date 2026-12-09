@@ -286,7 +286,7 @@ def _smoke_linuxkit_bedrock(builds: Path, arch: str) -> dict:
             data.get('status') != 'passed' or
             data.get('test') != 'real-official-bedrock-rosetta-nethernet-console-stop'):
         raise RuntimeError(f'LinuxKit Bedrock execution receipt is not accepted: {path}')
-    guest = builds / 'CinterForgeTerminal/Dependencies/LinuxKit/mac' / arch
+    guest = builds / 'CinterForgeServer/Dependencies/LinuxKit/mac' / arch
     components = {'cinter-bds-kernel', 'cinter-bds-initrd.img',
                   'cinter-bds-cmdline', 'CinterBDSVM'}
     hashes = data.get('bootstrap_sha256')
@@ -525,7 +525,7 @@ def bundle_target(builds: Path, system: str, arch: str) -> Path:
             # CinterForgeTerminal's macOS Bedrock guest is deployed independently
             # from the licensed Bedrock server. Include the complete staged
             # LinuxKit guest closure, not a path back into CFOS source.
-            guest = builds / 'CinterForgeTerminal/Dependencies/LinuxKit/mac' / arch
+            guest = builds / 'CinterForgeServer/Dependencies/LinuxKit/mac' / arch
             _stage_copy(guest, candidate / 'LinuxKit')
         relocated = _smoke_copied_runtime(builds, candidate, system, arch, data)
         manifest = {'schema': SCHEMA, 'platform': system, 'arch': arch, 'release': RELEASE,

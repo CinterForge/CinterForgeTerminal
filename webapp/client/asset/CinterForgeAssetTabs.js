@@ -181,13 +181,14 @@
     frame.hidden = true;
     // Keep navigation outside the cross-origin page so it survives Atlas and
     // Story website navigation. History belongs to this tab, never Terminal.
-    let surface=frame, adminNavigate=null;
+    let surface=frame, adminNavigate=null, adminNavControls=null;
     if (admin) {
       const shell=document.createElement('div');
       shell.className='craftmaster-map-shell';shell.hidden=true;
       const controls=document.createElement('div');controls.className='craftmaster-map-controls';
       const back=document.createElement('button'),forward=document.createElement('button');
-      back.type=forward.type='button';back.textContent='‹ Back';forward.textContent='Forward ›';
+      back.type=forward.type='button';back.textContent='‹';forward.textContent='›';
+      back.title='CraftMaster Back';forward.title='CraftMaster Forward';
       back.setAttribute('aria-label','CraftMaster Back');forward.setAttribute('aria-label','CraftMaster Forward');
       const history=[];let index=-1;
       const update=()=>{back.disabled=index<=0;forward.disabled=index>=history.length-1;};
@@ -199,14 +200,14 @@
       };
       back.onclick=()=>{if(index>0){index--;show();}};
       forward.onclick=()=>{if(index+1<history.length){index++;show();}};
-      update();controls.append(back,forward);shell.append(controls,frame);frame.hidden=false;surface=shell;
+      update();controls.append(back,forward);adminNavControls=controls;shell.append(frame);frame.hidden=false;surface=shell;
     }
     state.computerView.append(surface);
     const buffer = state.makeBuffer();
     const tab = {
       key: ++state.tabSerial,
       label: admin ? 'CraftMaster · Admin' : request.kind === 'packs' ? 'Bedrock · Packs' : request.kind === 'report' ? 'Assets · Report' : request.kind === 'blockify' ? 'Assets · Blockify' : 'Asset · ' + (request.name || identity),
-      kind: 'asset-view', assetKey: identity, mapFrame: surface, adminFrame:admin?frame:null, adminNavigate, profileId: 'modern', adminBinding: binding,
+      kind: 'asset-view', assetKey: identity, mapFrame: surface, adminFrame:admin?frame:null, adminNavigate, adminNavControls, profileId: 'modern', adminBinding: binding,
       session: null, closed: false, display: new state.VTOutput(buffer), buffer
     };
     tab.display.target = buffer;

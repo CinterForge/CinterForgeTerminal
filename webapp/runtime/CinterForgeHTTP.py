@@ -81,15 +81,13 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
         self.builds = builds
         self.mutable_builds = _CinterForgeSessions._terminal_mutable_root(builds)
         self.system = _CinterForgeSessions.target_platform()
-        from runtime.CinterForgeStoryFolders import lobby_stage
-        starter = lobby_stage(builds, _CinterForgeSettings.ASSETS, self.system)
         documentation = _CinterForgeSettings.ASSETS / 'data/Documentation'
         # A source checkout uses the same authored documentation; installed apps
         # read only the staged copy and never need the source repository.
         if not documentation.is_dir():
             documentation = _CinterForgeSettings.ASSETS.parent / 'docs/Documentation'
         self.code_workspace = CinterForgeCodeWorkspace(self.mutable_builds, system=self.system,
-                                                       starter_stage=starter, documentation=documentation)
+                                                       documentation=documentation)
         self.code_sessions = {}  # Code-OSS terminal name -> real host Session or Server Log cursor
         # App-owned Bash PTYs survive Code-OSS tab close/reopen. Exactly one
         # Linux and one Windows process; only this owner may close them.

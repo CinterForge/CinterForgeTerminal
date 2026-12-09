@@ -797,16 +797,22 @@ exec "$HERE/CinterForge Terminal" --builds "$BUILDS" --python "$BUILDS/Python/En
     if target != 'mac':
         runtime = _runtime_for_release(builds, target)
         assets.update(_files_under(runtime, builds_prefix + f'/Python/Environments/{target}/{arch}/cinterterminalenv'))
-        display = builds / 'CinterForgeTerminal/Dependencies/BedrockDisplay' / target
+        display = builds / 'CinterForgeServer/Dependencies/BedrockDisplay' / target
         if not (display / 'receipt.json').is_file():
             raise RuntimeError('Missing Setup-provisioned Bedrock display runtime: ' + str(display))
-        assets.update(_files_under(display, builds_prefix + '/CinterForgeTerminal/Dependencies/BedrockDisplay/' + target))
+        assets.update(_files_under(display, builds_prefix + '/CinterForgeServer/Dependencies/BedrockDisplay/' + target))
+        from host.lifecycle.server_sdk import hosting_assets
+        assets.update({builds_prefix + '/' + name: source for name, source in hosting_assets(builds).items()})
         # Stage authored service code (no CPH SDK/toolchain in lightweight apps).
         host_root = builds_prefix + f'/Python/Host/{target}/{arch}/{release}'
         repo = Path(__file__).resolve().parents[2]
         assets[host_root + '/python/worker.py'] = repo / 'host/worker.py'
         for name in _authored_webapp_assets(repo):
             assets[host_root + '/webapp/' + name] = repo / 'webapp' / name
+        from host.lifecycle.server_sdk import member as server_member
+        for name in ('launch.py', 'cinterforge_display.py', 'terminal_mount.py', 'CinterForgeBedrockMap.py'):
+            assets[host_root + '/webapp/bedrock_display/' + name] = server_member('Bedrock/Display/' + name, builds=builds)
+        assets[host_root + '/webapp/data/if_titles.json'] = server_member('Common/InteractiveFiction/if_titles.json', builds=builds)
         from host.lifecycle.craftmaster_dependency import craftmaster_minecraft_runtime
         for relative, source in craftmaster_minecraft_runtime(builds, target).items():
             assets[host_root + '/webapp/' + relative] = source

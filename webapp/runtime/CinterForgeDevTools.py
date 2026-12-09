@@ -1020,6 +1020,8 @@ def _cached_runtime_candidate(builds: Path, target: str | None = None):
     """A single owner cache; content identity, never checkout or origin identity."""
     archive = _runtime_owner_archive(builds, target)
     if not archive.exists():
+        if (builds.parent / 'CinterForgeServer').is_dir():
+            raise RuntimeError(f'Missing local Server RuntimeEnv; run Server ./Cinter all {target}')
         return None
     if not archive.is_file():
         raise RuntimeError('Invalid RuntimeEnv owner archive: ' + str(archive))
@@ -1035,6 +1037,18 @@ def _cached_runtime_candidate(builds: Path, target: str | None = None):
         names = payload.namelist()
         if len(names) != len(set(names)) or set(names) != set(files) | {'manifest.json'}:
             raise RuntimeError('RuntimeEnv owner archive inventory mismatch')
+    if (builds.parent / 'CinterForgeServer').is_dir():
+        staged = builds / 'CinterForgeServer' / 'Staged' / version / 'Environments' / system / arch / 'RuntimeEnv.zip'
+        test_path = staged.with_suffix('.test.json')
+        if not all(p.is_file() and not any(q.is_symlink() for q in (p, *p.parents)) for p in (staged, test_path)):
+            raise RuntimeError(f'Local Server RuntimeEnv not staged/tested; run Server ./Cinter all {target}')
+        test = json.loads(test_path.read_text('utf-8'))
+        expected = {'schema': 'cinterforge.python-environment.test.v1', 'version': version,
+                    'platform': system, 'arch': arch, 'profile': 'RuntimeEnv', 'result': 'pass',
+                    'archive_sha256': artifact['sha256'], 'bytes': artifact['bytes']}
+        if (not isinstance(test, dict) or any(test.get(k) != v for k,v in expected.items()) or staged.stat().st_size != artifact['bytes']
+                or _file_sha256(staged) != artifact['sha256']):
+            raise RuntimeError(f'Local Server RuntimeEnv Build/Stage/Test mismatch; run Server ./Cinter all {target}')
     return archive, artifact
 
 
@@ -1083,6 +1097,9 @@ def stage_runtime_environment(builds: Path, installed_state: Path, target: str, 
     if not receipt or not _verify_server_environment(source, receipt):
         raise RuntimeError(f'RuntimeEnv Build missing or invalid; run ./Cinter build {target}')
     artifact = receipt['artifact']
+    cached = _cached_runtime_candidate(builds, target)
+    if cached is None or any(cached[1].get(k) != artifact.get(k) for k in ('sha256', 'bytes', 'version', 'platform', 'arch')):
+        raise RuntimeError(f'RuntimeEnv owner archive changed; run Terminal ./Cinter all {target}')
     system, arch = _server_environment_target(target)
     if (artifact.get('platform'), artifact.get('arch')) != (system, arch):
         raise RuntimeError('RuntimeEnv Build has the wrong platform')

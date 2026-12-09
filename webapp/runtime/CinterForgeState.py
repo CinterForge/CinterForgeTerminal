@@ -175,7 +175,8 @@ def _if_local_projects(storage: Path | None, workspace_roots=()) -> list[Path]:
 
 def _if_catalog(storage: Path | None = None, workspace_roots=(), preferred_projects=()) -> dict:
     from runtime import CinterForgeSettings as _CinterForgeSettings
-    data = json.loads((_CinterForgeSettings.ASSETS / 'data/if_titles.json').read_text(encoding='utf-8'))
+    from runtime.CinterForgeServerResources import if_titles
+    data = json.loads(if_titles().read_text(encoding='utf-8'))
     if data.get('schema') != 'cinterforge.terminal.external-if-titles.v1' or len(data.get('titles', [])) != 16:
         raise RuntimeError('Incomplete Terminal IF title manifest')
     result = {Path(item['file']).stem:item for item in data['titles']}

@@ -1,5 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
-  <rect width="160" height="160" rx="16" fill="#92364a"/>
-  <path d="M34 61l13 68h66l13-68z" fill="#fff2cf"/><path d="M52 63l10 66m26-66-4 66m24-66-10 66" stroke="#c64843" stroke-width="10"/><g fill="#fff6d9" stroke="#e0b45c" stroke-width="2"><circle cx="45" cy="57" r="17"/><circle cx="65" cy="44" r="18"/><circle cx="89" cy="40" r="17"/><circle cx="110" cy="55" r="19"/><circle cx="79" cy="60" r="18"/></g>
-  <text x="80" y="146" fill="white" text-anchor="middle" font-family="sans-serif" font-size="11">POPCORN</text>
-</svg>

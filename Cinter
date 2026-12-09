@@ -393,6 +393,8 @@ def main(argv: list[str]) -> int:
     its application/channel rather than inferring targets or publishing in
     response to a general Setup/Build/Stage action.
     """
+    if argv in (['build', 'sdk'], ['stage', 'sdk']):
+        raise ValueError('RuntimeSDK is owned by cinterforge-craftmaster; run its ./Cinter '+ ' '.join(argv))
     if argv and argv[0] == 'reboot':
         if len(argv) != 2:
             raise ValueError('Usage: ./Cinter reboot server|docker|colima|app')
@@ -515,8 +517,7 @@ def main(argv: list[str]) -> int:
             provision(BUILDS)
             setup_craftmaster(BUILDS, targets=('win',), guest=True)
             from host.lifecycle.universal_package import _provision_runtime_for_release
-            from host.lifecycle.bedrock_display import provision as provision_display
-            provision_display(BUILDS, {'win': _provision_runtime_for_release(BUILDS, 'win')})
+            _provision_runtime_for_release(BUILDS, 'win')
             invoke(sys.executable, '-B', '-m', 'host.windows.msi_installer', '--builds', str(BUILDS))
         commit(REPO, BUILDS, 'win')
         print('[CinterForgeTerminal] Windows Setup complete: cross-runtime and WiX tools provisioned', flush=True)
@@ -624,8 +625,6 @@ def main(argv: list[str]) -> int:
             provision(BUILDS, 'mac', 'arm64')
             from host.lifecycle.universal_package import provision_release_runtimes
             runtimes = provision_release_runtimes(BUILDS)
-            from host.lifecycle.bedrock_display import provision as provision_display
-            provision_display(BUILDS, runtimes)
             provision_codeoss(REPO)
             invoke(sys.executable, '-B', '-m', 'host.lagomorph.lagomorph_setup', '--builds', str(BUILDS))
             # Setup provisions the sealed Retro68 DevTools toolchain only;
@@ -768,12 +767,12 @@ def main(argv: list[str]) -> int:
                 # Native Mac acceptance only. Full-release guest acceptance is
                 # enabled by the existing test all orchestrator. No provisioning.
                 _runtime_environment_for_apps('test', ('mac',))
-                _run_automated_regression_tests()
                 from host.lifecycle.universal_package import _steam_release_path, steamapps_root, APP_ROOTS, HOST_RELEASE
-                from host.lifecycle.craftmaster_dependency import verify_embedded_craftmaster
-                verify_embedded_craftmaster(
-                    _steam_release_path(steamapps_root(), 'mac', HOST_RELEASE)
-                    / APP_ROOTS['mac'], 'mac')
+                from host.lifecycle.craftmaster_dependency import (verify_embedded_craftmaster, verify_current_embedded_dependencies)
+                app = _steam_release_path(steamapps_root(), 'mac', HOST_RELEASE) / APP_ROOTS['mac']
+                verify_embedded_craftmaster(app, 'mac')
+                verify_current_embedded_dependencies(BUILDS, app, 'mac')
+                _run_automated_regression_tests()
             else:
                 invoke(sys.executable, '-B', '-m', 'host.mac.mac_app', action,
                        '--builds', str(BUILDS))
@@ -1007,6 +1006,8 @@ def main(argv: list[str]) -> int:
         from host.lifecycle.craftmaster_dependency import verify_embedded_craftmaster
         app = root / APP_ROOTS[target]
         verify_embedded_craftmaster(app, target)
+        from host.lifecycle.craftmaster_dependency import verify_current_embedded_dependencies
+        verify_current_embedded_dependencies(BUILDS, app, target)
         # Source freshness is target-scoped: Mac Test checks Mac, while the
         # Windows/Linux tests compare only their own installed HTTP modules.
         from host.lifecycle.test import verify_staged_asset_modules, verify_staged_zeroconf_library

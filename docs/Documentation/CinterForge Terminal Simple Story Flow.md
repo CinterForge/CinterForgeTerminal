@@ -226,3 +226,8 @@ WORKFLOW  /  08
 Convert the accepted Java world using the existing workflow, bind the Bedrock assets and repeat the winning and rejection tests. Verify dialogue, orientation, inventory, scoring, persistence and Atlas music. Publish accepted world and Site artifacts using the configured Services and verify that the published Game, music, navigation and configured Talk service work.
 
 The result is one authored story with a portable text game, interactive website and, once physical bindings and native behavior are accepted, a Minecraft world. Use the same workflow for larger stories such as Dracula and CraftMaster University.
+
+
+## Shared SDK and REST reference
+
+Open the installed read-only `RuntimeSDK/README.md` reference in Code for the shared SDK manual and REST examples. Edit Story callbacks in `Source/JavaScript/`, not the managed SDK copy. The current construction-triggered initial grant, native object UIs, and Python extension loading remain acceptance items; the existing reference game is not yet updated to that contract.

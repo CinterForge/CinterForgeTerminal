@@ -1,5 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
-  <rect width="160" height="160" rx="16" fill="#8b2437"/>
-  <rect x="25" y="35" width="110" height="90" rx="4" fill="#f7d48c"/><path d="M35 45h90v30H35z" fill="#451b27"/><path d="M54 80v45m52-45v45" stroke="#451b27" stroke-width="8"/><path d="M70 58l10-9 10 9-10 9z" fill="#f7d48c"/>
-  <text x="80" y="146" fill="white" text-anchor="middle" font-family="sans-serif" font-size="11">LOBBY</text>
-</svg>

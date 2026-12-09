@@ -146,7 +146,8 @@ def _install_shell_commands(root: Path, system: str, env: dict[str, str]) -> Pat
         for name in ('assets', 'discord') if name in permitted)
     # Use short manifest commands and safe legacy filename aliases in the shell.
     # No sibling WebApp source or story package is required.
-    catalog = json.loads((_CinterForgeSettings.ASSETS / 'data/if_titles.json').read_text(encoding='utf-8'))
+    from runtime.CinterForgeServerResources import if_titles
+    catalog = json.loads(if_titles().read_text(encoding='utf-8'))
     if len(catalog.get('titles', [])) != 16:
         raise RuntimeError('Incomplete staged external IF catalog')
     story_names = []

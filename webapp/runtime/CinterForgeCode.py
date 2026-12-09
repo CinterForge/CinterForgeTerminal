@@ -151,14 +151,14 @@ class CinterForgeCodeWorkspace:
     """
 
     MAX_FILE_BYTES = 8 * 1024 * 1024
+    SDK_MOUNT = "/@cinterforge-runtime-sdk"
     ASSET_MOUNT = "/@cinterforge-assets"
     WORKSPACE_CONFIG = "/@cinterforge-workspace.code-workspace"
     DOCUMENTATION_MOUNT = "/@cinterforge-documentation"
     USER_GUIDE = "CinterForge Terminal User Manual.md"
 
-    def __init__(self, writable_root: Path, *, system: str, starter_stage=None, documentation=None):
+    def __init__(self, writable_root: Path, *, system: str, documentation=None):
         self.system = system
-        self.starter_stage = starter_stage
         self.writable_root = writable_root.resolve()
         self.documentation = self._seed_documentation(documentation)
         self.build_job = None
@@ -180,6 +180,7 @@ class CinterForgeCodeWorkspace:
         self.project_folder = None
         self.assets_folder = None
         self.last_story = None
+        self.lobby_seed = None
         self.world_bindings = {}
         # Injected by the HTTP owner; shell and menus share this dispatcher.
         self.story_world_command = None
@@ -202,6 +203,7 @@ class CinterForgeCodeWorkspace:
                     except (ValueError, OSError):
                         pass
                 self.last_story = state.get('last_story')
+                self.lobby_seed = state.get('lobby_seed')
                 bindings = state.get('world_bindings', {})
                 if isinstance(bindings, dict):
                     self.world_bindings = {key: value for key, value in bindings.items()
@@ -218,6 +220,15 @@ class CinterForgeCodeWorkspace:
                 self.selection = default
                 self.kind = 'folder'
                 self.roots = [(default.name or 'Home', default)]
+
+        if self.project_folder is not None:
+            try:
+                if self._folders_ready() and self._sync_lobby(self.assets_folder, self.project_folder):
+                    self.persist()
+                from runtime.CinterForgeRuntimeSDK import retire_legacy_copy
+                retire_legacy_copy(self.project_folder)
+            except (OSError, ValueError) as error:
+                print('Legacy RuntimeSDK cleanup failed: ' + str(error), flush=True)
 
     @staticmethod
     def _user_home() -> Path:
@@ -287,7 +298,7 @@ class CinterForgeCodeWorkspace:
                                            'theme': self.theme, 'recent_stories': self.recent_stories,
                                            'project_folder': str(self.project_folder) if self.project_folder else None,
                                            'assets_folder': str(self.assets_folder) if self.assets_folder else None,
-                                           'last_story': self.last_story, 'world_bindings': self.world_bindings}, indent=2) + '\n', 'utf-8')
+                                           'last_story': self.last_story, 'lobby_seed': self.lobby_seed, 'world_bindings': self.world_bindings}, indent=2) + '\n', 'utf-8')
             os.replace(pending, self.state_file)
         finally:
             pending.unlink(missing_ok=True)
@@ -296,6 +307,15 @@ class CinterForgeCodeWorkspace:
         if self.kind == 'folder' and self._folders_ready() and (
                 self._current_story() is not None or self.selection == self.project_folder):
             return self.assets_folder.resolve()
+        return None
+
+    def _sdk_mount(self):
+        if self._asset_mount() and self.selection != self.project_folder:
+            from runtime.CinterForgeRuntimeSDK import release_root
+            try:
+                return release_root().resolve()
+            except (OSError, ValueError, RuntimeError):
+                return None
         return None
 
     def _seed_documentation(self, source):
@@ -334,6 +354,8 @@ class CinterForgeCodeWorkspace:
 
     def _workspace_folders(self):
         folders = [{'uri': 'cinterforge:/', 'name': self.roots[0][0] if self.kind == 'folder' else self.selection.stem}]
+        if self._sdk_mount():
+            folders.append({'uri': 'cinterforge:' + self.SDK_MOUNT, 'name': 'RuntimeSDK'})
         if self._asset_mount():
             folders.append({'uri': 'cinterforge:' + self.ASSET_MOUNT, 'name': 'Assets'})
         if self._documentation_mount():
@@ -346,6 +368,7 @@ class CinterForgeCodeWorkspace:
                     'workspace_kind': self.kind, 'path': str(self.selection),
                     'folders': [{'name': name, 'path': str(path)} for name, path in self.roots],
                     'cwd': str(self.roots[0][1]), 'theme': self.theme,
+                    'runtime_sdk_mount': self.SDK_MOUNT if self._sdk_mount() else None,
                     'assets_mount': self.ASSET_MOUNT if self._asset_mount() else None,
                     'workspace_config': self.WORKSPACE_CONFIG if self._asset_mount() or self._documentation_mount() else None,
                     'documentation_mount': self.DOCUMENTATION_MOUNT if self._documentation_mount() else None,
@@ -360,7 +383,10 @@ class CinterForgeCodeWorkspace:
             raise ValueError('Unsafe workspace traversal')
         assets = self._asset_mount()
         documentation = self._documentation_mount()
-        if documentation and segments and segments[0] == self.DOCUMENTATION_MOUNT[1:]:
+        sdk = self._sdk_mount()
+        if sdk and segments and segments[0] == self.SDK_MOUNT[1:]:
+            root, rest = sdk, segments[1:]
+        elif documentation and segments and segments[0] == self.DOCUMENTATION_MOUNT[1:]:
             root, rest = documentation, segments[1:]
         elif assets and segments and segments[0] == self.ASSET_MOUNT[1:]:
             root, rest = assets, segments[1:]
@@ -392,7 +418,7 @@ class CinterForgeCodeWorkspace:
         if not candidate.is_absolute():
             raise ValueError('Host file path must be absolute')
         target = candidate.resolve(strict=True)
-        roots = [root for _, root in self.roots] + self.host_log_roots + ([self._asset_mount()] if self._asset_mount() else [])
+        roots = [root for _, root in self.roots] + self.host_log_roots + [root for root in (self._asset_mount(), self._sdk_mount()) if root]
         if not any(target.is_relative_to(root.resolve()) for root in roots):
             raise PermissionError('Host file is outside the workspace and Logs')
         return target
@@ -454,6 +480,20 @@ class CinterForgeCodeWorkspace:
         except (OSError, ValueError):
             return False
 
+    def _sync_lobby(self, assets, projects):
+        from runtime.CinterForgeStoryFolders import LOBBY, install_lobby, lobby_asset_members, lobby_revision
+        destination = projects / LOBBY
+        if destination.exists() or destination.is_symlink():
+            if not destination.is_dir() or destination.is_symlink():
+                raise ValueError('Unsafe existing Lobby: '+str(destination))
+            return []
+        members = lobby_asset_members(assets)
+        receipt = {'assets': str(assets), 'projects': str(projects), 'revision': lobby_revision(members)}
+        installed = install_lobby(assets, projects, members=members)
+        self.lobby_seed = receipt
+        self.revision += 1
+        return installed
+
     def _set_story_folder(self, group, raw):
         from runtime.CinterForgeStoryFolders import folder
         if group not in ('projects', 'assets'):
@@ -465,15 +505,16 @@ class CinterForgeCodeWorkspace:
         changed_workspace = False
         installed = []
         if group == 'projects':
-            from runtime.CinterForgeStoryFolders import install_lobby
-            if self.starter_stage is not None:
-                installed = install_lobby(self.starter_stage, selected)
+            if self.assets_folder is not None:
+                installed = self._sync_lobby(self.assets_folder, selected)
             previous = self.project_folder
             self.project_folder = selected
             if previous != selected and self.selection.parent != selected:
                 self._select(str(self.default_workspace), 'folder')
                 changed_workspace = previous is not None
         else:
+            if self.project_folder is not None:
+                installed = self._sync_lobby(selected, self.project_folder)
             changed_workspace = self.assets_folder != selected and self._current_story() is not None
             self.assets_folder = selected
             os.environ['CINTERFORGE_ASSETS_ROOT'] = str(selected)
@@ -482,7 +523,6 @@ class CinterForgeCodeWorkspace:
         return {**self._story_state(), 'installed': installed, **({'workspace_action':'close' if group == 'projects' else 'reload'} if changed_workspace else {})}
 
     def _seed_runtime_sdk(self, project):
-        from runtime.CinterForgeSettings import ASSETS
         project = Path(project)
         data = project/'Data'
         scripts = project/'Source/JavaScript'
@@ -523,25 +563,15 @@ class CinterForgeCodeWorkspace:
             if source.read_bytes() != destination.read_bytes():
                 raise ValueError('Story JavaScript changed during migration: ' + str(source))
             source.unlink()
-        for source in sorted((ASSETS/'data/StoryStarter/Source/JavaScript').glob('Cinter*.js')):
-            if source.is_symlink() or not source.is_file():
-                continue
-            destination = scripts/source.name
-            if destination.is_symlink():
-                raise ValueError('Linked Story JavaScript: ' + str(destination))
-            try:
-                with destination.open('xb') as output:
-                    output.write(source.read_bytes())
-            except FileExistsError:
-                pass  # Authored source always wins.
 
     def _prepare_code(self):
-        from runtime.CinterForgeStoryFolders import LOBBY, install_lobby
+        from runtime.CinterForgeStoryFolders import LOBBY
         if not self._folders_ready():
             return self._story_state()
-        # Direct isolated authoring workspaces may omit the installed-app
-        # Stage; the HTTP application always supplies its owner Stage.
-        installed = install_lobby(self.starter_stage, self.project_folder) if self.starter_stage is not None else []
+        # Seed from the configured distribution, never an older installed Stage.
+        installed = self._sync_lobby(self.assets_folder, self.project_folder)
+        from runtime.CinterForgeRuntimeSDK import retire_legacy_copy
+        retire_legacy_copy(self.project_folder)
         projects = self._story_projects()
         current = self._current_story()
         remembered = Path(self.last_story) if self.last_story else None
@@ -554,6 +584,8 @@ class CinterForgeCodeWorkspace:
             self.persist()
         elif current is None and self.selection != self.project_folder:
             self._select(str(self.project_folder), 'folder')
+            self.persist()
+        elif installed:
             self.persist()
         return {**self._story_state(), 'installed': installed}
 
@@ -701,7 +733,7 @@ class CinterForgeCodeWorkspace:
                       'groups': {}},
          'walkthrough.json': ['discover lobby', 'examine workstation', 'talk to vendor', 'give coin to vendor'],
          'validation.json': {'schema': 'cinterforge.if.authored-solution.v1',
-                             'source': 'Data/walkthrough.json',
+                             'source': 'Source/walkthrough.json',
                              'expected_commands': 4,
                              'expected_score': 5,
                              'random_seed': 1,
@@ -727,7 +759,7 @@ class CinterForgeCodeWorkspace:
         project.mkdir()
         written, directories = [], []
         try:
-            for child in ('Source','Data'):
+            for child in ('Source',):
                 directory = project / child
                 directory.mkdir()
                 directories.append(directory)
@@ -844,7 +876,7 @@ class CinterForgeCodeWorkspace:
                           '\n'
                           'Test lobby with "discover lobby / examine workstation / talk to vendor / give coin to vendor".\n')
             for filename, value in data.items():
-                path = project/'Data'/filename
+                path = project/'Source'/filename
                 with path.open('x', encoding='utf-8') as out:
                     written.append(path)
                     if isinstance(value, list) and value:
@@ -852,8 +884,8 @@ class CinterForgeCodeWorkspace:
                     else:
                         out.write(json.dumps(value,ensure_ascii=False,indent=2)+'\n')
             from runtime.CinterForgeSettings import ASSETS
-            examples = ASSETS / 'data/StoryStarter'
-            inputs = [(item, item.relative_to(examples)) for item in sorted(examples.rglob('*'))]
+            from runtime.CinterForgeRuntimeSDK import starter_members, release_root
+            inputs = [(item, Path(relative)) for relative, item in starter_members(release_root()).items()]
             # Export the one canonical Terminal Card renderer and frames into
             # each portable project. Do not maintain a second source copy.
             inputs += [(ASSETS / 'cards' / name, Path('WebsiteTheme/cards') / name)
@@ -866,7 +898,7 @@ class CinterForgeCodeWorkspace:
                     raise ValueError('Unsafe starter asset: ' + str(item))
                 if item.is_dir():
                     continue
-                dest = project/relative if relative.parts[0] == 'Source' else project/'Data'/relative
+                dest = project/relative if relative.parts[0] == 'Source' else project/'Source'/relative
                 for parent in reversed(dest.parents):
                     if parent.is_relative_to(project) and not parent.exists():
                         parent.mkdir()
@@ -934,6 +966,8 @@ class CinterForgeCodeWorkspace:
         world = self.world_bindings.get(str(current)) if current else None
         if world is None:
             raise ValueError('Attach a Java world to the current Story first')
+        if action != 'stop-java':
+            self._seed_runtime_sdk(current)
         return self._run_story_world_command(action, current, world)
 
     def _application_command(self, args):
@@ -1360,7 +1394,7 @@ class CinterForgeCodeWorkspace:
                 if project is not None and not path.is_relative_to(project / 'Source'):
                     project = None
                 overlays = body.get('overlays', {})
-                allowed = {'Data/'+name+'.json' for name in ('people','characters','places','rooms','things','objects','map','layout','walkthrough','world')}
+                allowed = {prefix+'/'+name+'.json' for prefix in ('Source','Data') for name in ('people','characters','places','rooms','things','objects','map','layout','walkthrough','world')}
                 if (not isinstance(overlays, dict) or not set(overlays) <= allowed or
                         any(not isinstance(v,str) for v in overlays.values()) or
                         sum(len(v.encode('utf-8')) for v in overlays.values()) > 8*1024*1024):
@@ -1427,8 +1461,8 @@ class CinterForgeCodeWorkspace:
                 # Only the selected project's authored layout is authorized here.
                 project = self._story_project(body)
                 layout = self._path(str(body.get('path') or '/'))
-                if layout != (project / 'Data/layout.json').resolve() or not layout.is_relative_to(project):
-                    raise ValueError('Select the authored project Data/layout.json')
+                if layout != (project / ('Source/layout.json' if (project/'Source/world.json').is_file() else 'Data/layout.json')).resolve() or not layout.is_relative_to(project):
+                    raise ValueError('Select the authored project layout.json')
                 from runtime.CinterForgeDevTools import _server_environment_root, runtime_if_context
                 launcher, server, env = runtime_if_context(_server_environment_root(self.writable_root), self.writable_root)
                 code = ('import json,sys; from pathlib import Path; '
@@ -1497,6 +1531,7 @@ class CinterForgeCodeWorkspace:
             raw = str(body.get('path', '/'))
             assets = self._asset_mount()
             documentation = self._documentation_mount()
+            sdk = self._sdk_mount()
             if (assets or documentation) and raw == self.WORKSPACE_CONFIG:
                 # Generated workspace definition, never a file in the Story.
                 payload = json.dumps({'folders': self._workspace_folders()}).encode('utf-8')
@@ -1527,6 +1562,7 @@ class CinterForgeCodeWorkspace:
                     from runtime.CinterForgeStoryFolders import debris
                     if debris(item.name) or (raw == '/' and ((assets and item.name == self.ASSET_MOUNT[1:]) or
                             (documentation and item.name == self.DOCUMENTATION_MOUNT[1:]) or
+                            (sdk and item.name == self.SDK_MOUNT[1:]) or
                             ((assets or documentation) and item.name == self.WORKSPACE_CONFIG[1:]))):
                         continue
                     # A symlink escaping this workspace cannot be followed.
@@ -1536,7 +1572,7 @@ class CinterForgeCodeWorkspace:
                         continue
                     entries.append({'name': item.name, 'type': 'directory' if item.is_dir() else 'file'})
                 return {'entries': entries}
-            if target is None or target == assets or (documentation and documentation.is_relative_to(target)) or any(target == root for _, root in self.roots):
+            if target is None or target == assets or target == sdk or (documentation and documentation.is_relative_to(target)) or any(target == root for _, root in self.roots):
                 raise ValueError('Cannot modify the workspace root')
             if operation == 'schematic-preview':
                 from runtime.assets.layout_preview import schematic_preview
@@ -1560,6 +1596,8 @@ class CinterForgeCodeWorkspace:
                 if not target.is_file() or target.stat().st_size > self.MAX_FILE_BYTES:
                     raise ValueError('File is not readable or is over 8 MiB')
                 return {'data': base64.b64encode(target.read_bytes()).decode('ascii')}
+            if sdk and (target == sdk or target.is_relative_to(sdk)) and operation in ('write-file', 'create-directory', 'delete', 'rename'):
+                raise PermissionError('Installed RuntimeSDK is read-only; edit the owner repository')
             if operation == 'write-file':
                 raw_data = body.get('data', '')
                 if not isinstance(raw_data, str) or len(raw_data) > self.MAX_FILE_BYTES * 2:
@@ -1589,6 +1627,8 @@ class CinterForgeCodeWorkspace:
                 destination = self._path(destination_path)
                 if destination is None or destination == assets or (documentation and documentation.is_relative_to(destination)) or any(destination == root for _, root in self.roots):
                     raise ValueError('Cannot replace the workspace root')
+                if sdk and (destination == sdk or destination.is_relative_to(sdk)):
+                    raise PermissionError('Installed RuntimeSDK is read-only; edit the owner repository')
                 if destination.exists() and not body.get('overwrite'):
                     raise FileExistsError('Destination already exists')
                 if destination.exists() and destination.is_dir():

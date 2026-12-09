@@ -72,6 +72,8 @@ CinterForgeState.renderTabs = () => {
       void window.CinterTerminalNewTab('mac');
     });
     CinterForgeState.tabBar.append(create);
+    const navigation = CinterForgeState.activeTab?.adminNavControls;
+    if (navigation) CinterForgeState.tabBar.append(navigation);
   };
 
   // Original source lines 794–886

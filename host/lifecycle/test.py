@@ -641,10 +641,26 @@ class RepositoryContractSmoke(unittest.TestCase):
             with self.subTest(manifest=name):
                 self.assertIsNotNone(json.loads((REPO / name).read_text()))
 
+    def _example_assets(self, assets):
+        """Use the real staged CraftMaster distribution; external Assets stays empty."""
+        from unittest.mock import patch
+        from runtime.CinterForgeStoryFolders import lobby_members
+        import platform
+        target = {'Darwin':'mac','Linux':'linux','Windows':'win'}[platform.system()]
+        stage = REPO.parent/'Builds/CinterForgeCraftMaster/Stage'/target
+        lobby_members(stage)
+        binary = stage/'bin'/('CinterForgeCraftMaster.exe' if target == 'win' else 'CinterForgeCraftMaster')
+        resolver = patch('runtime.CinterForgeCommands._packaged_craftmaster', return_value=binary)
+        resolver.start()
+        self.addCleanup(resolver.stop)
+        return stage
+
     def test_04a_fixed_application_menus_and_recent_stories(self):
         """The native and HTML application menus share a fixed catalog; retain five Stories."""
         sys.path.insert(0, str(REPO / 'webapp'))
         from runtime.CinterForgeCode import CinterForgeCodeWorkspace
+        old_assets = os.environ.get('CINTERFORGE_ASSETS_ROOT')
+        self.addCleanup(lambda: os.environ.pop('CINTERFORGE_ASSETS_ROOT', None) if old_assets is None else os.environ.__setitem__('CINTERFORGE_ASSETS_ROOT', old_assets))
         catalog = {g['name']:g['items'] for g in json.loads((REPO/'webapp/data/application_menus.json').read_text('utf-8'))}
         self.assertTrue({'Story','Services'} <= catalog.keys())
         self.assertFalse({'Macintosh','BeOS','NeXTSTEP','LAN','Go','Run'} & catalog.keys())
@@ -675,12 +691,13 @@ class RepositoryContractSmoke(unittest.TestCase):
                 (source/'story.ni').write_text(f'"Example {number}".\nA room is a room.\n',encoding='utf-8')
             workspace = CinterForgeCodeWorkspace(root,system='linux')
             assets = root/'Assets'; assets.mkdir(); (assets/'existing.txt').write_text('preserve')
+            self._example_assets(assets)
             self.assertFalse(workspace.operation({'operation':'story-state'})['folders_ready'])
             with self.assertRaises(ValueError):
                 workspace.operation({'operation':'application-command','args':['story','open','Example 1']})
             workspace.operation({'operation':'application-command','args':['story','folders','projects',str(projects)]})
             workspace.operation({'operation':'application-command','args':['story','folders','assets',str(assets)]})
-            self.assertEqual(workspace.operation({'operation':'prepare-code'})['current']['name'],'Example 1')
+            self.assertEqual(workspace.operation({'operation':'prepare-code'})['current']['name'],'Lets All Go to the Lobby')
             for number in range(1,7):
                 workspace.operation({'operation':'application-command','args':['story','open',f'Example {number}']})
             restored = CinterForgeCodeWorkspace(root,system='linux')
@@ -697,49 +714,105 @@ class RepositoryContractSmoke(unittest.TestCase):
             self.assertEqual(len(state['recent']),5)
 
     def test_04b_offline_story_starter_folders(self):
-        """Consume a CraftMaster Stage in a populated user Projects folder."""
-        import hashlib
+        import base64
+        """Seed the sealed Stage independently of external Assets."""
         from runtime.CinterForgeCode import CinterForgeCodeWorkspace
-        from runtime.CinterForgeStoryFolders import LOBBY, install_lobby
+        from runtime.CinterForgeStoryFolders import LOBBY, install_lobby, lobby_asset_members
         builds = REPO.parent/'Builds'; builds.mkdir(exist_ok=True)
         old_assets = os.environ.get('CINTERFORGE_ASSETS_ROOT')
         try:
-            with tempfile.TemporaryDirectory(prefix='TerminalLobby-',dir=builds) as scratch:
-                root=Path(scratch); stage=root/'Stage'; project=stage/'data/Projects'/LOBBY
-                world={'story_id':LOBBY,'source':'Source/Example.inform/Source/story.ni'}
-                files={'Data/world.json':json.dumps(world),'Data/layout.json':'{}','Data/people.json':'[]','Data/things.json':'[]',
-                       'Data/java_object_datapack/pack.mcmeta':'{}','Data/java_object_resources/pack.mcmeta':'{}',
-                       'Data/bedrock_status_bridge/manifest.json':'{}','Data/bedrock_terminal_resources/manifest.json':'{}',
-                       world['source']:'"Example". A room is a room.\n'}
-                declared={}
-                for name,value in files.items():
-                    p=project/name; p.parent.mkdir(parents=True,exist_ok=True); p.write_text(value)
-                    declared[p.relative_to(stage).as_posix()]=hashlib.sha256(p.read_bytes()).hexdigest()
-                (stage/'manifest.json').write_text(json.dumps({'schema':'cinterforge.craftmaster.stage.v1','files':declared}))
-                (project/'.DS_Store').write_bytes(b'ignore')
-                projects=root/'Projects'; assets=root/'Assets'; projects.mkdir(); assets.mkdir()
+            with tempfile.TemporaryDirectory(prefix='TerminalLobby-', dir=builds) as scratch:
+                root = Path(scratch); assets = root/'Assets'; projects = root/'Projects'
+                projects.mkdir(); assets.mkdir()
+                source = self._example_assets(assets)
+                from runtime.CinterForgeStoryFolders import lobby_members
+                from unittest.mock import patch
+                # Copy only the declared Lobby inputs, SDK, and pack metadata.
+                stage = root/'Stage'
+                receipt = json.loads((source/'manifest.json').read_text('utf-8'))
+                members = lobby_members(source)
+                names = ['data/Projects/'+LOBBY+'/'+name for name in members]
+                names += ['data/'+pack+'/pack.mcmeta' for pack in ('java_object_datapack','java_object_resources')]
+                names += ['data/'+pack+'/manifest.json' for pack in ('bedrock_status_bridge','bedrock_terminal_resources')]
+                for name in names:
+                    path=stage/name; path.parent.mkdir(parents=True,exist_ok=True); shutil.copy2(source/name,path)
+                shutil.copytree(source/'data/Projects/RuntimeSDK',stage/'data/Projects/RuntimeSDK')
+                receipt['files'] = {name:receipt['files'][name] for name in names}
+                def seal():
+                    receipt['files'] = {name:hashlib.sha256((stage/name).read_bytes()).hexdigest() for name in names}
+                    (stage/'manifest.json').write_text(json.dumps(receipt))
+                seal()
+                resolver=patch('runtime.CinterForgeCommands._packaged_craftmaster',return_value=stage/'bin/CinterForgeCraftMaster')
+                resolver.start(); self.addCleanup(resolver.stop)
+                canonical=stage/'data/Projects'/LOBBY
+                members=lobby_members(stage)
+                world=json.loads((canonical/'Source/world.json').read_text('utf-8'))
+                (canonical/'Source/.DS_Store').write_bytes(b'ignore')
+                for name in ('Game/stale.json','Site/stale.json','Source/Intermediates/stale.json'):
+                    path=canonical/name; path.parent.mkdir(parents=True,exist_ok=True); path.write_text('{}')
                 (projects/'existing.txt').write_text('untouched'); (assets/'asset.txt').write_text('keep')
-                workspace=CinterForgeCodeWorkspace(root,system='linux',starter_stage=stage)
-                state=workspace.operation({'operation':'application-command','args':['story','folders','projects',str(projects)]})
-                self.assertEqual(state['installed'],['Projects'])
-                self.assertTrue((projects/LOBBY/world['source']).is_file())
-                self.assertFalse((projects/LOBBY/'.DS_Store').exists())
-                workspace.operation({'operation':'application-command','args':['story','folders','assets',str(assets)]})
-                self.assertEqual(workspace.operation({'operation':'prepare-code'})['current']['name'],'Lets All Go to the Lobby')
-                self.assertEqual((projects/'existing.txt').read_text(),'untouched')
-                self.assertEqual((assets/'asset.txt').read_text(),'keep')
+                (projects/'STORY-Other'/'Data').mkdir(parents=True)
+                (projects/'STORY-Other'/'Data/keep.json').write_text('{}')
+                workspace = CinterForgeCodeWorkspace(root, system='linux')
+                state = workspace.operation({'operation':'application-command','args':['story','folders','projects',str(projects)]})
+                self.assertEqual(state['installed'], [])
+                self.assertFalse((projects/LOBBY).exists())
+                state = workspace.operation({'operation':'application-command','args':['story','folders','assets',str(assets)]})
+                self.assertEqual(state['installed'], ['Projects'])
+                for name, (path, digest) in members.items():
+                    self.assertEqual(hashlib.sha256((projects/LOBBY/name).read_bytes()).hexdigest(), digest)
+                for name in ('Data/.DS_Store','Game','Site','Source/Intermediates'):
+                    self.assertFalse((projects/LOBBY/name).exists())
+                self.assertEqual(workspace.operation({'operation':'prepare-code'})['current']['name'], 'Lets All Go to the Lobby')
+                sdk = stage/'data/Projects/RuntimeSDK'
+                self.assertFalse((projects/'RuntimeSDK').exists())
+                self.assertIn({'uri':'cinterforge:'+workspace.SDK_MOUNT,'name':'RuntimeSDK'}, workspace._workspace_folders())
+                self.assertEqual(workspace._path(workspace.SDK_MOUNT+'/Manifest.json'), sdk/'Manifest.json')
+                self.assertEqual(workspace.operation({'operation':'read-directory','path':workspace.SDK_MOUNT})['entries'][0]['type'], 'directory')
+                with self.assertRaises(PermissionError):
+                    workspace.operation({'operation':'delete','path':workspace.SDK_MOUNT+'/README.md'})
+                from runtime.CinterForgeRuntimeSDK import retire_legacy_copy
+                old = projects/'RuntimeSDK'
+                shutil.copytree(sdk,old)
+                self.assertTrue(retire_legacy_copy(projects)['changed'])
+                self.assertFalse(old.exists())
+                shutil.copytree(sdk,old)
+                (old/'LocalNotes.txt').write_text('keep unrelated author file')
+                self.assertFalse(retire_legacy_copy(projects)['changed'])
+                self.assertEqual((old/'LocalNotes.txt').read_text(),'keep unrelated author file')
+                self.assertEqual(workspace._path(workspace.SDK_MOUNT+'/Manifest.json'),sdk/'Manifest.json')
+                # The virtual mount observes a new installed SDK without copying into Projects.
+                readme = sdk/'README.md'
+                readme.write_bytes(readme.read_bytes()+b'\nSDK update fixture')
+                doc = json.loads((sdk/'Manifest.json').read_text())
+                doc['files']['README.md'] = hashlib.sha256(readme.read_bytes()).hexdigest()
+                (sdk/'Manifest.json').write_text(json.dumps(doc))
+                self.assertEqual(base64.b64decode(workspace.operation({'operation':'read-file','path':workspace.SDK_MOUNT+'/README.md'})['data']),readme.read_bytes())
+                self.assertEqual((projects/'existing.txt').read_text(), 'untouched')
+                self.assertEqual((assets/'asset.txt').read_text(), 'keep')
                 (projects/LOBBY/world['source']).write_text('user edit')
-                self.assertEqual(workspace.operation({'operation':'prepare-code'})['installed'],[])
-                self.assertEqual((projects/LOBBY/world['source']).read_text(),'user edit')
-                # Tampered Stage must fail before writing a new project.
-                other=root/'OtherProjects'; other.mkdir()
-                (project/world['source']).write_text('tampered')
-                with self.assertRaisesRegex(ValueError,'SHA-256 mismatch'): install_lobby(stage,other)
+                self.assertEqual(workspace.operation({'operation':'prepare-code'})['installed'], [])
+                self.assertEqual((projects/LOBBY/world['source']).read_text(), 'user edit')
+                workspace = CinterForgeCodeWorkspace(root, system='linux')
+                self.assertEqual((projects/LOBBY/world['source']).read_text(), 'user edit')
+                original = (canonical/world['source']).read_text()
+                (canonical/world['source']).write_text(original+'\n[Updated example revision]\n'); seal()
+                stale = projects/LOBBY/'Game/obsolete.json'; stale.parent.mkdir(); stale.write_text('{}')
+                self.assertEqual(workspace.operation({'operation':'prepare-code'})['installed'], [])
+                self.assertEqual((projects/LOBBY/world['source']).read_text(), 'user edit')
+                self.assertTrue(stale.exists())
+                self.assertEqual((projects/'STORY-Other/Data/keep.json').read_text(),'{}')
+                # Bad identity must fail before creating another seed.
+                other = root/'OtherProjects'; other.mkdir()
+                (canonical/'Source/world.json').write_text('{}'); seal()
+                with self.assertRaisesRegex(ValueError, 'Invalid bundled Lobby'):
+                    install_lobby(assets, other)
                 self.assertFalse((other/LOBBY).exists())
-                self.assertEqual(install_lobby(stage,projects),[])
+                self.assertEqual(install_lobby(assets, projects), [])
+                self.assertTrue((projects/LOBBY/world['source']).is_file())
         finally:
-            if old_assets is None: os.environ.pop('CINTERFORGE_ASSETS_ROOT',None)
-            else: os.environ['CINTERFORGE_ASSETS_ROOT']=old_assets
+            if old_assets is None: os.environ.pop('CINTERFORGE_ASSETS_ROOT', None)
+            else: os.environ['CINTERFORGE_ASSETS_ROOT'] = old_assets
 
     def test_04c_create_story_project(self):
         """Create, reopen and protect a real minimal Story on disk."""
@@ -753,6 +826,7 @@ class RepositoryContractSmoke(unittest.TestCase):
                 projects.mkdir(); assets.mkdir()
                 (projects/'keep.txt').write_text('existing project library')
                 (assets/'keep.txt').write_text('existing asset library')
+                stage = self._example_assets(assets)
                 workspace = CinterForgeCodeWorkspace(root, system='linux')
                 def command(*args):
                     return workspace.operation({'operation':'application-command','args':list(args)})
@@ -769,39 +843,40 @@ class RepositoryContractSmoke(unittest.TestCase):
                 files = {str(p.relative_to(project)):p.read_bytes() for p in project.rglob('*') if p.is_file()}
                 bundle = 'Source/My Adventure.inform/'
                 source_entry = bundle+'Source/story.ni'
-                self.assertEqual(set(files), {source_entry, bundle+'uuid.txt', bundle+'Settings.plist', *('Data/'+n+'.json' for n in ('world','people','places','things','layout','walkthrough','map','website','validation')), *('Data/WebsiteTheme/cards/'+kind+'Card.png' for kind in ('Person','Place','Thing','Story')), 'Data/WebsiteTheme/css/card-frames.css', *((p.relative_to(REPO/'webapp/data/StoryStarter').as_posix() if p.relative_to(REPO/'webapp/data/StoryStarter').parts[0] == 'Source' else 'Data/'+p.relative_to(REPO/'webapp/data/StoryStarter').as_posix()) for p in (REPO/'webapp/data/StoryStarter').rglob('*') if p.is_file() and p.name != '.DS_Store' and not p.name.startswith('._') and '__MACOSX' not in p.parts)})
-                world=json.loads(files['Data/world.json']); layout=json.loads(files['Data/layout.json'])
+                self.assertEqual(set(files), {source_entry, bundle+'uuid.txt', bundle+'Settings.plist', *('Source/'+n+'.json' for n in ('world','people','places','things','layout','walkthrough','map','website','validation')), *('Source/WebsiteTheme/cards/'+kind+'Card.png' for kind in ('Person','Place','Thing','Story')), 'Source/WebsiteTheme/css/card-frames.css', *((p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').as_posix() if p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').parts[0] == 'Source' else 'Source/'+p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').as_posix()) for p in (stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').rglob('*') if p.is_file() and p.name != '.DS_Store' and not p.name.startswith('._') and '__MACOSX' not in p.parts)})
+                world=json.loads(files['Source/world.json']); layout=json.loads(files['Source/layout.json'])
                 import plistlib, uuid
                 self.assertEqual(world['source'], source_entry)
                 self.assertEqual(plistlib.loads(files[bundle+'Settings.plist'])['IFOutputSettings']['IFSettingZCodeVersion'],256)
                 uuid.UUID(files[bundle+'uuid.txt'].decode('ascii'))
                 self.assertTrue((project/world['source']).is_file())
                 self.assertEqual([p.relative_to(project).as_posix() for p in project.rglob('story.ni')], [source_entry])
-                self.assertEqual(world['start_location_id'],json.loads(files['Data/places.json'])[0]['id'])
+                self.assertEqual(world['start_location_id'],json.loads(files['Source/places.json'])[0]['id'])
                 self.assertEqual(layout['schema'],'cinterforge.world.layout.v2')
                 self.assertEqual(layout['construction']['steps'],[{'fill':'platform'},'places','things','people'])
                 self.assertEqual(layout['places']['lobby']['bounds_xz'],[-1,-1,1,1])
                 self.assertEqual(world['start_location_id'],'lobby')
                 self.assertIn(b'The Lobby is a room.',files[source_entry])
                 self.assertIn(b'The location-key of the Lobby is "lobby".',files[source_entry])
-                self.assertEqual(json.loads(files['Data/walkthrough.json']),['discover lobby','examine workstation','talk to vendor','give coin to vendor'])
-                self.assertEqual(set(json.loads(files['Data/map.json'])['rooms']),{'lobby'})
+                self.assertEqual(json.loads(files['Source/walkthrough.json']),['discover lobby','examine workstation','talk to vendor','give coin to vendor'])
+                self.assertEqual(set(json.loads(files['Source/map.json'])['rooms']),{'lobby'})
                 self.assertEqual(world['maximum_score'],5)
                 self.assertEqual(world['initial_score'],1)
-                self.assertEqual(json.loads(files['Data/people.json'])[0]['id'],'popcorn-vendor')
+                self.assertEqual(json.loads(files['Source/people.json'])[0]['id'],'popcorn-vendor')
                 self.assertIn(b'You win!',files[source_entry])
-                self.assertEqual({row['id'] for row in json.loads(files['Data/things.json'])},{'gold-coin','popcorn','workstation'})
-                self.assertEqual(files['Data/Sounds/Atlas.mp3'],(REPO/'webapp/data/StoryStarter/Sounds/Atlas.mp3').read_bytes())
+                self.assertEqual({row['id'] for row in json.loads(files['Source/things.json'])},{'gold-coin','popcorn','workstation'})
+                self.assertEqual(files['Source/Sounds/Atlas.mp3'],(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter/Source/Sounds/Atlas.mp3').read_bytes())
                 with self.assertRaises(ValueError):
-                    workspace.operation({'operation':'inform7-preview','path':'/Data/world.json','text':'A room.'})
+                    workspace.operation({'operation':'inform7-preview','path':'/Source/world.json','text':'A room.'})
                 with self.assertRaises(ValueError):
                     workspace.operation({'operation':'inform7-preview','path':'/'+source_entry,'text':None})
                 with self.assertRaises(FileExistsError): command('story','new','my adventure')
                 self.assertEqual(files,{str(p.relative_to(project)):p.read_bytes() for p in project.rglob('*') if p.is_file()})
-                sdk = project/'Source/JavaScript/CinterMinecraftAPI.js'
-                legacy = project/'Data/CinterMinecraftAPI.js'
-                sdk.rename(legacy)
-                edited = b'var CinterMinecraftAPI = {PlayerJoin: function(Event) {}};\n'
+                self.assertFalse((project/'Source/JavaScript/CinterMinecraftAPI.js').exists())
+                sdk = project/'Source/JavaScript/LegacyStory.js'
+                legacy = project/'Data/LegacyStory.js'
+                legacy.parent.mkdir(exist_ok=True)
+                edited = b'var LegacyStory = {PlayerJoin: function(Event) {}};\n'
                 legacy.write_bytes(edited)
                 (project/'Data/Scripts').mkdir()
                 helper = project/'Data/Scripts/Helper.js'
@@ -839,6 +914,7 @@ class RepositoryContractSmoke(unittest.TestCase):
             with tempfile.TemporaryDirectory(prefix='TerminalWorldBinding-', dir=builds) as scratch:
                 root = Path(scratch); projects = root/'Projects'; assets = root/'Assets'
                 projects.mkdir(); assets.mkdir(); (assets/'keep.txt').write_text('asset')
+                self._example_assets(assets)
                 for name in ('One', 'Two'):
                     source = projects/f'STORY-{name}'/'Source'; source.mkdir(parents=True)
                     (source/'story.ni').write_text(f'"{name}".\nStarting Room is a room.\n')
@@ -882,6 +958,7 @@ class RepositoryContractSmoke(unittest.TestCase):
             with tempfile.TemporaryDirectory(prefix='TerminalSourceDiscovery-',dir=builds) as scratch:
                 root=Path(scratch); projects=root/'InteractiveFiction/Projects'; assets=root/'Assets'
                 projects.mkdir(parents=True); assets.mkdir(); (assets/'keep.txt').write_text('asset')
+                self._example_assets(assets)
                 empty=projects/'STORY-Empty'; empty.mkdir()
                 zork=projects/'STORY-Zork-Example'; (zork/'Story').mkdir(parents=True)
                 (zork/'Story/game.z3').write_bytes(b'\x03example'); (zork/'original.zil').write_text('ZIL')
@@ -963,6 +1040,7 @@ class RepositoryContractSmoke(unittest.TestCase):
             with tempfile.TemporaryDirectory(prefix='TerminalPreview-',dir=builds) as scratch:
                 root=Path(scratch); projects=root/'Projects'; assets=root/'Assets'
                 project=projects/'STORY-Test'; project.mkdir(parents=True); assets.mkdir()
+                self._example_assets(assets)
                 (project/'layout.json').write_text('{}')
                 (assets/'layout.json').write_text('{"asset":true}')
                 (assets/'.DS_Store').write_bytes(b'ignored')
@@ -974,9 +1052,9 @@ class RepositoryContractSmoke(unittest.TestCase):
                 mount=workspace.ASSET_MOUNT; config=workspace.WORKSPACE_CONFIG
                 self.assertEqual(workspace._path('/layout.json'),project/'layout.json')
                 self.assertEqual(workspace._path(mount+'/layout.json'),assets/'layout.json')
-                self.assertEqual([e['name'] for e in op('read-directory',mount)['entries']],['layout.json'])
+                self.assertEqual([e['name'] for e in op('read-directory',mount)['entries']],['CraftMaster','layout.json'])
                 settings=json.loads(base64.b64decode(op('read-file',config)['data']))
-                self.assertEqual(settings['folders'],[{'uri':'cinterforge:/','name':'STORY-Test'},{'uri':'cinterforge:'+mount,'name':'Assets'}])
+                self.assertEqual(settings['folders'],[{'uri':'cinterforge:/','name':'STORY-Test'},{'uri':'cinterforge:'+workspace.SDK_MOUNT,'name':'RuntimeSDK'},{'uri':'cinterforge:'+mount,'name':'Assets'}])
                 source=('<meta id="vscode-workbench-web-configuration" data-settings="'+html.escape(json.dumps({'folderUri':{'scheme':'cinterforge','path':'/'}}),quote=True)+'">').encode()
                 rendered=_code_workspace_configuration(source,workspace).decode()
                 self.assertIn('workspaceUri',rendered); self.assertNotIn('folderUri',rendered)
@@ -1313,7 +1391,7 @@ assert.deepEqual([...Buffer.from(spreadsheetBase64('abc',true),'base64')],[239,1
         """Preserve authored game/IF/Classic Mac catalogs and hidden Lagomorph."""
         import re
         games = json.loads((REPO / 'webapp/data/mac_games.json').read_text())
-        titles = json.loads((REPO / 'webapp/data/if_titles.json').read_text())
+        titles = json.loads((REPO.parent / 'Builds/CinterForgeServer/ServerSDK/Stage/ServerSDK/Common/InteractiveFiction/if_titles.json').read_text())
         self.assertEqual(len(games['games']), 61)
         self.assertEqual(len(titles['titles']), 16)
         self.assertEqual(len({item['command'] for item in games['games']}), 61)

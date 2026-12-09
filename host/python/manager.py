@@ -877,6 +877,14 @@ def stage_host(builds: Path) -> dict:
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store'))
         # Documentation is authored exactly once in docs/Documentation; copy
         # only this customer-facing collection, never the surrounding docs.
+        # The installed CraftMaster package owns RuntimeSDK. Code references
+        # that package directly; never create another webapp/RuntimeSDK copy.
+        from host.lifecycle.server_sdk import member as server_member
+        for name in ('launch.py', 'cinterforge_display.py', 'terminal_mount.py', 'CinterForgeBedrockMap.py'):
+            output = candidate / 'webapp/bedrock_display' / name
+            output.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(server_member('Bedrock/Display/' + name, builds=builds), output)
+        shutil.copy2(server_member('Common/InteractiveFiction/if_titles.json', builds=builds), candidate / 'webapp/data/if_titles.json')
         stage_code_documentation(repo, candidate / 'webapp')
         if app_shell:
             from host.lifecycle.craftmaster_dependency import craftmaster_minecraft_runtime

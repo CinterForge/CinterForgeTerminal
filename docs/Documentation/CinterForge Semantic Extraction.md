@@ -46,7 +46,7 @@ All paths in this table are relative to CinterForgeServer/cf/ifserver/. The refa
 
 ## Source authority
 
-The canonical editable project is Builds/InteractiveFiction/Projects/STORY-<id>. Source resolution searches Project/Source for a maintained .ni entry, excluding generated wrappers, examples, Build, Index and Release copies. Ambiguous candidates are errors. A non-runnable Series is selected from its manifest and is not treated as a standalone game.
+A customer Story lives in the configured Projects collection (conventional developer default: Builds/InteractiveFiction/Projects/STORY-<id>). The editable Lobby example lives in that same Projects collection; the installed seed is a generated distribution, not another authored copy. Source resolution searches Project/Source for a maintained .ni entry, excluding generated wrappers, examples, Build, Index and Release copies. Ambiguous candidates are errors. A non-runnable Series is selected from its manifest and is not treated as a standalone game.
 
 The source hash is computed from UTF-8 source bytes. The authored-input fingerprint combines the entry and local extension filenames and their content digests. The current fingerprint is checked when opening a candidate; JSON overlay edits are reconciled live rather than treated as a change to logical source identity.
 

@@ -1936,7 +1936,7 @@ class CinterForgeBedrockManager:
             command = result.stdout.strip() if result.returncode == 0 else ''
             if 'run-mac-bds.sh' in command and str(self.run_root) in command:
                 return True
-            launcher = str(self.builds / 'CinterForgeTerminal/Dependencies/LinuxKit/mac/arm64/CinterBDSVM')
+            launcher = str(self.builds / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64/CinterBDSVM')
             if launcher not in command:
                 return False
             # lsof is built into macOS. Verify process cwd rather than assuming
@@ -2280,7 +2280,7 @@ class CinterForgeBedrockManager:
             # LinuxKit runs Bedrock under Rosetta using the same guest
             # runtime closure already staged by `./Cinter stage mac`.
             # Do not copy LinuxKit source or invent another guest installer.
-            guest = self.builds / 'CinterForgeTerminal/Dependencies/LinuxKit/mac/arm64'
+            guest = self.builds / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64'
             tools = guest / 'GuestRuntime'
             for required in ('CinterBDSVM', 'cinter-bds-kernel',
                              'cinter-bds-initrd.img', 'cinter-bds-cmdline'):

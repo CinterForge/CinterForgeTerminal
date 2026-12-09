@@ -92,13 +92,14 @@ Builds/Assets/<canonical UCI directories>
 
 ## Existing Assets library and Cloudflare contract
 
-The developer's authoritative local asset library is the selected
-`Builds/Assets`, including nested directories such as
+The developer's authoritative local asset library is the sibling
+`Builds/Assets` (next to the repositories; no shell setup required), including nested directories such as
 `Animated/Mixamo/<UCI>` and `Animated/Fixed/<UCI>`. The installed lightweight
 Terminal retains its Steam state root, but Assets report/import/view and
 Assets setup/publish use the ONE explicitly selected DevTools Builds root when
-configured. `CINTERFORGE_ASSETS_ROOT` is an optional explicit absolute-path
-override. No automatic search of `~/Source`, no new Builds on app launch, and
+configured. The installed application saves its Assets selection in workspace
+settings. `CINTERFORGE_ASSETS_ROOT` is only an optional process-local
+absolute-path override for special invocations, not persistent configuration. No automatic search of `~/Source`, no new Builds on app launch, and
 no alternate asset libraries invented by the Host. Without an explicitly selected shared library, import, view and report
 refuse to create another independent Assets tree under Steam and report the
 selection error. The installed app's mutable Steam state remains for its own
@@ -211,3 +212,12 @@ In Asset View, use **Re-Blockify** on a saved Block representation to enter the 
 ## Character portraits
 
 Each person in a Story uses a shared portrait reference in its `Data/people.json` binding, resolved from the character asset or an explicitly supplied image. The same resolved image appears in the Site, Talk, custom Minecraft conversation and trading dialog, and Companion. Preserve original source media and let Build package portable derivatives.
+
+
+## Shared CraftMaster native content
+
+The CraftMaster repository owns shared Java packs under RuntimeSDK/Java, the authoring RuntimeSDK, while the canonical editable Lobby lives in the configured Projects collection. Server owns the native shared Bedrock packs and bridge JavaScript under ServerSDK/Bedrock. Build composes the verified SDK inputs into the runtime package; Stage distributes that output. No Assets/CraftMaster library is required. Pack UUIDs, versions, dependency declarations, installed pack names and behavior scripts are unchanged. Story-specific Gold Coin and Popcorn content remains in the Lobby. The legacy University compatibility catalog is still being reconciled; do not delete it. See the SDK manual for the exact ownership and lifecycle contract.
+
+## Portable Story content (planned)
+
+Shared platform content is distributed through the SDK owner stages; Story-specific content belongs to the Story. New authored People, Places and Things will support portable folders under `Source/Entities/{People,Places,Things}/<entity>/`, containing metadata, reusable behavior and all required artwork/native bindings. Build will validate and compose these packages with shared Assets through existing conversion pipelines. This is an approved future authoring format, not a supported importer yet. Existing built-in objects and the Lobby need not be reorganized. See the Story Project Format and RuntimeSDK root manual for the planned contract.

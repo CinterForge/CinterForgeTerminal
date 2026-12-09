@@ -195,10 +195,10 @@ def _stage_complete_resources(builds: Path, app: Path) -> None:
         (builds / 'InteractiveFiction/CodeOSS/Web', payload / 'CodeOSS'),
         (builds / 'Applications/CinterForgeCode/Emulators/Quadra650/Lagomorph',
          payload / 'Applications/CinterForgeCode/Emulators/Quadra650/Lagomorph'),
-        (builds / 'CinterForgeTerminal/Dependencies/LinuxKit/mac/arm64',
-         payload / 'CinterForgeTerminal/Dependencies/LinuxKit/mac/arm64'),
-        (builds / 'CinterForgeTerminal/Dependencies/BedrockDisplay/linux',
-         payload / 'CinterForgeTerminal/Dependencies/BedrockDisplay/linux'),
+        (builds / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64',
+         payload / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64'),
+        (builds / 'CinterForgeServer/Dependencies/BedrockDisplay/linux',
+         payload / 'CinterForgeServer/Dependencies/BedrockDisplay/linux'),
         (builds / 'CinterForgeTerminal/Dependencies/ZMachine/0.3.2',
          payload / 'CinterForgeTerminal/Dependencies/ZMachine/0.3.2'),
     )
@@ -233,6 +233,12 @@ def _stage_complete_resources(builds: Path, app: Path) -> None:
             shutil.copy2(host / relative, dest)
     for source, destination in sources:
         _copy_runtime_tree(source, destination)
+    from host.lifecycle.server_sdk import hosting_assets
+    for relative, source in hosting_assets(builds).items():
+        destination = payload / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if not destination.is_file() or not filecmp.cmp(source, destination, shallow=False):
+            shutil.copy2(source, destination)
     # CraftMaster is built/staged first by the Terminal Build orchestrator.
     # Copy its verified, *unsigned* native Mac closure into the actual app
     # before codesign. Never leave a previous signed CraftMaster executable
@@ -296,7 +302,7 @@ def _stage_complete_resources(builds: Path, app: Path) -> None:
     receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     # The guest probe and loader are required by Bedrock when users install
     # it later. Neither LinuxKit Setup nor the app includes a BDS executable.
-    guest = payload / 'CinterForgeTerminal/Dependencies/LinuxKit/mac/arm64/GuestRuntime'
+    guest = payload / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64/GuestRuntime'
     for name in ('glibc-x86_64/ld-linux-x86-64.so.2','cinter-nethernet-probe'):
         if not (guest / name).is_file():
             raise RuntimeError('Bedrock guest dependency not provisioned: '+str(guest/name))
@@ -484,7 +490,7 @@ def _sign_and_verify_with_login_keychain(app: Path) -> None:
     # files and previously stripped the VM's own entitlements. Preserve
     # entitlements when re-signing the complete nested runtime closure.
     from host.linux.launcher_signing import sign_launcher, has_virtualization_entitlement
-    vm = (app / 'Contents/Resources/Builds/CinterForgeTerminal/Dependencies/'
+    vm = (app / 'Contents/Resources/Builds/CinterForgeServer/Dependencies/'
           'LinuxKit/mac/arm64/CinterBDSVM')
     if not vm.is_file():
         raise RuntimeError(f'Packaged VM launcher missing: {vm}')

@@ -235,7 +235,8 @@ The Terminal HTTP interface is not encrypted. Use a trusted LAN or secure tunnel
 def _cli_if_catalog():
     from runtime import CinterForgeSettings as _CinterForgeSettings
     from pathlib import Path
-    manifest = _CinterForgeSettings.ASSETS / 'data/if_titles.json'
+    from runtime.CinterForgeServerResources import if_titles
+    manifest = if_titles()
     data = json.loads(manifest.read_text(encoding='utf-8'))
     if data.get('schema') != 'cinterforge.terminal.external-if-titles.v1' or len(data.get('titles', [])) != 16:
         raise RuntimeError('Invalid Terminal external story catalog')

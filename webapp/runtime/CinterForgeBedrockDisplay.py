@@ -50,11 +50,12 @@ def install(manager):
         _atomic_write(package_receipt, (json.dumps(verified, indent=2)+'\n').encode('utf-8'))
         manager._append_log('CINTERFORGE_DISPLAY_BDS_RECEIPT_VERIFIED: '
                             + BDS_ARCHIVE_VERSION + ' ' + verified['sha256'])
-    source=manager.builds/'CinterForgeTerminal/Dependencies/BedrockDisplay'/manager.target
+    source=manager.builds/'CinterForgeServer/Dependencies/BedrockDisplay'/manager.target
     root = prepare_display_provider(source, manager.run_root, manager.target)
     for name in ('launch.py','cinterforge_display.py','terminal_mount.py'):
         dst=root/name if name=='launch.py' else root/'site'/name
-        shutil.copy2(ASSETS/'bedrock_display'/name,dst)
+        from runtime.CinterForgeServerResources import resource
+        shutil.copy2(resource('Bedrock/Display/' + name, 'bedrock_display/' + name), dst)
     obsolete=root/'site/cinterforge_display-1.0.dist-info'
     if obsolete.is_dir(): shutil.rmtree(obsolete)
     info=root/'site/endstone_cinterforge_display-1.0.dist-info'; info.mkdir(exist_ok=True)
@@ -69,7 +70,7 @@ def install(manager):
         for p in io.glob(pattern): p.unlink(missing_ok=True)
     for p in io.glob('*.tiles'):
         if p.is_dir() and not p.is_symlink(): shutil.rmtree(p)
-    enabled.write_text("Endstone 0.11.16 / MediaPlayer 2.3.1\n",encoding="utf-8")
+    enabled.write_text("Endstone 0.11.17.dev128 / MediaPlayer 2.3.1\n",encoding="utf-8")
     manager._append_log('CINTERFORGE_DISPLAY_DEPENDENCIES_INSTALLED: BDS ' + BDS_ARCHIVE_VERSION + '; ' + str(root))
     return root
 

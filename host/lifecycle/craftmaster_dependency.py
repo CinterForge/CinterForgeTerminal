@@ -687,6 +687,24 @@ def _guest_lifecycle(builds: Path, action: str, target: str, *, docker: str | No
               ('--mount', f'type=bind,src={docker_bind_source(leveldb)},dst=/leveldb,readonly'),
               ('--mount', f'type=bind,src={docker_bind_source(builds)},dst=/builds'),
               ('--mount', f'type=bind,src={docker_bind_source(shared)},dst=/craftmaster-reference')]
+    # The configured shared Assets library may be outside Builds. The guest
+    # must consume the same distribution, not an older default Assets tree.
+    configured_assets = os.environ.get('CINTERFORGE_ASSETS_ROOT')
+    guest_assets = None
+    if configured_assets:
+        assets = Path(configured_assets).absolute()
+        if not assets.is_dir() or any(p.is_symlink() for p in (assets, *assets.parents)):
+            raise RuntimeError('Missing or linked configured Assets root: ' + str(assets))
+        guest_assets = '/craftmaster-assets'
+        mounts.append(('--mount', f'type=bind,src={docker_bind_source(assets)},dst={guest_assets},readonly'))
+    configured_projects = os.environ.get('CINTERFORGE_PROJECTS_ROOT')
+    guest_projects = None
+    if configured_projects:
+        projects = Path(configured_projects).expanduser()
+        if not projects.is_absolute() or not projects.is_dir() or any(p.is_symlink() for p in (projects, *projects.parents)):
+            raise RuntimeError('Missing or linked configured Projects root: '+str(projects))
+        guest_projects = '/craftmaster-projects'
+        mounts.append(('--mount', f'type=bind,src={docker_bind_source(projects)},dst={guest_projects},readonly'))
     if action == 'test':
         expected = workspace / 'Acceptance' / target
         if (acceptance != expected or not expected.is_dir() or
@@ -708,6 +726,10 @@ def _guest_lifecycle(builds: Path, action: str, target: str, *, docker: str | No
                 '--env', 'CINTER_CRAFTMASTER_SKIP_WORLD_SETUP=1',
                 '--env', 'CINTER_CRAFTMASTER_DATA_OFFLINE=1',
                 '--env', 'CINTER_CRAFTMASTER_REFERENCE_ROOT=' + target_path('/craftmaster-reference')])
+    if guest_assets:
+        cmd.extend(['--env', 'CINTERFORGE_ASSETS_ROOT=' + target_path(guest_assets)])
+    if guest_projects:
+        cmd.extend(['--env', 'CINTERFORGE_PROJECTS_ROOT=' + target_path(guest_projects)])
     if action == 'test':
         temp = '/builds/Intermediates/CinterForgeCraftMaster/CompilerTemp'
         (builds / temp.removeprefix('/builds/')).mkdir(parents=True, exist_ok=True)
@@ -868,8 +890,8 @@ def build_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
         # The owner Build receipt is authoritative, not Terminal's Setup
         # timestamp, source metadata, or integration implementation. A local
         # CraftMaster source change must be built by its owning lifecycle.
-        # Bootstrap missing owner outputs only; a newer owner Build restages
-        # without running the compiler again.
+        # Reuse current owner outputs; the owner checks resource freshness
+        # against exact authored SDK and Lobby inputs before we package them.
         built = owner_root / 'Build' / target / 'receipt.json'
         try:
             build = json.loads(built.read_text(encoding='utf-8'))
@@ -879,10 +901,13 @@ def build_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
                     not isinstance(build.get('resources'), dict) or
                     binary.stat().st_size != build.get('bytes') or _digest(binary) != build.get('sha256')):
                 raise RuntimeError('Missing or incomplete owner Build')
-        except (OSError, ValueError, RuntimeError, TypeError):
+            source = dependency_source(builds, 'cinterforge-craftmaster')
+            subprocess.run([sys.executable, '-B', str(source/'Cinter'), 'status', 'resources', target],
+                           cwd=source, env=_host_environment(builds), check=True)
+        except (OSError, ValueError, RuntimeError, TypeError, subprocess.CalledProcessError):
             if not setup_receipts_present(builds, (target,)):
                 raise RuntimeError('CraftMaster owner Setup is required for ' + target)
-            print('[CRAFTMASTER BUILD] Missing owner Build ' + target + '; bootstrapping', flush=True)
+            print('[CRAFTMASTER BUILD] Missing or stale owner Build ' + target + '; refreshing', flush=True)
             if target == 'mac':
                 _host_lifecycle(builds, 'build', target)
             else:
@@ -891,15 +916,31 @@ def build_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
         expected = {'data/' + name: digest for name, digest in build['resources'].items()}
         expected['bin/' + build['filename']] = build['sha256']
         expected.update({'bin/' + name: digest for name, digest in build.get('runtime_dlls', {}).items()})
+        from host.lifecycle.runtime_sdk import distribution
+        runtime_manifest = distribution(builds) / 'Manifest.json'
         try:
             stage = staged_craftmaster(builds, target)
             manifest = json.loads((stage / 'manifest.json').read_text(encoding='utf-8'))
             if (manifest.get('build_sha256') != build['sha256'] or
-                    manifest.get('version') != build.get('version') or manifest['files'] != expected):
+                    manifest.get('version') != build.get('version') or manifest['files'] != expected
+                    or not runtime_manifest.is_file() or _digest(runtime_manifest) != build['resources'].get('Projects/RuntimeSDK/Manifest.json')):
                 raise RuntimeError('Owner Stage does not describe latest Build')
         except (OSError, ValueError, RuntimeError, KeyError, TypeError):
             _host_lifecycle(builds, 'stage', target)
             stage = staged_craftmaster(builds, target)
+        # The latest owner Build receipt is insufficient when an SDK has since
+        # been restaged. Refuse to package a stale native dependency; the owner
+        # remains responsible for compiling it, and Stage remains copy-only.
+        server_manifest = Path(os.environ.get('CINTERFORGE_SERVER_SDK_ROOT') or
+                               builds/'CinterForgeServer/ServerSDK/Stage/ServerSDK')/'Manifest.json'
+        for member, manifest_path in (
+                ('Projects/RuntimeSDK/Manifest.json', runtime_manifest),
+                ('ServerSDK/Manifest.json', server_manifest)):
+            if not manifest_path.is_file() or manifest_path.is_symlink():
+                raise RuntimeError('Missing staged SDK: '+str(manifest_path))
+            if build['resources'].get(member) != _digest(manifest_path):
+                raise RuntimeError('CraftMaster '+target+' Build uses stale '+member+
+                                   '; run CraftMaster ./Cinter all all before Terminal Build')
         if target == 'win':
             try:
                 _verified_windows_runtime(builds, stage / 'bin/CinterForgeCraftMaster.exe')
@@ -1189,3 +1230,34 @@ def verify_embedded_craftmaster(app_root: Path, target: str) -> Path:
     if target == 'win':
         verify_packaged_windows_runtime(folder, binary)
     return binary
+
+
+def verify_current_embedded_dependencies(builds: Path, app_root: Path, target: str) -> None:
+    """Test-only current owner to installed application proof, separate from self-integrity."""
+    base = app_root / 'Contents/Resources/Builds' if target == 'mac' else app_root / 'Builds'
+    from host.lifecycle.server_sdk import hosting_assets
+    for name, owner in hosting_assets(builds).items():
+        installed = base / name
+        if not installed.is_file() or installed.is_symlink() or _digest(installed) != _digest(owner):
+            raise RuntimeError('Installed Server hosting is stale: ' + name + '; run Terminal Build and Stage')
+        print('[DEPENDENCY TEST] CURRENT ' + name + ' ' + _digest(installed), flush=True)
+    if _local_craftmaster(builds):
+        source = dependency_source(builds, 'cinterforge-craftmaster')
+        subprocess.run([sys.executable, '-B', str(source/'Cinter'), 'status', 'resources', target],
+                       cwd=source, env=_host_environment(builds), check=True)
+    stage = staged_craftmaster(builds, target)
+    owner_manifest = json.loads((stage / 'manifest.json').read_text('utf-8'))
+    installed_manifest = json.loads((base / 'CinterForgeCraftMaster' / target / 'manifest.json').read_text('utf-8'))
+    expected, actual = owner_manifest['files'], installed_manifest['files']
+    if _local_craftmaster(builds):
+        build = json.loads((builds / 'CinterForgeCraftMaster/Build' / target / 'receipt.json').read_text('utf-8'))
+        if (owner_manifest.get('build_sha256') != build['sha256'] or
+                {k:v for k,v in expected.items() if k.startswith('data/')} != {'data/' + k:v for k,v in build['resources'].items()}):
+            raise RuntimeError('CraftMaster owner Stage differs from current Build; run CraftMaster all ' + target)
+    if owner_manifest.get('build_sha256') != installed_manifest.get('build_sha256'):
+        raise RuntimeError('Installed CraftMaster native Build identity is stale; run Terminal Build and Stage')
+    # macOS codesigning may change the native executable digest; authored data may never differ.
+    if ({k:v for k,v in expected.items() if k.startswith('data/')} !=
+            {k:v for k,v in actual.items() if k.startswith('data/')}):
+        raise RuntimeError('Installed CraftMaster authored data is stale; run Terminal Build and Stage')
+    print('[DEPENDENCY TEST] CURRENT CraftMaster ' + target + ' authored data', flush=True)
