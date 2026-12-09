@@ -646,7 +646,7 @@ def _guest_lifecycle(builds: Path, action: str, target: str, *, docker: str | No
                      cross=None, acceptance: Path | None = None, test_python: Path | None = None) -> None:
     """Run standalone Cinter in Terminal's pre-existing AMD64 Debian image.
 
-    Both source trees mount readonly; software outputs remain under /builds.
+    CraftMaster, LevelDB and Server source trees mount readonly; software outputs remain under /builds.
     Only the host's non-world ReferenceData directory is mounted for compilation.
     No user saves, maps or annotations are exposed as guest saves. Compiler
     smoke fixtures use the disposable Linux home. Explicit standalone Test
@@ -659,6 +659,10 @@ def _guest_lifecycle(builds: Path, action: str, target: str, *, docker: str | No
             raise RuntimeError('Guest acceptance inputs are only valid for Test')
         return _host_lifecycle(builds, action, target)
     source, leveldb = _source_roots(builds)
+    server = dependency_source(builds, 'CinterForgeServer')
+    access = server / 'ServerSDK/Bedrock/CinterForgeBedrockAccess.py'
+    if not access.is_file() or any(p.is_symlink() for p in (access, *access.parents)):
+        raise RuntimeError('Missing or linked ServerSDK Bedrock access source: ' + str(access))
     if action in ('setup', 'build'):
         # Data acquisition and mapping generation are host-owned, respectively
         # Setup and Build. The existing compiler guest has no network.
@@ -685,6 +689,7 @@ def _guest_lifecycle(builds: Path, action: str, target: str, *, docker: str | No
         raise RuntimeError('CraftMaster reference data missing; run Terminal Setup')
     mounts = [('--mount', f'type=bind,src={docker_bind_source(source)},dst=/craftmaster,readonly'),
               ('--mount', f'type=bind,src={docker_bind_source(leveldb)},dst=/leveldb,readonly'),
+              ('--mount', f'type=bind,src={docker_bind_source(server)},dst=/CinterForgeServer,readonly'),
               ('--mount', f'type=bind,src={docker_bind_source(builds)},dst=/builds'),
               ('--mount', f'type=bind,src={docker_bind_source(shared)},dst=/craftmaster-reference')]
     # The configured shared Assets library may be outside Builds. The guest
