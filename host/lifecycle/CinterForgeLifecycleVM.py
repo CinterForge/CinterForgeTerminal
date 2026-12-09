@@ -41,6 +41,13 @@ if os.name != 'nt':
 class CinterForgeLifecycleVM:
     """Boot/reuse one runtime VM; its caller retains worker and guest ownership."""
 
+    # Shared developer guest only. The previous 96 GiB allocation left less
+    # than 15 GiB free for the Linux CinterEnv wheel install (14.5 GiB peak
+    # before archive sealing). Keep headroom for both foreign targets without
+    # deleting existing images, volumes or installed application state.
+    SETUP_DISK_GIB = 160
+    SETUP_FREE_GIB = 32
+
     def __init__(self, builds: Path):
         """Own only the Setup/Build/Test t backend in the canonical Builds tree."""
         self.builds = builds.resolve(strict=True)
@@ -372,8 +379,16 @@ class CinterForgeLifecycleVM:
                 return
             # Catch an unexpanded/full t filesystem before a long Docker image
             # build or Wine preflight.  Build/runtime never repair storage.
+            # The daemon's data root owns the default local named volumes,
+            # including /cinterwine. Do not assume /var/lib/docker is the
+            # configured location or measure the Mac host filesystem.
+            root = call([docker, 'info', '--format', '{{.DockerRootDir}}'])
+            docker_root = root.stdout.strip()
+            if root.returncode or not docker_root.startswith('/') or '\n' in docker_root:
+                raise RuntimeError('Cannot identify managed t Docker storage root: '
+                                   + (root.stderr or root.stdout)[-600:])
             space = call([colima, 'ssh', '--profile', self.profile, '--',
-                          'df', '-Pk', '/var/lib/docker'], timeout=35)
+                          'df', '-Pk', docker_root], timeout=35)
             rows = space.stdout.strip().splitlines() if space.returncode == 0 else []
             try:
                 fields = rows[-1].split()
@@ -381,14 +396,21 @@ class CinterForgeLifecycleVM:
             except (IndexError, ValueError) as exc:
                 raise RuntimeError('Cannot measure managed t Docker filesystem: '
                                    + (space.stderr or space.stdout)[-600:]) from exc
-            progress(f'Owned t Docker storage: {capacity_kib // 1048576} GiB capacity, '
-                     f'{available_kib // 1048576} GiB free')
-            if capacity_kib < min_disk_gib * 1048576 * 3 // 4:
-                raise RuntimeError('Managed t Docker disk did not grow to the Setup '
-                                   f'capacity of {min_disk_gib} GiB; preserving VM state')
-            if available_kib < 4 * 1048576:
-                raise RuntimeError('Managed t Docker disk has under 4 GiB free after '
-                                   'Setup disk provisioning; preserving VM state')
+            progress(f'Owned t Docker storage at {docker_root}: '
+                     f'{capacity_kib / 1048576:.2f} GiB capacity, '
+                     f'{available_kib / 1048576:.2f} GiB free')
+            # Allow filesystem metadata overhead, not an unexpanded 96 GiB
+            # disk masquerading as the requested Setup allocation.
+            if capacity_kib < min_disk_gib * 1048576 * 9 // 10:
+                raise RuntimeError('Managed t Docker filesystem did not grow to the Setup '
+                                   f'capacity of {min_disk_gib} GiB: '
+                                   f'{capacity_kib / 1048576:.2f} GiB measured at {docker_root}; '
+                                   'preserving VM state')
+            if available_kib < self.SETUP_FREE_GIB * 1048576:
+                raise RuntimeError(f'Managed t Docker filesystem at {docker_root} has '
+                                   f'{available_kib / 1048576:.2f} GiB free; '
+                                   f'Setup requires at least {self.SETUP_FREE_GIB} GiB for native '
+                                   'environment assembly; preserving VM state')
 
         def active_containers(via_guest: bool) -> bool:
             argv = ([colima, 'ssh', '--profile', self.profile, '--', 'docker', 'ps', '--quiet']
