@@ -1,6 +1,6 @@
-# CinterForge Terminal · Acknowledgments and third-party work
+# Acknowledgments and third-party work
 
-[Back to the User Manual](CinterForge%20Terminal%20User%20Manual.md)
+[Back to the User Manual](01%20-%20User%20Manual.md)
 
 This reference identifies notable projects, code, services, and media that CinterForge Terminal builds on, calls, or can retrieve. It is a communications inventory, not a substitute for the license files and notices shipped with each release. Verify each item against the exact release artifact before publication.
 

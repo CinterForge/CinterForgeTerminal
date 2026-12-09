@@ -31,7 +31,7 @@ addEventListener('submit',e=>{if(!local(e.target.action)||String(e.target.method
 })();</script>'''
 
 
-def open_preview(workspace, file: Path, token=None):
+def open_preview(workspace, file: Path, token=None, *, private_root=None):
     if not file.is_file() or file.suffix.lower() not in ('.html','.htm'):
         raise ValueError('Select an existing HTML document')
     # Website pages share the authored site root, including nested faculty pages.
@@ -43,6 +43,14 @@ def open_preview(workspace, file: Path, token=None):
             break
     if not any(root.is_relative_to(p) for _,p in workspace.roots):
         root = file.parent
+    if private_root is not None:
+        preview_base = workspace.writable_root / 'CinterForgeTerminal/CodeOSS/StoryPreview'
+        root = Path(private_root)
+        if (root.name != 'Site' or root.parent.parent != preview_base or
+                not re.fullmatch(r'[a-f0-9]{64}', root.parent.name) or
+                not file.resolve().is_relative_to(root.resolve()) or
+                any(p.is_symlink() for p in (file, *file.parents))):
+            raise PermissionError('Unsafe private Website preview')
     now = time.monotonic()
     entries = workspace.html_previews
     for key, (_,_,expires) in list(entries.items()):

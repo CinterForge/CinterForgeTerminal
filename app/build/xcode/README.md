@@ -74,7 +74,7 @@ code             Open Code-OSS
 
 To start a Minecraft world, follow `bedrock eula`, `bedrock install`, and `bedrock run "<world name>"` when prompted and authorized. `minecraft` **attaches to the running server**; it does not start one.
 
-See the **[User Manual](../../../docs/User%20Manual.md)** for installing, finding games, using the museum, working in Code-OSS, managing worlds and understanding optional development tooling.
+See the **[User Manual](../../../docs/Documentation/01%20-%20User%20Manual.md)** for installing, finding games, using the museum, working in Code-OSS, managing worlds and understanding optional development tooling.
 
 ## How it works
 
@@ -109,7 +109,7 @@ After public verification, the publisher updates the **managed download section 
 
 ## Documentation
 
-- [User Manual](../../../docs/User%20Manual.md) — product features, first steps and complete command workflows
+- [User Manual](../../../docs/Documentation/01%20-%20User%20Manual.md) — product features, first steps and complete command workflows
 - [Games and Experiences](../../../docs/Game%20Catalog.md) — all game commands, 16 stories and Lagomorph
 - [Architecture](../../../docs/Architecture.md) — native Host, WebViews, Python, services and platform boundaries
 - [Build and Release](../../../docs/Build%20and%20Release.md) — lifecycle phases, four release archives and publication

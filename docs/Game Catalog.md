@@ -347,7 +347,7 @@ The `games` list places `bedrock` last, after JOSHUA, the 16 individual interact
 
 Choose the single Current World through the report or with `bedrock world <name>`. Each world independently remembers its selected CinterForge pack, which can be chosen with `bedrock pack <name>` or through `bedrock packs` (available without developer credentials). Use `bedrock pack none` to clear the selected pack for that world only. The server commands are `bedrock start`, `bedrock run` and `bedrock stop`; neither start command accepts a world name. If the Java source changed since its converted Bedrock world was created, Bedrock asks to update the conversion or run the older conversion explicitly. The report and map viewer show the same readiness state, and conversion outputs reside inside the source Java save's `CinterForge/` folder.
 
-The official Bedrock Dedicated Server is installed only as needed after explicit EULA acceptance. It runs the selected Bedrock world in its own interactive terminal tab, retaining the existing managed server copy and authoritative saves. Existing server-wide operator and allowlist commands remain under `bedrock op` and `bedrock allowlist`. For the complete current command flow, see the [User Manual](User%20Manual.md).
+The official Bedrock Dedicated Server is installed only as needed after explicit EULA acceptance. It runs the selected Bedrock world in its own interactive terminal tab, retaining the existing managed server copy and authoritative saves. Existing server-wide operator and allowlist commands remain under `bedrock op` and `bedrock allowlist`. For the complete current command flow, see the [User Manual](Documentation/01%20-%20User%20Manual.md).
 
 ## Lagomorph
 

@@ -28,9 +28,19 @@ window.CinterTerminalNewTab = async (kind = 'mac') => {
     // Opening it outside Code focuses the workbench; its extension owns the
     // single Linux/Windows shell and creates no duplicate on repeated requests.
     if (kind === 'linux' || kind === 'win') {
-      if (CinterForgeState.codeIsActive()) return CinterForgeState.sendCodeCommand('new-terminal', {backend: kind});
-      const existing = CinterForgeState.tabs.find(tab => !tab.closed && tab.profileId === 'codeoss');
-      return existing ? CinterForgeState.activateTab(existing) : CinterForgeState.openSession('codeoss');
+      if (!CinterForgeState.codeIsActive()) {
+        await window.CinterTerminalNewTab('code');
+      }
+      if (!CinterForgeState.codeIsActive()) return;
+      // Opening Code is not the requested Bash action. Wait for the existing
+      // command bridge, then dispatch the selected terminal exactly once.
+      for (let attempt = 0; attempt < 100 && CinterForgeState.codeIsActive() &&
+           !(CinterForgeState.codeOwnerId && CinterForgeState.codeReady); attempt++)
+        await new Promise(resolve => setTimeout(resolve, 100));
+      const command = kind === 'linux' ? 'cinterforge.newLinuxTerminal' : 'cinterforge.newWindowsTerminal';
+      if (!CinterForgeState.codeReady || !CinterForgeState.sendCodeCommand('vscode-command', {command}))
+        CinterForgeState.applicationDialog('Code', 'Cannot open ' + (kind === 'linux' ? 'Linux' : 'Windows') + ' Bash: the workbench command bridge is not ready.');
+      return;
     }
     // The same menu always has the same label. Its destination depends on mode.
     // In Code: create a VS Code integrated terminal tab. Else: outer Session tab.

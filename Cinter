@@ -362,7 +362,9 @@ def _runtime_environment_for_apps(phase: str, targets: tuple[str, ...]) -> None:
     foreign = tuple(target for target in targets if target != native)
     if foreign:
         print('[RuntimeEnv] Independent native installation on target host: ' + ', '.join(foreign), flush=True)
-    targets = tuple(target for target in targets if target == native)
+    # Documentation is produced once on the native build host, even for a
+    # foreign-only app build. Setup provisions its existing RuntimeEnv.
+    targets = (native,) if phase in ('setup', 'build') and native and targets else tuple(target for target in targets if target == native)
     if not targets:
         return
     if str(REPO / 'webapp') not in sys.path:
@@ -384,6 +386,9 @@ def _runtime_environment_for_apps(phase: str, targets: tuple[str, ...]) -> None:
                 verify_staged_runtime_environment(root, target)
         else:
             raise ValueError('Unknown RuntimeEnv application lifecycle phase')
+    if phase == 'build':
+        from host.lifecycle.documentation import build_documentation
+        build_documentation(REPO, BUILDS)
 
 
 def main(argv: list[str]) -> int:
@@ -393,6 +398,9 @@ def main(argv: list[str]) -> int:
     its application/channel rather than inferring targets or publishing in
     response to a general Setup/Build/Stage action.
     """
+    if argv == ['build', 'documentation']:
+        _runtime_environment_for_apps('build', ({'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}[platform.system()],))
+        return 0
     if argv in (['build', 'sdk'], ['stage', 'sdk']):
         raise ValueError('RuntimeSDK is owned by cinterforge-craftmaster; run its ./Cinter '+ ' '.join(argv))
     if argv and argv[0] == 'reboot':

@@ -141,6 +141,15 @@
       {
         "command": "cinterforge.previewFile",
         "title": "CinterForge: Preview File"
+      },
+      {
+        "command": "cinterforge.storyWorkspace.refresh",
+        "title": "Refresh Story Workspace",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "cinterforge.storySource",
+        "title": "Edit Story Source"
       }
     ],
     "configuration": {
@@ -301,6 +310,30 @@
           "command": "cinterforge.previewFile",
           "when": "resourceFilename == layout.json || resourceFilename == ImageProperties.xml || resourceFilename =~ / Zoomify$/ || resourceExtname =~ /\\.(gltf|glb|svg|png|jpg|jpeg|webp|gif|html?|md|markdown|docx|schem|ogg|mp3|pdf|pff|zfy|csv|tsv|tab|json|ni|rive)$/i",
           "group": "navigation@35"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "cinterforge.storyWorkspace.refresh",
+          "when": "view == cinterforge.storyWorkspace",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "cinterforge.storySource",
+          "when": "view == cinterforge.storyWorkspace && viewItem == storySource",
+          "group": "inline"
+        }
+      ]
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "cinterforge.storyWorkspace",
+          "name": "Story",
+          "when": "cinterforge.hostTerminal",
+          "visibility": "visible"
         }
       ]
     }

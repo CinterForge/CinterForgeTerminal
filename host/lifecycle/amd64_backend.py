@@ -178,11 +178,11 @@ def managed_amd64_backend(builds: Path, *, setup: bool = True):
             # Set ownership before start: even a partially booted VM is ours
             # to stop if an exception or timeout interrupts the start.
             owns_vm = True
-            # One guest stores the cross SDK, Docker images, Wine state and
-            # both targets' native environment assembly. Setup grows its disk
-            # in place; Build/Test may start t but never resize or repair it.
+            # Setup owns capacity provisioning.  The original 32-GiB t disk is
+            # too small for the pinned Windows cross SDK plus BuildKit/Wine.
+            # Build/Test may start t but must never resize or repair it.
             docker = vm.ensure_docker_locked(
-                sdk, env, builds.parent, min_disk_gib=vm.SETUP_DISK_GIB if setup else None)
+                sdk, env, builds.parent, min_disk_gib=96 if setup else None)
             arch = subprocess.run([docker, 'info', '--format', '{{.Architecture}}'],
                                   env=env, capture_output=True, text=True,
                                   timeout=45, check=False)

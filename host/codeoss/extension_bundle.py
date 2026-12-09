@@ -33,6 +33,7 @@ SCRIPT_PATHS = (
     'terminals/TerminalManager.js',
     'editor/StoryLanguage.js',
     'editor/StoryEditor.js',
+    'editor/StoryWorkspace.js',
     'editor/LayoutPreview.js',
     'editor/ThemeManager.js',
     'build/InformCompiler.js',

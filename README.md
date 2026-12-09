@@ -87,7 +87,7 @@ code             Open Code-OSS
 
 Type `bedrock "<world name>"` to start a verified Bedrock world or convert a local Java world using the bundled CraftMaster CLI and start the server. The official server requires one-time EULA consent. `minecraft` **attaches to the running server**; it does not start one.
 
-See the **[User Manual](docs/User%20Manual.md)** for installing, finding games, using the museum, working in Code-OSS, managing worlds and understanding optional development tooling.
+See the **[User Manual](docs/Documentation/01%20-%20User%20Manual.md)** for installing, finding games, using the museum, working in Code-OSS, managing worlds and understanding optional development tooling.
 
 ## How it works
 
@@ -113,7 +113,7 @@ This runs **Setup → Build → Stage → Test**. It does **not** publish. Setup
 
 ## Documentation
 
-- [User Manual](docs/User%20Manual.md) — product features, first steps and complete command workflows
+- [User Manual](docs/Documentation/01%20-%20User%20Manual.md) — product features, first steps and complete command workflows
 - [Games and Experiences](docs/Game%20Catalog.md) — all game commands, including 16 stories
 - [Architecture](docs/Architecture.md) — native Host, WebViews, Python, services and platform boundaries
 - [Assets Integration Handoff](docs/Assets%20Integration%20-%20Full%20Repository%20Handoff.md) — asset import/report/view, Cloudflare backups, shared Converter/Server modules and test steps

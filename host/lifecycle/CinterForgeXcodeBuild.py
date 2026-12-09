@@ -138,6 +138,8 @@ def refresh(builds: Path) -> None:
         _save_native_receipt(repo, builds)
     else:
         print('[Xcode] Native Linux/Windows binaries current; refreshing authored resource inputs', flush=True)
+    from host.lifecycle.documentation import build_documentation
+    build_documentation(repo, builds)
     from host.lifecycle.unpacked_release import build_four, stage_four
     build_four(builds, release=HOST_RELEASE, targets=('linux', 'win'))
     # This is the existing independent, copy-only Stage implementation, not

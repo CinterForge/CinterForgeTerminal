@@ -82,12 +82,17 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
         self.mutable_builds = _CinterForgeSessions._terminal_mutable_root(builds)
         self.system = _CinterForgeSessions.target_platform()
         documentation = _CinterForgeSettings.ASSETS / 'data/Documentation'
+        documentation_pdf = documentation.parent / CinterForgeCodeWorkspace.DOCUMENTATION_PDF
         # A source checkout uses the same authored documentation; installed apps
         # read only the staged copy and never need the source repository.
         if not documentation.is_dir():
             documentation = _CinterForgeSettings.ASSETS.parent / 'docs/Documentation'
+            documentation_pdf = self.mutable_builds / 'Intermediates/CinterForgeTerminal/Documentation' / CinterForgeCodeWorkspace.DOCUMENTATION_PDF
+            # A source-only developer launch may not have performed Build.
+            if not documentation_pdf.is_file():
+                documentation_pdf = None
         self.code_workspace = CinterForgeCodeWorkspace(self.mutable_builds, system=self.system,
-                                                       documentation=documentation)
+                                                       documentation=documentation, documentation_pdf=documentation_pdf)
         self.code_sessions = {}  # Code-OSS terminal name -> real host Session or Server Log cursor
         # App-owned Bash PTYs survive Code-OSS tab close/reopen. Exactly one
         # Linux and one Windows process; only this owner may close them.

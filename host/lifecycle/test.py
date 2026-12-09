@@ -679,6 +679,39 @@ class RepositoryContractSmoke(unittest.TestCase):
         self.assertEqual([(i['key'], i['enabled']) for i in services if 'key' in i], [('d',False),('u',False)])
         self.assertEqual([i['title'] for i in services if i.get('enabled')], ['Configure'])
         self.assertEqual([i['title'] for i in catalog['Story'] if i.get('enabled')], ['Projects Folder…','Assets Folder…'])
+        # Execute the actual menu router: a guest action must dispatch once
+        # even when it first has to open or focus the Code workbench.
+        node = shutil.which('node') or str(REPO.parent / 'Builds/Toolchains/mac/env/bin/node')
+        cases = r"""
+const assert=require('node:assert/strict');
+let active=false, calls=[], dialogs=[];
+const state={terminalActionEnabled:()=>true,codeIsActive:()=>active,
+  codeOwnerId:'owner',codeReady:true,tabs:[],
+  openSession:async profile=>{calls.push(['open',profile]);active=true;},
+  activateTab:async tab=>{calls.push(['focus',tab.profileId]);active=true;},
+  sendCodeCommand:(type,data)=>{calls.push([type,data.command]);return true;},
+  applicationDialog:(title,message)=>dialogs.push([title,message])};
+global.window={CinterForgeClientState:state};
+require(process.argv[1]);
+(async()=>{
+  await window.CinterTerminalNewTab('linux');
+  assert.deepEqual(calls,[['open','codeoss'],['vscode-command','cinterforge.newLinuxTerminal']]);
+  calls=[];
+  await window.CinterTerminalNewTab('win');
+  assert.deepEqual(calls,[['vscode-command','cinterforge.newWindowsTerminal']]);
+  active=false;calls=[];state.tabs=[{profileId:'codeoss',closed:false}];
+  await window.CinterTerminalNewTab('win');
+  assert.deepEqual(calls,[['focus','codeoss'],['vscode-command','cinterforge.newWindowsTerminal']]);
+  calls=[];state.sendCodeCommand=()=>false;
+  await window.CinterTerminalNewTab('linux');
+  assert.match(dialogs.pop()[1],/Cannot open Linux Bash/);
+  active=false;calls=[];state.tabs=[];state.openSession=async()=>{};
+  await window.CinterTerminalNewTab('linux');
+  assert.deepEqual(calls,[]);
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+        result = subprocess.run([node, '-e', cases, str(REPO / 'webapp/client/CinterForgeLAN.js')], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         builds = REPO.parent / 'Builds'
         builds.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='TerminalStoryMenu-',dir=builds) as scratch:
@@ -1335,14 +1368,18 @@ assert.deepEqual([...Buffer.from(spreadsheetBase64('abc',true),'base64')],[239,1
                 self.assertFalse(_spreadsheet_package_ready(root, name, version, required), name)
 
     def test_04k_packaged_documentation_workspace(self):
-        """Stage the actual authored guides and exercise the persistent editable workspace mount."""
+        """Stage the actual authored guides and exercise the read-only workspace mount and replacement PDF."""
         import base64
         import re
         from urllib.parse import unquote
         from host.python.manager import stage_code_documentation
         from host.lifecycle.universal_package import _files_under
+        from host.lifecycle.documentation import built_pdf
         from runtime.CinterForgeCode import CinterForgeCodeWorkspace
         builds = REPO.parent / 'Builds'
+        pdf = built_pdf(builds)
+        self.assertTrue(pdf.is_file(), 'Documentation PDF missing; run Build')
+        self.assertTrue(pdf.read_bytes().startswith(b'%PDF-'))
         builds.mkdir(exist_ok=True)
         source = REPO / 'docs/Documentation'
         with tempfile.TemporaryDirectory(prefix='Documentation-', dir=builds) as scratch:
@@ -1362,30 +1399,33 @@ assert.deepEqual([...Buffer.from(spreadsheetBase64('abc',true),'base64')],[239,1
             project = root / 'STORY-Example'
             project.mkdir()
             for platform in ('mac', 'linux', 'win'):
-                workspace = CinterForgeCodeWorkspace(root / platform, system=platform, documentation=staged)
+                workspace = CinterForgeCodeWorkspace(root / platform, system=platform, documentation=staged, documentation_pdf=pdf)
+                workspace._publish_documentation_pdf(project)
+                self.assertEqual((project / workspace.DOCUMENTATION_PDF).read_bytes(), pdf.read_bytes())
                 workspace.operation({'operation':'open-folder','path':str(project)})
                 details = workspace.details()
                 mount = details['documentation_mount']
                 guide = details['user_guide']
-                self.assertTrue(guide.endswith('/CinterForge Terminal User Manual.md'))
+                self.assertTrue(guide.endswith('/01 - User Manual.md'))
                 config = workspace.operation({'operation':'read-file','path':details['workspace_config']})
                 self.assertIn({'uri':'cinterforge:' + mount,'name':'Documentation'},
                               json.loads(base64.b64decode(config['data']))['folders'])
                 contents = workspace.operation({'operation':'read-file','path':guide})
                 self.assertEqual(base64.b64decode(contents['data']), (staged / workspace.USER_GUIDE).read_bytes())
-                edited = base64.b64decode(contents['data']) + b'\nMy notes\n'
-                workspace.operation({'operation':'write-file','path':guide,
-                                     'data':base64.b64encode(edited).decode('ascii')})
-                notes = mount + '/Notes.md'
-                workspace.operation({'operation':'write-file','path':notes,'data':'dGVzdA==','create':True})
-                reopened = CinterForgeCodeWorkspace(root / platform, system=platform, documentation=staged)
-                self.assertEqual(base64.b64decode(reopened.operation({'operation':'read-file','path':guide})['data']), edited)
-                self.assertEqual(base64.b64decode(reopened.operation({'operation':'read-file','path':notes})['data']), b'test')
-                self.assertEqual((staged / workspace.USER_GUIDE).read_bytes(), base64.b64decode(contents['data']))
-                reopened.operation({'operation':'delete','path':notes})
+                with self.assertRaises(PermissionError):
+                    workspace.operation({'operation':'write-file','path':guide,'data':'dGVzdA=='})
+                with self.assertRaises(PermissionError):
+                    workspace.operation({'operation':'write-file','path':mount + '/Notes.md','data':'dGVzdA==','create':True})
                 with self.assertRaises(ValueError):
-                    reopened.operation({'operation':'delete','path':mount,'recursive':True})
-                self.assertIn('User Manual', workspace.USER_GUIDE)
+                    workspace.operation({'operation':'delete','path':mount,'recursive':True})
+                self.assertEqual(workspace.documentation, staged.resolve())
+                target = project / workspace.DOCUMENTATION_PDF
+                target.write_bytes(b'previous PDF')
+                workspace._publish_documentation_pdf(project)
+                self.assertEqual(target.read_bytes(), pdf.read_bytes())
+                self.assertEqual(list(project.glob('*.pdf')), [target])
+                self.assertEqual(list(project.glob('DocumentationPDF-*')), [])
+                self.assertFalse(list((root / platform).rglob('Documentation-*')))
 
     def test_04_game_catalogs_and_hidden_easter_egg(self):
         """Preserve authored game/IF/Classic Mac catalogs and hidden Lagomorph."""

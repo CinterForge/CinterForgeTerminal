@@ -696,6 +696,11 @@ def _app_assets(builds: Path, target: str, release: str) -> dict[str, Path | byt
         # add files inside Contents after the bundle has been sealed.
         from host.mac.mac_app import _verify_signature
         _verify_signature(app)
+        from host.lifecycle.documentation import built_pdf, PDF_NAME
+        pdf = built_pdf(builds)
+        embedded_pdf = [p for name, p in assets.items() if name.endswith('/webapp/data/' + PDF_NAME)]
+        if not pdf.is_file() or len(embedded_pdf) != 1 or embedded_pdf[0].read_bytes() != pdf.read_bytes():
+            raise RuntimeError('Mac app documentation PDF is missing or stale; run Build before packaging')
     else:
         prefix = 'CinterForge Terminal'
         builds_prefix = prefix + '/Builds'
@@ -820,9 +825,14 @@ exec "$HERE/CinterForge Terminal" --builds "$BUILDS" --python "$BUILDS/Python/En
         from host.lifecycle.craftmaster_dependency import staged_craftmaster
         verify_lobby_stage(staged_craftmaster(builds, target))
         docs = repo / 'docs/Documentation'
-        if not (docs / 'CinterForge Terminal User Manual.md').is_file():
+        if not (docs / '01 - User Manual.md').is_file():
             raise FileNotFoundError('Required Documentation User Manual missing: ' + str(docs))
         assets.update(_files_under(docs, host_root + '/webapp/data/Documentation'))
+        from host.lifecycle.documentation import built_pdf, PDF_NAME
+        pdf = built_pdf(builds)
+        if not pdf.is_file():
+            raise FileNotFoundError('Run Build to generate the documentation PDF: ' + str(pdf))
+        assets[host_root + '/webapp/data/' + PDF_NAME] = pdf
         assets[host_root + '/webapp/data/cloudflare_r2_sync.py'] = (
             repo / 'host/publishing/cloudflare_r2_sync.py')
         # All three releases embed the Terminal-owned verified Asset Engine.

@@ -155,12 +155,14 @@ class CinterForgeCodeWorkspace:
     ASSET_MOUNT = "/@cinterforge-assets"
     WORKSPACE_CONFIG = "/@cinterforge-workspace.code-workspace"
     DOCUMENTATION_MOUNT = "/@cinterforge-documentation"
-    USER_GUIDE = "CinterForge Terminal User Manual.md"
+    USER_GUIDE = "01 - User Manual.md"
+    DOCUMENTATION_PDF = "CinterForge Documentation.pdf"
 
-    def __init__(self, writable_root: Path, *, system: str, documentation=None):
+    def __init__(self, writable_root: Path, *, system: str, documentation=None, documentation_pdf=None):
         self.system = system
         self.writable_root = writable_root.resolve()
         self.documentation = self._seed_documentation(documentation)
+        self.documentation_pdf = Path(documentation_pdf) if documentation_pdf is not None else None
         self.build_job = None
         self.preferred_story_projects = {}
         self.lock = threading.RLock()
@@ -319,35 +321,35 @@ class CinterForgeCodeWorkspace:
         return None
 
     def _seed_documentation(self, source):
-        """Mount a user-owned copy; never write to packaged or authored manuals."""
+        """Mount the shipped Markdown directly; do not create edition copies."""
         if source is None:
             return None
         source = Path(source).resolve()
-        target = self.writable_root / 'CinterForgeTerminal/CodeOSS/Documentation'
-        if target.is_dir():
-            reference = 'CinterForge CraftMaster Runtime SDK.md'
-            if not target.is_symlink() and (source/reference).is_file() and not (source/reference).is_symlink():
-                try:
-                    with (target/reference).open('xb') as output:output.write((source/reference).read_bytes())
-                except FileExistsError:pass
-            return target.resolve()
         if not source.is_dir():
             return None
-        from runtime.CinterForgeStoryFolders import debris
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # Publish the initial copy atomically so a second Terminal instance
-        # cannot see a partially seeded collection. Never overwrite user notes.
-        with tempfile.TemporaryDirectory(prefix='Documentation-', dir=target.parent) as scratch:
-            pending = Path(scratch) / 'Documentation'
-            shutil.copytree(source, pending, ignore=lambda _, names: [n for n in names if debris(n)])
-            for path in (pending, *pending.rglob('*')):
-                path.chmod(path.stat().st_mode | 0o200)
-            try:
-                pending.rename(target)
-            except OSError:
-                if not target.is_dir():
-                    raise
-        return target.resolve()
+        return source
+
+    def _publish_documentation_pdf(self, projects):
+        """Refresh the generated product handbook in the authorized Projects root."""
+        if self.documentation_pdf is None:
+            return
+        source = self.documentation_pdf
+        target = Path(projects) / self.DOCUMENTATION_PDF
+        if any(p.is_symlink() for p in (source, target, *target.parents)):
+            raise ValueError('Unsafe documentation PDF path: ' + str(target))
+        if not source.is_file():
+            raise FileNotFoundError('Packaged documentation PDF is missing: ' + str(source))
+        if source.resolve() == target.resolve():
+            return
+        data = source.read_bytes()
+        if not data.startswith(b'%PDF-'):
+            raise ValueError('Invalid packaged documentation PDF: ' + str(source))
+        if target.is_file() and target.read_bytes() == data:
+            return
+        with tempfile.TemporaryDirectory(prefix='DocumentationPDF-', dir=target.parent) as scratch:
+            pending = Path(scratch) / self.DOCUMENTATION_PDF
+            pending.write_bytes(data)
+            os.replace(pending, target)
 
     def _documentation_mount(self):
         return self.documentation if self.documentation and self.documentation.is_dir() else None
@@ -505,6 +507,7 @@ class CinterForgeCodeWorkspace:
         changed_workspace = False
         installed = []
         if group == 'projects':
+            self._publish_documentation_pdf(selected)
             if self.assets_folder is not None:
                 installed = self._sync_lobby(self.assets_folder, selected)
             previous = self.project_folder
@@ -568,6 +571,7 @@ class CinterForgeCodeWorkspace:
         from runtime.CinterForgeStoryFolders import LOBBY
         if not self._folders_ready():
             return self._story_state()
+        self._publish_documentation_pdf(self.project_folder)
         # Seed from the configured distribution, never an older installed Stage.
         installed = self._sync_lobby(self.assets_folder, self.project_folder)
         from runtime.CinterForgeRuntimeSDK import retire_legacy_copy
@@ -680,23 +684,16 @@ class CinterForgeCodeWorkspace:
                           'image': 'WebsiteTheme/media/lobby.svg',
                           'card': {'points': 1, 'trigger': 'discover'}}],
          'things.json': [{'id': 'gold-coin',
-                          'name': 'gold coin',
-                          'description': 'A shiny gold coin.',
+                          'entity': 'Things/gold-coin/entity.json',
                           'initial_owner_id': 'player',
-                          'image': 'WebsiteTheme/media/coin.svg',
-                          'card': {'points': 1, 'trigger': 'possess'},
-                          'minecraft_id': 'cinter:gold_coin'},
+                          'card': {'points': 1, 'trigger': 'possess'}},
                          {'id': 'popcorn',
-                          'name': 'popcorn',
-                          'description': 'A box of freshly popped popcorn.',
+                          'entity': 'Things/popcorn/entity.json',
                           'initial_owner_id': 'popcorn-vendor',
                           'price': 1,
                           'currency': 'gold coin',
-                          'image': 'WebsiteTheme/media/popcorn.svg',
                           'card': {'points': 1, 'trigger': 'possess'},
                           'seller_id': 'popcorn-vendor',
-                          'kind': 'sale item',
-                          'minecraft_id': 'cinter:popcorn',
                           'quantity': 1,
                           'product-key': 'popcorn',
                           'currency_id': 'gold-coin'},
@@ -905,7 +902,15 @@ class CinterForgeCodeWorkspace:
                         directories.append(parent)
                 with dest.open('xb') as out:
                     written.append(dest)
-                    out.write(item.read_bytes())
+                    payload = item.read_bytes()
+                    if relative.as_posix() in ('Source/Things/gold-coin/entity.json', 'Source/Things/popcorn/entity.json'):
+                        entity = json.loads(payload)
+                        if entity['id'] == 'gold-coin':
+                            entity.update(name='gold coin', description='A shiny gold coin.')
+                        else:
+                            entity.update(name='popcorn', description='A box of freshly popped popcorn.')
+                        payload = (json.dumps(entity, ensure_ascii=False, indent=2)+'\n').encode('utf-8')
+                    out.write(payload)
         except BaseException:
             for path in reversed(written):
                 path.unlink(missing_ok=True)
@@ -1420,6 +1425,9 @@ class CinterForgeCodeWorkspace:
                 raise RuntimeError('Server Inform preview unavailable: ' + result.stderr.decode('utf-8', errors='replace')[-1500:])
             return json.loads(result.stdout)
         with self.lock:
+            if operation in ('story-workspace', 'story-website-preview', 'story-path-preview'):
+                from runtime.CinterForgeStoryWorkspace import story_workspace_operation
+                return story_workspace_operation(self, operation, body)
             if operation == 'html-preview-open':
                 from runtime.CinterForgePreview import open_preview
                 file = self._path(str(body.get('path') or '/'))
@@ -1596,6 +1604,8 @@ class CinterForgeCodeWorkspace:
                 if not target.is_file() or target.stat().st_size > self.MAX_FILE_BYTES:
                     raise ValueError('File is not readable or is over 8 MiB')
                 return {'data': base64.b64encode(target.read_bytes()).decode('ascii')}
+            if documentation and target.is_relative_to(documentation) and operation in ('write-file', 'create-directory', 'delete', 'rename'):
+                raise PermissionError('Packaged Documentation is read-only; edit the authored Markdown in the repository')
             if sdk and (target == sdk or target.is_relative_to(sdk)) and operation in ('write-file', 'create-directory', 'delete', 'rename'):
                 raise PermissionError('Installed RuntimeSDK is read-only; edit the owner repository')
             if operation == 'write-file':
@@ -1627,6 +1637,8 @@ class CinterForgeCodeWorkspace:
                 destination = self._path(destination_path)
                 if destination is None or destination == assets or (documentation and documentation.is_relative_to(destination)) or any(destination == root for _, root in self.roots):
                     raise ValueError('Cannot replace the workspace root')
+                if documentation and destination.is_relative_to(documentation):
+                    raise PermissionError('Packaged Documentation is read-only')
                 if sdk and (destination == sdk or destination.is_relative_to(sdk)):
                     raise PermissionError('Installed RuntimeSDK is read-only; edit the owner repository')
                 if destination.exists() and not body.get('overwrite'):

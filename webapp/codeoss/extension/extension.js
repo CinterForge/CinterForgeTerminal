@@ -45,6 +45,7 @@ const classicScriptPaths = [
     'terminals/TerminalManager.js',
     'editor/StoryLanguage.js',
     'editor/StoryEditor.js',
+    'editor/StoryWorkspace.js',
     'editor/LayoutPreview.js',
     'editor/ThemeManager.js',
     'build/InformCompiler.js',
@@ -145,7 +146,7 @@ async function activateCoordinator(context) {
         if(!isCurrent(current)||current.opening)return;
         const message={type:'layout-update',id:current.key};
         if(current.error)message.error=current.error;
-        else if(current.parsed)message.layout=CinterForgeCode.layoutPreview.modelGeometry(current.parsed,current.geometry,layoutOffset(current));
+        else if(current.parsed){message.layout=CinterForgeCode.layoutPreview.modelGeometry(current.parsed,current.geometry,layoutOffset(current));if(current.pathSpec){message.storyPath=current.storyPath;message.pathError=current.pathError;message.pathTitle=current.pathSpec.label;}}
         else return;
         // The workbench owns the editor input; its update command returns false
         // when the user has closed the last tab for this layout.
@@ -157,11 +158,12 @@ async function activateCoordinator(context) {
         if(!isCurrent(current))return;
         const revision=++current.revision;
         try {
-            const document=vscode.workspace.textDocuments.find(d=>d.uri.toString()===current.key);
-            const text=document?document.getText():new TextDecoder().decode(await vscode.workspace.fs.readFile(current.uri));
+            const document=vscode.workspace.textDocuments.find(d=>d.uri.toString()===current.uri.toString());
+            const text=document&&!current.pathSpec?document.getText():new TextDecoder().decode(await vscode.workspace.fs.readFile(current.uri));
             if(!isCurrent(current)||revision!==current.revision)return;
             current.parsed=CinterForgeCode.layoutPreview.parseLayout(text);current.error='';
             current.reconciliation=null;current.reconciliationError='';
+            if(current.pathSpec){current.storyPath=null;current.pathError='';try{const path=await request('/code/command',{operation:'story-path-preview',kind:current.pathSpec.kind,source:current.pathSpec.source});if(!isCurrent(current)||revision!==current.revision)return;current.storyPath=path;}catch(e){if(!isCurrent(current)||revision!==current.revision)return;current.pathError=String(e.message||e);}}
             sendLayout(current);
             const paths=current.parsed.paths;
             for(let i=0;i<paths.length;i+=32){
@@ -187,6 +189,14 @@ async function activateCoordinator(context) {
             await refreshLayout(current);
         } catch(error){clearTimeout(current.timer);layoutPanels.delete(key);throw error;}
     }
+    async function openStoryPath(spec){
+        const uri=vscode.Uri.from({scheme:'cinterforge',path:spec.layoutPath});
+        const key=vscode.Uri.from({scheme:'cinterforge-story',path:'/'+spec.label,query:spec.source}).toString();
+        let current=layoutPanels.get(key);
+        if(!current){current={key,uri,opening:true,revision:0,geometry:Object.create(null),timer:null,pathSpec:spec};layoutPanels.set(key,current);}
+        current.opening=true;
+        try{await vscode.commands.executeCommand('cinterforge.layoutPreview.open',key,true,true);current.opening=false;await refreshLayout(current);}catch(e){layoutPanels.delete(key);throw e;}
+    }
     context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event=>{
         const current=layoutPanels.get(event.document.uri.toString());
         if(!current||!event.contentChanges.length)return;
@@ -197,6 +207,7 @@ async function activateCoordinator(context) {
         current.timer=setTimeout(()=>void refreshLayout(current),400);
     }));
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(document=>{
+        for(const panel of layoutPanels.values())if(panel.pathSpec&&document.uri.scheme==='cinterforge'&&/^\/(Source|Data)\//.test(document.uri.path)){clearTimeout(panel.timer);void refreshLayout(panel);}
         const current=layoutPanels.get(document.uri.toString());
         if(current){clearTimeout(current.timer);void refreshLayout(current);}
         else if(/(?:\.ni|\/(?:map|places|people|things)\.json)$/i.test(document.uri.path)){
@@ -273,7 +284,10 @@ async function activateCoordinator(context) {
         const revision=++current.revision;
         let message={type:'file-preview',id:current.key,name:current.uri.path.split('/').pop(),mime:previewMime(current.uri.path)};
         try {
-            if(isZoomify(current.uri.path)){
+            if(current.storySite){
+                const result=await request('/code/command',{operation:'story-website-preview',...current.storySite,session:current.htmlSession});
+                current.htmlSession=result.session;message.mime='text/html';message.name=current.storySite.label;message.previewUrl=result.url;message.sourcePath=current.storySite.sourcePath;message.storySite=true;
+            }else if(isZoomify(current.uri.path)){
                 if(current.uri.scheme!=='cinterforge')throw new Error('Open the map in the Terminal workspace');
                 message.mime='application/x-cinterforge-zoomify';message.path=current.uri.path;
             }else if(isRive(current.uri)){
@@ -352,6 +366,14 @@ async function activateCoordinator(context) {
             return await loadFilePreview(uri);
         } catch(error) { vscode.window.showErrorMessage('Preview: '+String(error.message || error));return false; }
     };
+    async function openStorySite(spec){
+        const uri=vscode.Uri.from({scheme:'cinterforge-story',path:'/'+spec.label,query:JSON.stringify([spec.group,spec.entity])});
+        const key=uri.toString();let current=filePreviews.get(key);
+        if(!current){current={key,uri,revision:0,dependencies:new Set()};filePreviews.set(key,current);}
+        current.storySite=spec;
+        await vscode.commands.executeCommand('cinterforge.layoutPreview.open',key,true,true);
+        await refreshFile(current);
+    }
     if(previewChannel){
         previewChannel.addEventListener('message',async event=>{
             const message=event.data||{};
@@ -373,6 +395,8 @@ async function activateCoordinator(context) {
             }
             const current=filePreviews.get(message.id);
             if(!current)return;
+            if(message.type==='story-source-open'&&current.storySite?.sourcePath){await vscode.commands.executeCommand('cinterforge.storySource',current.storySite.sourcePath);return;}
+            if(message.type==='story-site-refresh'&&current.storySite){await refreshFile(current);return;}
             if(message.type==='rive-preview-send'||message.type==='rive-preview-reset'){await sendRive(current,message).catch(error=>vscode.window.showErrorMessage('Conversation preview: '+String(error.message||error)));return;}
             if(message.type==='inform7-preview-open'){
                 if(previewMime(current.uri.path)!=='application/x-cinterforge-inform7')return;
@@ -469,6 +493,10 @@ async function activateCoordinator(context) {
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(document=>{
         // Refresh saved content and any preview that reads it as a dependency.
         const key=document.uri.toString();
+        if(document.uri.scheme==='cinterforge'&&/^\/(Source|Data)\//.test(document.uri.path)){
+            const active=[...filePreviews.values()].find(p=>p.storySite);
+            if(active){clearTimeout(active.timer);active.timer=setTimeout(()=>void refreshFile(active).catch(console.error),300);}
+        }
         for(const current of filePreviews.values())if(current.key===key||current.dependencies.has(key)||(previewMime(current.uri.path)==='application/x-cinterforge-inform7'&&current.uri.scheme===document.uri.scheme&&isStoryOverlay(document.uri.path,storyRoot(current.uri.path)))||(current.htmlSession&&document.uri.scheme===current.uri.scheme&&document.uri.path.startsWith(current.uri.path.replace(/((?:^|\/)(?:Play|Data\/craftu)\/).*$/,'$1').replace(/[^/]+$/,'')))){
             clearTimeout(current.timer);
             if(previewMime(current.uri.path)==='application/x-cinterforge-inform7'){++current.revision;void refreshInform(current).catch(console.error);}
@@ -1193,11 +1221,8 @@ async function activateCoordinator(context) {
         terminalHost?.platform === 'win' ? 'Windows' : 'Linux';
 
     const openNativeTerminal = (backend = 'native', label = null) => {
-        if ((backend === 'linux' || backend === 'win') &&
-            terminalHost?.platform === 'mac' && !guestReady.has(backend)) {
-            vscode.window.showErrorMessage(backend + ' Bash is not connected; see Server Log');
-            return null;
-        }
+        // Guest readiness controls menu availability, not the actual attach.
+        // The host owns the live PTY and returns its actual error on failure.
         // The menu, command channel and startup all use this one creation path.
         // Reopening a guest shell focuses it instead of allocating another PTY.
         if (backend === 'linux' || backend === 'win') {
@@ -1263,6 +1288,7 @@ async function activateCoordinator(context) {
                 terminalHost.platform === system);
         }
         await vscode.commands.executeCommand('setContext', 'cinterforge.hostTerminal', true);
+        CinterForgeCode.registerStoryWorkspace(context,openPreview,openStorySite,openStoryPath);
         const storyState=await request('/code/command',{operation:'story-state'});
         await vscode.commands.executeCommand('setContext','cinterforge.canBuildStory',Boolean(storyState.can_build));
         await vscode.commands.executeCommand('setContext', 'cinterforge.devtoolsInstalled',
@@ -1282,7 +1308,7 @@ async function activateCoordinator(context) {
             if (!terminalHost) return;
             const host = terminalHost.platform;
             if (platform !== 'server' && platform !== host &&
-                !(host === 'mac' && guestReady.has(platform))) {
+                !(host === 'mac' && (platform === 'linux' || platform === 'win'))) {
                 return vscode.window.showErrorMessage(label + ' requires supported host DevTools');
             }
             const backend = platform === host ? 'native' :
@@ -1349,8 +1375,6 @@ async function activateCoordinator(context) {
                     openNativeTerminal('minecraft', 'Minecraft');
                 } else {
                     const target = backend === 'mac' ? 'native' : backend;
-                    if ((target === 'win' || target === 'linux') &&
-                        terminalHost.platform === 'mac' && !guestReady.has(target)) return;
                     const label = target === 'server' ? 'Server Log' :
                         target === 'linux' ? 'Linux' :
                         target === 'win' ? 'Windows' : hostPlatformName;
@@ -1478,8 +1502,9 @@ async function activateCoordinator(context) {
                 if (poll.output) buildOutput.append(poll.output);
                 if (poll.state === 'passed') {
                     buildOutput.appendLine('[Build] SUCCESS');
+                    await vscode.commands.executeCommand('cinterforge.storyWorkspace.refresh');
                     for (const current of filePreviews.values()) {
-                        if (current.uri.scheme==='cinterforge' && /^\/(Game|Site|Play)\//.test(current.uri.path) && previewMime(current.uri.path)==='text/html') {
+                        if (current.storySite || (current.uri.scheme==='cinterforge' && /^\/(Game|Site|Play)\//.test(current.uri.path) && previewMime(current.uri.path)==='text/html')) {
                             await refreshFile(current);
                         }
                     }

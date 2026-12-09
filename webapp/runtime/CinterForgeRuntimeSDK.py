@@ -75,6 +75,7 @@ def starter_members(root):
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError('Story template hash mismatch: ' + name)
         members[name[len(prefix):]] = path
-    if not {'Source/JavaScript/Game.js', 'Source/item-artwork.json', 'Source/Sounds/Atlas.mp3'} <= members.keys():
+    if not {'Source/JavaScript/Game.js', 'Source/Things/gold-coin/entity.json',
+            'Source/Things/popcorn/entity.json', 'Source/Sounds/Atlas.mp3'} <= members.keys():
         raise ValueError('Story template missing from RuntimeSDK; rebuild and stage CraftMaster')
     return members

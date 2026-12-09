@@ -788,7 +788,7 @@ def retire_removed_host_members(product: Path, receipt: dict) -> int:
 
 def stage_code_documentation(repo: Path, webapp: Path) -> None:
     source = repo / 'docs/Documentation'
-    if not source.is_dir() or not (source / 'CinterForge Terminal User Manual.md').is_file():
+    if not source.is_dir() or not (source / '01 - User Manual.md').is_file():
         raise FileNotFoundError(f'Code Documentation or User Manual missing: {source}')
     shutil.copytree(source, webapp / 'data/Documentation',
                     ignore=shutil.ignore_patterns('.DS_Store', '__MACOSX', '.AppleDouble', '._*', '__pycache__', '*.pyc', '*.pyo'))
@@ -886,6 +886,10 @@ def stage_host(builds: Path) -> dict:
             shutil.copy2(server_member('Bedrock/Display/' + name, builds=builds), output)
         shutil.copy2(server_member('Common/InteractiveFiction/if_titles.json', builds=builds), candidate / 'webapp/data/if_titles.json')
         stage_code_documentation(repo, candidate / 'webapp')
+        from host.lifecycle.documentation import built_pdf, PDF_NAME
+        pdf = built_pdf(builds)
+        if pdf.is_file():
+            shutil.copy2(pdf, candidate / 'webapp/data' / PDF_NAME)
         if app_shell:
             from host.lifecycle.craftmaster_dependency import craftmaster_minecraft_runtime
             for relative, source in craftmaster_minecraft_runtime(builds, system).items():

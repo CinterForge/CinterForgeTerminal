@@ -158,7 +158,8 @@
         function update(){back.disabled=index===0;forward.disabled=index>=history.length-1;const u=new URL(history[index]);address.textContent=decodeURIComponent(u.pathname.slice(scope.length))+u.search+u.hash;address.title=address.textContent;}
         const back=button('←','Back',()=>{if(index>0){index--;update();load(history[index]);}});
         const forward=button('→','Forward',()=>{if(index<history.length-1){index++;update();load(history[index]);}});
-        const refresh=()=>load(history[index]);button('↻','Refresh',refresh);bar.append(address);
+        const refresh=()=>load(history[index]);button('↻','Refresh',()=>message.storySite?post('story-site-refresh',{id:session.id}):refresh());bar.append(address);
+        if(message.sourcePath)button('Source','Edit authored source',()=>post('story-source-open',{id:session.id}));
         button('↗','Open externally',()=>window.open(history[index],'_blank','noopener,noreferrer'));
         const receive=e=>{if(e.source!==frame.contentWindow||e.origin!=='null')return;
             if(e.data?.type==='cinterforge-preview-blocked'){address.title='Navigation or submission outside the preview is blocked';return;}
@@ -245,6 +246,16 @@
         detail.textContent=baseStatus;detail.title=(layout.issues||[]).join('\n');
         const build=(vertical)=>{
             const key=vertical?'vertical':'top',label=vertical?'Elevation · XY'+(selected?' · '+selected.name:''):'Plan · XZ',pane=previewNode('section','cf-viewport');pane.append(previewNode('span','cf-view-label',label));
+            if(vertical&&message.pathTitle){
+                const path=message.storyPath, list=previewNode('div','cf-legend');list.style.cssText='overflow:auto;flex:1;min-height:0;padding:12px;';
+                list.append(previewNode('h3','',message.pathTitle));
+                if(path?.start)list.append(previewNode('p','',`Start: ${path.start.entity} · score ${path.start.score}`));
+                for(const step of path?.steps||[]){const line=previewNode('p','',`${step.number}. ${step.command} · score ${step.score}${step.anchor?'':' · no Layout anchor'}`);line.title=step.output||'';list.append(line);}
+                if(path?.expected_score!=null)list.append(previewNode('p','',`Expected score: ${path.expected_score}`));
+                if(message.pathError||path?.error)list.append(previewNode('p','',message.pathError||path.error));
+                if(path?.note)list.append(previewNode('p','',path.note));
+                pane.append(list);viewports.append(pane);return;
+            }
             if(vertical&&!selected){pane.append(previewNode('p','cf-layout-empty','Select a placement in the source to inspect its elevation.'));viewports.append(pane);return;}
             const svg=svgNode('svg',{class:'cf-canvas',role:'img','aria-label':label+' · wheel to zoom, drag to pan, double click to fit.',preserveAspectRatio:'xMidYMid meet'});
             let minX=Infinity,minV=Infinity,maxX=-Infinity,maxV=-Infinity;
@@ -266,6 +277,12 @@
             }};
             for(const kind of ['fills','regions','grids','places','things','people'])for(const r of projected)if(r.r.kind===kind)draw(r);
             const highlighted=projected.find(r=>r.r===selected);if(highlighted)draw(highlighted,true);
+            if(!vertical&&message.storyPath){
+                const path=message.storyPath,points=[{number:0,anchor:path.start?.anchor,command:'Start'},...(path.steps||[])];
+                const groups=new Map();let previous=null;
+                for(const step of points){if(!step.anchor){previous=null;continue;}const [x,,z]=step.anchor;if(previous){svg.append(svgNode('line',{x1:previous[0],y1:previous[1],x2:x,y2:z,stroke:'var(--vscode-focusBorder, #368bd6)','stroke-width':3,'stroke-dasharray':'6 4','vector-effect':'non-scaling-stroke','pointer-events':'none'}));}previous=[x,z];const key=x+','+z;if(!groups.has(key))groups.set(key,{x,z,steps:[]});groups.get(key).steps.push(step);}
+                for(const {x,z,steps} of groups.values()){const dot=svgNode('circle',{cx:x,cy:z,r:Math.max(marker*2,span*.008),fill:'var(--vscode-focusBorder, #368bd6)',stroke:'white','stroke-width':1.5,'vector-effect':'non-scaling-stroke'});dot.append(svgNode('title',{},steps.map(p=>p.number+'. '+p.command).join(' / ')));svg.append(dot);svg.append(svgNode('text',{x:x+span*.012,y:z-span*.012,fill:'var(--vscode-editor-foreground, #fff)','font-size':span*.023,'font-weight':'bold','pointer-events':'none'},steps.map(p=>p.number||'S').join(',')));}
+            }
             pane.append(svg);viewports.append(pane);
             interactiveSvg(svg,fit,state[key],(p,e)=>{coords.textContent=vertical?'X: '+Math.floor(p.x)+'  Y: '+Math.floor(-p.y):'X: '+Math.floor(p.x)+'  Z: '+Math.floor(p.y);detail.textContent=e.target.dataset?.placement?e.target.dataset.placement+' · '+e.target.dataset.xyz:baseStatus;},value=>{zooms[key]=value;zoom.textContent=zooms.top+'% / '+zooms.vertical+'%';});
         };
