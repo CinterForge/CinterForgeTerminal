@@ -31,7 +31,8 @@ SOURCES = {
 # URLs agree with WebApp's existing web_setup.py source registry.
 TERMINAL_SOURCES = {
     **SOURCES,
-    'CinterForgeServer': ('Cinter', 'cf/io/CinterIO.py', 'requirements.txt'),
+    'CinterForgeServer': ('Cinter', 'cf/io/CinterIO.py', 'requirements.txt',
+                         'ServerSDK/Bedrock/CinterForgeBedrockAccess.py'),
     'CinterForgeCode': ('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.nvmrc'),
     'CinterForgeVoxel': ('package.json', 'package-lock.json'),
 }
@@ -377,7 +378,7 @@ def _prepare_local_leveldb(builds: Path) -> None:
 
 def ensure_craftmaster_sources(builds: Path) -> tuple[Path, Path]:
     _prepare_local_leveldb(builds)
-    paths = _ensure_dependency_sources(builds, SOURCES)
+    paths = _ensure_dependency_sources(builds, _CRAFTMASTER_SOURCE_MOUNTS)
     return tuple(paths[name] for name in SOURCES)
 
 
@@ -572,7 +573,7 @@ def setup_receipts_present(builds: Path, targets: tuple[str, ...]) -> bool:
                                      arch=owner.native_target()[1] if target == 'mac' else 'x64',
                                      offline=True, setup_mac_builds=builds if target == 'mac' else None)
             return True
-        source, _ = _source_roots(builds)
+        source = _source_roots(builds)['cinterforge-craftmaster']
         result = subprocess.run(
             [sys.executable, '-B', str(source / 'Cinter'), 'setup', 'status', *targets],
             cwd=source, env=_host_environment(builds), check=False)
@@ -592,12 +593,23 @@ def setup_receipts_present(builds: Path, targets: tuple[str, ...]) -> bool:
         return False
 
 
-def _source_roots(builds: Path) -> tuple[Path, Path]:
-    return tuple(dependency_source(builds, name) for name in SOURCES)
+# Preserve the sibling filesystem relationship used by CraftMaster's owner
+# imports. Both foreign targets consume this exact same readonly source map.
+_CRAFTMASTER_SOURCE_MOUNTS = {
+    'cinterforge-craftmaster': '/craftmaster',
+    'cinterforge-leveldb': '/leveldb',
+    'CinterForgeServer': '/CinterForgeServer',
+}
+
+
+def _source_roots(builds: Path) -> dict[str, Path]:
+    return {name: dependency_source(builds, name) for name in _CRAFTMASTER_SOURCE_MOUNTS}
 
 
 def _host_lifecycle(builds: Path, action: str, target: str = 'mac') -> None:
-    source, leveldb = _source_roots(builds)
+    roots = _source_roots(builds)
+    source = roots['cinterforge-craftmaster']
+    leveldb = roots['cinterforge-leveldb']
     if target not in TARGETS:
         raise ValueError('Unexpected CraftMaster host platform: ' + target)
     if action != 'stage' and (target != 'mac' or platform.system() != 'Darwin'):
@@ -646,7 +658,7 @@ def _guest_lifecycle(builds: Path, action: str, target: str, *, docker: str | No
                      cross=None, acceptance: Path | None = None, test_python: Path | None = None) -> None:
     """Run standalone Cinter in Terminal's pre-existing AMD64 Debian image.
 
-    Both source trees mount readonly; software outputs remain under /builds.
+    All owner source trees mount readonly; software outputs remain under /builds.
     Only the host's non-world ReferenceData directory is mounted for compilation.
     No user saves, maps or annotations are exposed as guest saves. Compiler
     smoke fixtures use the disposable Linux home. Explicit standalone Test
@@ -658,7 +670,8 @@ def _guest_lifecycle(builds: Path, action: str, target: str, *, docker: str | No
         if acceptance is not None or test_python is not None:
             raise RuntimeError('Guest acceptance inputs are only valid for Test')
         return _host_lifecycle(builds, action, target)
-    source, leveldb = _source_roots(builds)
+    roots = _source_roots(builds)
+    source = roots['cinterforge-craftmaster']
     if action in ('setup', 'build'):
         # Data acquisition and mapping generation are host-owned, respectively
         # Setup and Build. The existing compiler guest has no network.
@@ -683,10 +696,10 @@ def _guest_lifecycle(builds: Path, action: str, target: str, *, docker: str | No
         raise RuntimeError('Unsafe CraftMaster reference workspace: ' + str(shared))
     if not shared.is_dir():
         raise RuntimeError('CraftMaster reference data missing; run Terminal Setup')
-    mounts = [('--mount', f'type=bind,src={docker_bind_source(source)},dst=/craftmaster,readonly'),
-              ('--mount', f'type=bind,src={docker_bind_source(leveldb)},dst=/leveldb,readonly'),
-              ('--mount', f'type=bind,src={docker_bind_source(builds)},dst=/builds'),
-              ('--mount', f'type=bind,src={docker_bind_source(shared)},dst=/craftmaster-reference')]
+    mounts = [('--mount', f'type=bind,src={docker_bind_source(roots[name])},dst={guest_path},readonly')
+              for name, guest_path in _CRAFTMASTER_SOURCE_MOUNTS.items()]
+    mounts.extend([('--mount', f'type=bind,src={docker_bind_source(builds)},dst=/builds'),
+                   ('--mount', f'type=bind,src={docker_bind_source(shared)},dst=/craftmaster-reference')])
     # The configured shared Assets library may be outside Builds. The guest
     # must consume the same distribution, not an older default Assets tree.
     configured_assets = os.environ.get('CINTERFORGE_ASSETS_ROOT')
@@ -849,7 +862,7 @@ def setup_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
     # Host-side acquisition for foreign targets uses the CraftMaster owner; compiler guests stay offline.
     if targets:
         owner = craftmaster_bedrock_module(builds, 'CinterForgeJava')
-        source, _ = _source_roots(builds)
+        source = _source_roots(builds)['cinterforge-craftmaster']
         cm = owner.provider(source / 'lifecycle', staged=False)
         root = builds / 'CinterForgeCraftMaster/Server/Java'
         cm.require_java_eula(root)
