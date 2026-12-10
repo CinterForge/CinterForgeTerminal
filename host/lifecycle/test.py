@@ -637,6 +637,15 @@ class RepositoryContractSmoke(unittest.TestCase):
         self.assertGreaterEqual(width, 16)
         self.assertGreaterEqual(height, 16)
         self.assertEqual(len(rgba), width * height * 4)
+        # Classic Mac uses the same authored icon, composited onto white.
+        from host.infinitemac.launcher_setup import _png_rgb
+        classic_width, classic_height, rgb = _png_rgb(_icon_source())
+        self.assertEqual((classic_width, classic_height), (width, height))
+        expected = bytes((rgba[i + c] * rgba[i + 3] + 255 * (255 - rgba[i + 3]) + 127) // 255
+                         for i in range(0, len(rgba), 4) for c in range(3))
+        self.assertEqual(rgb, expected)
+        card_width, card_height, card = _png_rgb(REPO / 'webapp/cards/GameCard.png')
+        self.assertEqual(len(card), card_width * card_height * 3)
 
     def test_03_authored_json_manifests(self):
         """Parse every operational Terminal manifest from the delivered repo."""

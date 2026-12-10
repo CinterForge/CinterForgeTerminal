@@ -51,13 +51,13 @@ def _hash(path: Path) -> str:
 def _png_rgb(path: Path) -> tuple[int, int, bytes]:
     """Decode our checked-in RGBA/RGB PNG without optional pip dependencies.
 
-    Only noninterlaced 8-bit PNGs are accepted. Unsupported authored PNGs must
+    Noninterlaced 8-bit and 16-bit PNGs are accepted. Unsupported authored PNGs must
     fail visibly rather than silently substitute unrelated game-card graphics.
     """
     raw = path.read_bytes()
     if raw[:8] != b'\x89PNG\r\n\x1a\n':
         raise ValueError('Not a PNG: ' + str(path))
-    off, compressed, width, height, channels = 8, bytearray(), 0, 0, 0
+    off, compressed, width, height, channels, sample_bytes = 8, bytearray(), 0, 0, 0, 0
     while off + 12 <= len(raw):
         length = struct.unpack_from('>I', raw, off)[0]
         end = off + 12 + length
@@ -68,9 +68,10 @@ def _png_rgb(path: Path) -> tuple[int, int, bytes]:
             raise ValueError('Invalid PNG CRC: ' + str(path))
         if kind == b'IHDR':
             width, height, depth, color, compression, filtering, interlaced = struct.unpack('>IIBBBBB', chunk)
-            if depth != 8 or color not in (2, 6) or compression or filtering or interlaced:
-                raise ValueError('Expected noninterlaced 8-bit RGB/RGBA PNG: ' + str(path))
+            if depth not in (8, 16) or color not in (2, 6) or compression or filtering or interlaced:
+                raise ValueError('Expected noninterlaced 8-bit or 16-bit RGB/RGBA PNG: ' + str(path))
             channels = 4 if color == 6 else 3
+            sample_bytes = depth // 8
         elif kind == b'IDAT':
             compressed.extend(chunk)
         elif kind == b'IEND':
@@ -79,7 +80,8 @@ def _png_rgb(path: Path) -> tuple[int, int, bytes]:
     if not (0 < width <= 4096 and 0 < height <= 4096 and channels):
         raise ValueError('Invalid PNG dimensions: ' + str(path))
     decoded = zlib.decompress(bytes(compressed))
-    stride = width * channels
+    pixel_bytes = channels * sample_bytes
+    stride = width * pixel_bytes
     if len(decoded) != (stride + 1) * height:
         raise ValueError('Unexpected PNG data length: ' + str(path))
     previous = bytearray(stride)
@@ -88,9 +90,9 @@ def _png_rgb(path: Path) -> tuple[int, int, bytes]:
         filter_type = decoded[y * (stride+1)]
         current = bytearray(decoded[y * (stride+1)+1:(y+1) * (stride+1)])
         for x in range(stride):
-            a = current[x - channels] if x >= channels else 0
+            a = current[x - pixel_bytes] if x >= pixel_bytes else 0
             b = previous[x]
-            c = previous[x - channels] if x >= channels else 0
+            c = previous[x - pixel_bytes] if x >= pixel_bytes else 0
             if filter_type == 1:
                 current[x] = (current[x] + a) & 255
             elif filter_type == 2:
@@ -105,11 +107,13 @@ def _png_rgb(path: Path) -> tuple[int, int, bytes]:
             elif filter_type != 0:
                 raise ValueError('Invalid PNG filter: ' + str(filter_type))
         for x in range(width):
-            base = x * channels
-            alpha = current[base + 3] if channels == 4 else 255
+            base = x * pixel_bytes
+            # Unfilter at the original sample width, then take the high byte
+            # of each big-endian 16-bit sample, as in the Windows ICO generator.
+            alpha = current[base + 3 * sample_bytes] if channels == 4 else 255
             dest = (y*width + x)*3
             for ch in range(3):
-                pixels[dest + ch] = (current[base+ch]*alpha + 255*(255-alpha)+127)//255
+                pixels[dest + ch] = (current[base+ch*sample_bytes]*alpha + 255*(255-alpha)+127)//255
         previous = current
     return width, height, bytes(pixels)
 
