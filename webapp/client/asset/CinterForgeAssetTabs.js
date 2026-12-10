@@ -223,7 +223,7 @@
     try {
       const destination=new URL(event.data.url,event.origin);
       if(destination.origin!==event.origin||destination.username||destination.password||
-        !/^\/(?:atlas|story-site)\/[a-f0-9]{24}\//.test(destination.pathname))return;
+        !(destination.pathname==='/server-log/'||/^\/(?:atlas|story-site)\/[a-f0-9]{24}\//.test(destination.pathname)))return;
       tab.adminNavigate(destination.href);
     } catch(_) { /* Ignore malformed navigation requests. */ }
   });

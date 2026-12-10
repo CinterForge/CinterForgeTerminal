@@ -124,7 +124,13 @@
         // Prefer the verified Terminal host before the file: IFPlayer bridge.
         // WebKit may execute this worker at file: even in the HTTP Terminal.
         if (terminalEndpoint && terminalViaParent) {
-            return terminalParentRequest('host-request', path, body || {}, method, body?.operation === 'inform7-preview' ? 60000 : /^rive-preview-/.test(body?.operation||'') ? 90000 : 12000);
+            // Story inspection uses the native RuntimeEnv verification followed by a
+            // worker with a 90-second deadline. Do not abandon its response at
+            // the ordinary filesystem/shell request deadline of 12 seconds.
+            const operation = body?.operation || '';
+            const timeout = ['story-workspace','story-website-preview','story-path-preview'].includes(operation)
+                ? 120000 : operation === 'inform7-preview' ? 60000 : /^rive-preview-/.test(operation) ? 90000 : 12000;
+            return terminalParentRequest('host-request', path, body || {}, method, timeout);
         }
         const shouldUseLocalBridge =
             !runtimeBaseOverride &&

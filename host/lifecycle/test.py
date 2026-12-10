@@ -1219,6 +1219,81 @@ require(process.argv[1]);
                 self.assertIn('Elevation · XY',ui)
                 self.assertIn('previewMarkdown(message,body,session)',ui)
                 self.assertIn('cf-binding-table',ui)
+                # Exercise the actual Story JSON dispatcher before generic preview loading.
+                node = shutil.which('node') or str(REPO.parent / 'Builds/Toolchains/mac/env/bin/node')
+                self.assertTrue(Path(node).is_file(), 'Node required for Story preview routing Test')
+                story_router = (extension/'editor/StoryWorkspace.js').read_text('utf-8')
+                coordinator = (extension/'extension.js').read_text('utf-8')
+                route = coordinator.index('await CinterForgeCode.openStoryJSONPreview(uri,openStorySite,openStoryPath,focus,activeGroup)')
+                self.assertLess(route, coordinator.index('return await loadFilePreview(uri)', route))
+                self.assertIn("const openPreview = async (resource, focus = true, activeGroup = false)", coordinator)
+                self.assertIn("const key=vscode.Uri.from({scheme:'cinterforge',path:spec.sourcePath}).toString()", coordinator)
+                self.assertIn("layoutPanels.delete(key);", coordinator)
+                self.assertIn("for(const current of filePreviews.values())if(current.storySite)", coordinator)
+                self.assertIn("destination.pathname==='/server-log/'", (REPO/'webapp/client/asset/CinterForgeAssetTabs.js').read_text('utf-8'))
+                setup = r'''
+
+const assert=require('node:assert/strict');
+const state={current:{files:{world:'/Source/world.json',people:'/Source/people.json',places:'/Source/places.json',things:'/Source/things.json',layout:'/Source/layout.json',walkthrough:'/Source/walkthrough.json',validation:'/Source/validation.json'},groups:{people:[{id:'cinter',name:'Cinter',source:'/Source/People/cinter/entity.json'}]}},sources:['/Source/Lobby.inform/Source/story.ni']};
+let calls=[],requests=0,choose;
+globalThis.CinterForgeCode={vscode:{window:{showQuickPick:async()=>choose}},request:async(path,body)=>{assert.equal(path,'/code/command');assert.equal(body.operation,'story-workspace');requests++;return state;}};
+'''
+                checks = r'''
+
+(async()=>{
+ const openSite=async(...args)=>calls.push(['site',...args]);
+ const openPath=async(...args)=>calls.push(['path',...args]);
+ const route=(path,scheme='cinterforge')=>CinterForgeCode.openStoryJSONPreview({path,scheme},openSite,openPath,false,false);
+ for(const [name,group] of [['world','home'],['people','people'],['places','places'],['things','things']]){
+   assert.equal(await route('/Source/'+name+'.json'),true);
+   const [kind,spec,focus,active]=calls.pop();assert.equal(kind,'site');assert.equal(spec.group,group);assert.equal(spec.entity,null);assert.equal(spec.sourcePath,'/Source/'+name+'.json');assert.equal(focus,false);assert.equal(active,false);
+ }
+ for(const kind of ['walkthrough','validation']){assert.equal(await route('/Source/'+kind+'.json'),true);const [type,spec]=calls.pop();assert.equal(type,'path');assert.equal(spec.kind,kind);assert.equal(spec.layoutPath,'/Source/layout.json');assert.equal(spec.source,'Source/Lobby.inform/Source/story.ni');}
+ assert.equal(await route('/Source/People/cinter/entity.json'),true);assert.equal(calls.pop()[1].entity,'cinter');
+ const before=requests;
+ for(const path of ['/Source/website.json','/Source/layout.json','/Assets/people.json','/Game/Story/people.json','/Source/People/cinter/custom.json'])assert.equal(await route(path),false);
+ assert.equal(await route('/Source/people.json','file'),false);assert.equal(requests,before);
+ state.current.files.people='/Data/characters.json';assert.equal(await route('/Data/characters.json'),true);assert.equal(calls.pop()[1].group,'people');
+ state.sources.push('/Source/Other.inform/Source/story.ni');assert.equal(await route('/Source/world.json'),true);assert.equal(calls.length,0);
+ choose=state.sources[1];assert.equal(await route('/Source/world.json'),true);assert.equal(calls.pop()[1].source,choose.slice(1));
+ delete state.current.files.layout;await assert.rejects(route('/Source/walkthrough.json'),/layout.json/);
+ CinterForgeCode.request=async()=>{throw Error('actual backend error');};await assert.rejects(route('/Source/world.json'),/actual backend error/);
+ console.log('Story JSON preview routing PASS');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+'''
+                result = subprocess.run([node, '-e', setup + story_router + checks], text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                # Exercise the production parent transport itself, including a
+                # response beyond the ordinary 12-second bridge deadline.
+                transport = (extension/'runtime/ControlTransport.js').read_text('utf-8')
+                transport_setup = r"""
+const assert=require('node:assert/strict');
+let deadlines=[], timers=new Map(), serial=0, pending;
+globalThis.CinterForgeCode={vscode:{}};
+globalThis.location={protocol:'file:',origin:'null'};
+globalThis.setTimeout=(fn,ms)=>{const id=++serial;deadlines.push(ms);timers.set(id,fn);return id;};
+globalThis.clearTimeout=id=>timers.delete(id);
+globalThis.BroadcastChannel=class {
+  close(){}
+  postMessage(msg){
+    if(msg.type==='host-probe')this.onmessage({data:{type:'host-probe-response',requestId:msg.requestId,ok:true,payload:{kind:'terminal'}}});
+    else pending=()=>this.onmessage({data:{type:'host-request-response',requestId:msg.requestId,ok:msg.body.operation!=='story-path-preview',payload:{ready:true},error:'actual path worker error'}});
+  }
+};
+"""
+                transport_checks = r"""
+(async()=>{
+ const C=globalThis.CinterForgeCode;await C.detectTerminalHost();
+ for(const operation of ['story-workspace','story-website-preview','story-path-preview','stat','inform7-preview','rive-preview-open']){
+   const work=C.request('/code/command',{operation});
+   assert.equal(deadlines.at(-1),operation.startsWith('story-')?120000:operation==='inform7-preview'?60000:operation==='rive-preview-open'?90000:12000);
+   pending();if(operation==='story-path-preview')await assert.rejects(work,/actual path worker error/);else assert.deepEqual(await work,{ready:true});
+ }
+ assert.equal(timers.size,0);console.log('Story preview transport PASS');
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+                result = subprocess.run([node, '-e', transport_setup + transport + transport_checks], text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         finally:
             if old_assets is None: os.environ.pop('CINTERFORGE_ASSETS_ROOT',None)
             else: os.environ['CINTERFORGE_ASSETS_ROOT']=old_assets

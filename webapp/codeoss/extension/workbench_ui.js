@@ -652,6 +652,7 @@
         const previous=previewSessions.get(body);
         if(message.mime==='text/html'&&message.previewUrl&&previous?.htmlUrl===message.previewUrl&&!message.error){previous.reloadHtml();return;}
         disposePreview(body);
+        if(message.type==='preview-loading'){body.textContent='Loading '+String(message.name||'preview')+'…';return;}
         if(message.type==='layout-update'){previewLayout(message,body);return;}
         const session={id:message.id,closed:false,cleanups:[]};previewSessions.set(body,session);
         body.textContent='Loading preview...';

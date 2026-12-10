@@ -139,7 +139,7 @@ async function activateCoordinator(context) {
     const isCurrent = current => layoutPanels.get(current.key)===current;
     const layoutOffset = current => {
         const editor=vscode.window.activeTextEditor;
-        if(editor && editor.document.uri.toString()===current.key)current.offset=editor.document.offsetAt(editor.selection.active);
+        if(!current.pathSpec&&editor && editor.document.uri.toString()===current.key)current.offset=editor.document.offsetAt(editor.selection.active);
         return current.offset ?? -1;
     };
     function sendLayout(current) {
@@ -189,17 +189,19 @@ async function activateCoordinator(context) {
             await refreshLayout(current);
         } catch(error){clearTimeout(current.timer);layoutPanels.delete(key);throw error;}
     }
-    async function openStoryPath(spec){
+    async function openStoryPath(spec,focus=true,activeGroup=true){
         const uri=vscode.Uri.from({scheme:'cinterforge',path:spec.layoutPath});
-        const key=vscode.Uri.from({scheme:'cinterforge-story',path:'/'+spec.label,query:spec.source}).toString();
+        const key=vscode.Uri.from({scheme:'cinterforge',path:spec.sourcePath}).toString();
+        const previous=filePreviews.get(key);
+        if(previous){clearTimeout(previous.timer);++previous.revision;filePreviews.delete(key);}
         let current=layoutPanels.get(key);
         if(!current){current={key,uri,opening:true,revision:0,geometry:Object.create(null),timer:null,pathSpec:spec};layoutPanels.set(key,current);}
-        current.opening=true;
-        try{await vscode.commands.executeCommand('cinterforge.layoutPreview.open',key,true,true);current.opening=false;await refreshLayout(current);}catch(e){layoutPanels.delete(key);throw e;}
+        current.pathSpec=spec;current.opening=true;
+        try{await vscode.commands.executeCommand('cinterforge.layoutPreview.open',key,focus,activeGroup);current.opening=false;await vscode.commands.executeCommand('cinterforge.layoutPreview.update',key,{type:'preview-loading',name:spec.label});await refreshLayout(current);}catch(e){layoutPanels.delete(key);throw e;}
     }
     context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event=>{
         const current=layoutPanels.get(event.document.uri.toString());
-        if(!current||!event.contentChanges.length)return;
+        if(!current||current.pathSpec||!event.contentChanges.length)return;
         clearTimeout(current.timer);++current.revision;
         try {current.parsed=CinterForgeCode.layoutPreview.parseLayout(event.document.getText());current.error='';}
         catch(error){current.error=String(error.message||error);}
@@ -209,16 +211,16 @@ async function activateCoordinator(context) {
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(document=>{
         for(const panel of layoutPanels.values())if(panel.pathSpec&&document.uri.scheme==='cinterforge'&&/^\/(Source|Data)\//.test(document.uri.path)){clearTimeout(panel.timer);void refreshLayout(panel);}
         const current=layoutPanels.get(document.uri.toString());
-        if(current){clearTimeout(current.timer);void refreshLayout(current);}
+        if(current){if(!current.pathSpec){clearTimeout(current.timer);void refreshLayout(current);}}
         else if(/(?:\.ni|\/(?:map|places|people|things)\.json)$/i.test(document.uri.path)){
             for(const panel of layoutPanels.values()){
-                if(document.uri.scheme===panel.uri.scheme && document.uri.path.startsWith(panel.uri.path.replace(/Data\/layout\.json$/i,'')))void refreshLayout(panel);
+                if(!panel.pathSpec&&document.uri.scheme===panel.uri.scheme && document.uri.path.startsWith(panel.uri.path.replace(/(?:Source|Data)\/layout\.json$/i,'')))void refreshLayout(panel);
             }
         }
     }));
     context.subscriptions.push(vscode.window.onDidChangeTextEditorSelection(event=>{
         const current=layoutPanels.get(event.textEditor.document.uri.toString());
-        if(current){current.offset=event.textEditor.document.offsetAt(event.selections[0].active);sendLayout(current);}
+        if(current&&!current.pathSpec){current.offset=event.textEditor.document.offsetAt(event.selections[0].active);sendLayout(current);}
     }));
     context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(()=>{
         for(const current of layoutPanels.values())sendLayout(current);
@@ -285,6 +287,7 @@ async function activateCoordinator(context) {
         let message={type:'file-preview',id:current.key,name:current.uri.path.split('/').pop(),mime:previewMime(current.uri.path)};
         try {
             if(current.storySite){
+                message.mime='text/html';message.name=current.storySite.label;
                 const result=await request('/code/command',{operation:'story-website-preview',...current.storySite,session:current.htmlSession});
                 current.htmlSession=result.session;message.mime='text/html';message.name=current.storySite.label;message.previewUrl=result.url;message.sourcePath=current.storySite.sourcePath;message.storySite=true;
             }else if(isZoomify(current.uri.path)){
@@ -352,27 +355,36 @@ async function activateCoordinator(context) {
     // second editor here: the resolver already created the preview tab.
     context.subscriptions.push(vscode.commands.registerCommand('cinterforge.previewFile.load', key=>loadFilePreview(vscode.Uri.parse(key))));
     context.subscriptions.push(vscode.commands.registerCommand('cinterforge.previewFile.close',async key=>{
+        const layout=layoutPanels.get(key);
+        if(layout){clearTimeout(layout.timer);++layout.revision;layoutPanels.delete(key);}
         const current=filePreviews.get(key);
         if(current){clearTimeout(current.timer);filePreviews.delete(key);await closeRive(current);if(current.htmlSession)await request('/code/command',{operation:'html-preview-close',session:current.htmlSession}).catch(console.error);}
     }));
-    const openPreview = async (resource, focus = false, activeGroup = false) => {
+    const openPreview = async (resource, focus = true, activeGroup = false) => {
         try {
             const uri = resource && typeof resource.scheme === 'string' ? resource :
                 vscode.window.activeTextEditor?.document.uri || vscode.window.tabGroups?.activeTabGroup?.activeTab?.input?.uri;
             if(!uri)throw new Error('Select a file to preview');
             if (isLayout(uri)) { await openLayoutPreview(uri);return; }
+            if(CinterForgeCode.terminalHostEnabled&&await CinterForgeCode.openStoryJSONPreview(uri,openStorySite,openStoryPath,focus,activeGroup))return true;
             if(!isZoomify(uri.path)&&!/\.(gltf|glb|svg|png|jpg|jpeg|webp|gif|html?|schem|ogg|mp3|pdf|csv|tsv|tab|json|ni|rive|docx|md|markdown)$/i.test(uri.path))throw new Error('Unsupported preview format');
             await vscode.commands.executeCommand('cinterforge.layoutPreview.open',uri.toString(),focus===true,activeGroup===true);
             return await loadFilePreview(uri);
         } catch(error) { vscode.window.showErrorMessage('Preview: '+String(error.message || error));return false; }
     };
-    async function openStorySite(spec){
-        const uri=vscode.Uri.from({scheme:'cinterforge-story',path:'/'+spec.label,query:JSON.stringify([spec.group,spec.entity])});
+    async function openStorySite(spec,focus=true,activeGroup=true){
+        // Catalogs and portable entity metadata use the existing file-preview
+        // identity, replacing any previously opened generic JSON preview.
+        // Legacy inline entities need distinct identities within their catalog.
+        const uri=spec.sourcePath&&(!spec.entity||/\/entity\.json$/i.test(spec.sourcePath))
+            ?vscode.Uri.from({scheme:'cinterforge',path:spec.sourcePath})
+            :vscode.Uri.from({scheme:'cinterforge-story',path:'/'+spec.label,query:JSON.stringify([spec.group,spec.entity])});
         const key=uri.toString();let current=filePreviews.get(key);
         if(!current){current={key,uri,revision:0,dependencies:new Set()};filePreviews.set(key,current);}
         current.storySite=spec;
-        await vscode.commands.executeCommand('cinterforge.layoutPreview.open',key,true,true);
-        await refreshFile(current);
+        await vscode.commands.executeCommand('cinterforge.layoutPreview.open',key,focus,activeGroup);
+        await vscode.commands.executeCommand('cinterforge.layoutPreview.update',key,{type:'preview-loading',name:spec.label});
+        return await refreshFile(current);
     }
     if(previewChannel){
         previewChannel.addEventListener('message',async event=>{
@@ -481,7 +493,7 @@ async function activateCoordinator(context) {
         for(const p of filePreviews.values())if(p!==current&&previewMime(p.uri.path)==='application/x-cinterforge-inform7'&&p.uri.scheme===event.document.uri.scheme&&isStoryOverlay(event.document.uri.path,storyRoot(p.uri.path))){
             ++p.revision;clearTimeout(p.timer);p.timer=setTimeout(()=>void refreshInform(p).catch(console.error),500);
         }
-        if(!current||(!isRive(current.uri)&&!['application/json','application/x-cinterforge-inform7','text/markdown'].includes(previewMime(current.uri.path))))return;
+        if(!current||current.storySite||(!isRive(current.uri)&&!['application/json','application/x-cinterforge-inform7','text/markdown'].includes(previewMime(current.uri.path))))return;
         ++current.revision;
         if(isRive(current.uri)&&current.riveMessage){
             current.riveMessage.busy=true;current.riveMessage.dialogueError='Reloading edited script…';
@@ -494,10 +506,11 @@ async function activateCoordinator(context) {
         // Refresh saved content and any preview that reads it as a dependency.
         const key=document.uri.toString();
         if(document.uri.scheme==='cinterforge'&&/^\/(Source|Data)\//.test(document.uri.path)){
-            const active=[...filePreviews.values()].find(p=>p.storySite);
-            if(active){clearTimeout(active.timer);active.timer=setTimeout(()=>void refreshFile(active).catch(console.error),300);}
+            for(const current of filePreviews.values())if(current.storySite){
+                clearTimeout(current.timer);current.timer=setTimeout(()=>void refreshInform(current).catch(console.error),300);
+            }
         }
-        for(const current of filePreviews.values())if(current.key===key||current.dependencies.has(key)||(previewMime(current.uri.path)==='application/x-cinterforge-inform7'&&current.uri.scheme===document.uri.scheme&&isStoryOverlay(document.uri.path,storyRoot(current.uri.path)))||(current.htmlSession&&document.uri.scheme===current.uri.scheme&&document.uri.path.startsWith(current.uri.path.replace(/((?:^|\/)(?:Play|Data\/craftu)\/).*$/,'$1').replace(/[^/]+$/,'')))){
+        for(const current of filePreviews.values())if(!current.storySite&&(current.key===key||current.dependencies.has(key)||(previewMime(current.uri.path)==='application/x-cinterforge-inform7'&&current.uri.scheme===document.uri.scheme&&isStoryOverlay(document.uri.path,storyRoot(current.uri.path)))||(current.htmlSession&&document.uri.scheme===current.uri.scheme&&document.uri.path.startsWith(current.uri.path.replace(/((?:^|\/)(?:Play|Data\/craftu)\/).*$/,'$1').replace(/[^/]+$/,''))))){
             clearTimeout(current.timer);
             if(previewMime(current.uri.path)==='application/x-cinterforge-inform7'){++current.revision;void refreshInform(current).catch(console.error);}
             else if(isRive(current.uri)){

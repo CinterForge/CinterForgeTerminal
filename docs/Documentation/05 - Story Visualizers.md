@@ -158,15 +158,6 @@ Select an entry in the semantic workspace or use the existing Preview File comma
 
 *Figure 05.17 — HTML. Show a local HTML page and navigation controls. Screenshot pending.*
 
-### Word documents
-
-`.docx`: document preview.
-
-
-![Screenshot placeholder: Word documents](Images/05-docx.png)
-
-*Figure 05.18 — Word documents. Show a formatted DOCX document. Screenshot pending.*
-
 ### JSON
 
 `.json`: generic tree preview; specialized Story routing when applicable.
@@ -174,7 +165,7 @@ Select an entry in the semantic workspace or use the existing Preview File comma
 
 ![Screenshot placeholder: JSON](Images/05-json.png)
 
-*Figure 05.19 — JSON. Show the hierarchical JSON tree and text source. Screenshot pending.*
+*Figure 05.18 — JSON. Show the hierarchical JSON tree and text source. Screenshot pending.*
 
 ### Spreadsheets
 
@@ -183,16 +174,7 @@ Select an entry in the semantic workspace or use the existing Preview File comma
 
 ![Screenshot placeholder: Spreadsheets](Images/05-csv.png)
 
-*Figure 05.20 — Spreadsheets. Show Jspreadsheet CE rows and columns. Screenshot pending.*
-
-### Zoomify / Atlas
-
-PFF/ZFY and Zoomify ImageProperties.xml: existing tile viewer. Complete Atlas is separate via View Atlas.
-
-
-![Screenshot placeholder: Zoomify / Atlas](Images/05-zoomify.png)
-
-*Figure 05.21 — Zoomify / Atlas. Show PFF imagery and the ZFY tile preview. Screenshot pending.*
+*Figure 05.19 — Spreadsheets. Show Jspreadsheet CE rows and columns. Screenshot pending.*
 
 ### Terminal Game styles
 
@@ -201,16 +183,8 @@ Game/index.html: independently playable reference with selectable styles.
 
 ![Screenshot placeholder: Terminal Game styles](Images/05-terminal.png)
 
-*Figure 05.22 — Terminal Game styles. Show dark, amber and paper styles. Screenshot pending.*
+*Figure 05.20 — Terminal Game styles. Show dark, amber and paper styles. Screenshot pending.*
 
-### Java and Bedrock
-
-Physical manifestations: native adapters, not source-file visualizers.
-
-
-![Screenshot placeholder: Java and Bedrock](Images/05-native.png)
-
-*Figure 05.23 — Java and Bedrock. Show the same Story in both Minecraft editions. Screenshot pending.*
 
 ## Customization reference
 

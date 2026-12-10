@@ -2,6 +2,36 @@
 (function(C){
     'use strict';
     const vscode=C.vscode;
+    // The ordinary Preview File action and semantic tree share the same
+    // Website/Path editors. Only authored Story files may override JSON.
+    C.openStoryJSONPreview=async function(uri,openSite,openPath,focus,activeGroup){
+        if(uri.scheme!=='cinterforge'||!/^\/(?:Source|Data)\/(?:[^/]+\.json|(?:People|Places|Things)\/[^/]+\/entity\.json)$/.test(uri.path))return false;
+        // Avoid a semantic worker request for unrelated JSON files.
+        if(!/\/(?:world|people|characters|places|rooms|things|objects|walkthrough|validation|entity)\.json$/.test(uri.path))return false;
+        const state=await C.request('/code/command',{operation:'story-workspace'});
+        const current=state?.current;
+        if(!current)return false;
+        const {files,groups}=current;
+        let target=null;
+        if(uri.path===files.world)target={label:'World',group:'home',entity:null};
+        for(const [group,label] of [['people','People'],['places','Places'],['things','Things']]){
+            if(uri.path===files[group])target={label,group,entity:null};
+            else for(const row of groups[group]||[]){
+                if(uri.path===row.source)target={label:row.name,group,entity:row.id};
+            }
+        }
+        for(const [kind,label] of [['walkthrough','Walkthrough'],['validation','Validation']]){
+            if(uri.path===files[kind])target={kind,label,layoutPath:files.layout};
+        }
+        if(!target)return false;
+        if(target.kind&&!target.layoutPath)throw new Error('Create layout.json to preview a Story Path');
+        let sources=state.sources||[];
+        if(sources.length>1){const choice=await vscode.window.showQuickPick(sources);if(!choice)return true;sources=[choice];}
+        const spec={...target,sourcePath:uri.path,source:sources[0]?.slice(1)};
+        if(target.kind){if(!spec.source)throw new Error('Select an authored Inform source for the Story Path');await openPath(spec,focus,activeGroup);}
+        else await openSite(spec,focus,activeGroup);
+        return true;
+    };
     C.registerStoryWorkspace=function(context,openPreview,openSite,openPath){
         const changed=new vscode.EventEmitter();
         let state=null, loading=null;
@@ -12,7 +42,8 @@
         const previewNode=(label,path)=>/\.(gltf|glb|svg|png|jpg|jpeg|webp|gif|html?|schem|ogg|mp3|pdf|csv|tsv|tab|json|ni|rive|docx|md|markdown)$/i.test(path)?node(label,'file',cmd('cinterforge.previewFile',file(path),true,true),[],path):sourceNode(label,path);
         function siteNode(label,group,identity,source,resources=[]){
             const children=[...(source?[sourceNode('Source',source)]:[]),...resources.map(r=>previewNode(r.name,r.path))];
-            return node(label,identity?'symbol-object':'folder',cmd('cinterforge.storySite',label,group,identity,source),children,source);
+            const action=source&&(!identity||/\/entity\.json$/i.test(source))?cmd('cinterforge.previewFile',file(source),true,true):cmd('cinterforge.storySite',label,group,identity,source);
+            return node(label,identity?'symbol-object':'folder',action,children,source);
         }
         function nodes(){
             if(!state?.current)return [];
@@ -21,7 +52,7 @@
             const story=node('Story','book',src.length===1?cmd('cinterforge.previewFile',file(src[0]),true,true):null,src.map(p=>sourceNode(p.split('/').pop(),p)),src.length===1?src[0]:null);
             const entries=[story];
             for(const [key,label,icon] of [['world','World','globe'],['layout','Layout','map']]){
-                if(files[key])entries.push(node(label,icon,key==='world'?cmd('cinterforge.storySite','World','home',null,files[key]):cmd('cinterforge.previewFile',file(files[key]),true,true),[sourceNode('Source',files[key])],files[key]));
+                if(files[key])entries.push(node(label,icon,cmd('cinterforge.previewFile',file(files[key]),true,true),[sourceNode('Source',files[key])],files[key]));
             }
             for(const [group,label] of [['people','People'],['places','Places'],['things','Things']]){
                 if(!files[group])continue;
@@ -30,7 +61,7 @@
                 entries.push(parent);
             }
             for(const [key,label,icon] of [['walkthrough','Walkthrough','list-ordered'],['validation','Validation','checklist']]){
-                if(files[key])entries.push(node(label,icon,cmd('cinterforge.storyPath',label,key,files[key],files.layout),[sourceNode('Source',files[key])],files[key]));
+                if(files[key])entries.push(node(label,icon,cmd('cinterforge.previewFile',file(files[key]),true,true),[sourceNode('Source',files[key])],files[key]));
             }
             const website=node('Website','folder',null,files.website?[sourceNode('Settings',files.website)]:[]);
             if(state.current.site)website.directory='/Site';

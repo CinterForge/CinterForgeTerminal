@@ -59,8 +59,15 @@ def story_workspace_operation(workspace, operation, body):
             raise ValueError('Invalid Story Website preview selection')
         output = workspace.writable_root / 'CinterForgeTerminal/CodeOSS/StoryPreview' / hashlib.sha256(str(project).encode()).hexdigest() / 'Site'
         payload.update(source=str(project / selected), output=str(output), assets=str(workspace._asset_mount()) if workspace._asset_mount() else None)
-    result = subprocess.run([str(launcher), '-B', '-c', _WORKER], cwd=server, env=env,
-                            input=json.dumps(payload), capture_output=True, text=True, timeout=90, check=False)
+    try:
+        result = subprocess.run([str(launcher), '-B', '-c', _WORKER], cwd=server, env=env,
+                                input=json.dumps(payload), capture_output=True, text=True, timeout=90, check=False)
+    except subprocess.TimeoutExpired as exc:
+        detail = exc.stderr or exc.stdout or b''
+        if isinstance(detail, bytes):
+            detail = detail.decode('utf-8', errors='replace')
+        raise RuntimeError(f'{operation}: Story worker exceeded 90 seconds' +
+                           (': ' + detail.strip()[-3000:] if detail.strip() else '')) from exc
     if result.returncode:
         raise RuntimeError('Story workspace: ' + (result.stderr or result.stdout).strip()[-3000:])
     data = json.loads(result.stdout)
