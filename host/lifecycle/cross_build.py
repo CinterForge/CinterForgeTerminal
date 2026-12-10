@@ -75,6 +75,8 @@ def _run(command: list[str], cwd: Path, log, executor, *, graphical: bool = Fals
     log.write(finished.stdout + f'\n(exit={finished.returncode})\n')
     log.flush()
     if finished.returncode:
+        if finished.stdout:
+            print(finished.stdout, end='' if finished.stdout.endswith('\n') else '\n', flush=True)
         raise RuntimeError(f'Windows cross-build step exited {finished.returncode}; see {log.name}')
     return finished.stdout
 

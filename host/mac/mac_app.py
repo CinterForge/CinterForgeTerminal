@@ -12,7 +12,7 @@ Cloudflare distribution packaging is a separate release lifecycle.
 # KEY CLASSES / METHODS:
 #   _icon_source: Handle icon source through this component's established interfaces.
 #   _png_chunk: Handle png chunk through this component's established interfaces.
-#   _rgba_png: Decode ordinary 8-bit RGB/RGBA non-interlaced PNGs without Pillow.
+#   _rgba_png: Decode 8/16-bit RGB/RGBA non-interlaced PNGs to RGBA8 without Pillow.
 #   _resize_png: Handle resize png through this component's established interfaces.
 #   build_ico: Build build ico for this module.
 #   build_icns: Build build icns for this module.
@@ -61,14 +61,14 @@ def _png_chunk(name: bytes, data: bytes) -> bytes:
 
 
 def _rgba_png(source: Path) -> tuple[int, int, bytes]:
-    """Decode ordinary 8-bit RGB/RGBA non-interlaced PNGs without Pillow.
+    """Decode 8/16-bit RGB/RGBA non-interlaced PNGs to RGBA8 without Pillow.
 
     This keeps native Windows icon generation hermetic under MSYS2/MinGW.
     """
     content = source.read_bytes()
     if content[:8] != b'\x89PNG\r\n\x1a\n':
         raise ValueError('AppIcon.png is not PNG')
-    offset=8;raw=b'';width=height=channels=0;ctype=0
+    offset=8;raw=b'';width=height=channels=0;ctype=0;sample_bytes=0
     while offset+12 <= len(content):
         length=struct.unpack_from('>I',content,offset)[0]
         name=content[offset+4:offset+8]
@@ -77,16 +77,18 @@ def _rgba_png(source: Path) -> tuple[int, int, bytes]:
         offset+=length+12
         if name==b'IHDR':
             width,height,depth,ctype,compression,filtering,interlace=struct.unpack('>IIBBBBB',chunk)
-            if depth!=8 or ctype not in (2,6) or compression or filtering or interlace:
-                raise ValueError('AppIcon must be an 8-bit RGB or RGBA non-interlaced PNG')
+            if depth not in (8,16) or ctype not in (2,6) or compression or filtering or interlace:
+                raise ValueError('AppIcon must be an 8-bit or 16-bit RGB or RGBA non-interlaced PNG')
             channels=3 if ctype==2 else 4
+            sample_bytes=depth//8
             if not (16 <= width <= 4096 and 16 <= height <= 4096):
                 raise ValueError('Unsupported AppIcon dimensions')
         if name==b'IDAT':raw+=chunk
         if name==b'IEND':break
     if not width or not raw:raise ValueError('Missing AppIcon pixel data')
     inflated=zlib.decompress(raw)
-    rowbytes=width*channels
+    pixel_bytes=channels*sample_bytes
+    rowbytes=width*pixel_bytes
     expected=height*(rowbytes+1)
     if len(inflated)!=expected:raise ValueError('Unexpected PNG payload length')
     result=bytearray(width*height*4);prior=bytearray(rowbytes);cursor=0
@@ -95,9 +97,9 @@ def _rgba_png(source: Path) -> tuple[int, int, bytes]:
         scan=bytearray(inflated[cursor:cursor+rowbytes]);cursor+=rowbytes
         if filter_type>4:raise ValueError('Unsupported PNG filter')
         for i in range(rowbytes):
-            left=scan[i-channels] if i>=channels else 0
+            left=scan[i-pixel_bytes] if i>=pixel_bytes else 0
             up=prior[i]
-            above_left=prior[i-channels] if i>=channels else 0
+            above_left=prior[i-pixel_bytes] if i>=pixel_bytes else 0
             if filter_type==1:scan[i]=(scan[i]+left)&255
             elif filter_type==2:scan[i]=(scan[i]+up)&255
             elif filter_type==3:scan[i]=(scan[i]+(left+up)//2)&255
@@ -107,9 +109,11 @@ def _rgba_png(source: Path) -> tuple[int, int, bytes]:
                 predictor=(left,up,above_left)[options.index(min(options))]
                 scan[i]=(scan[i]+predictor)&255
         for x in range(width):
-            start=(y*width+x)*4; pixel=x*channels
-            result[start:start+3]=scan[pixel:pixel+3]
-            result[start+3]=scan[pixel+3] if channels==4 else 255
+            start=(y*width+x)*4; pixel=x*pixel_bytes
+            # PNG 16-bit samples are big-endian. Unfilter at full precision
+            # before taking the high byte of each color and alpha sample.
+            result[start:start+3]=scan[pixel:pixel+3*sample_bytes:sample_bytes]
+            result[start+3]=scan[pixel+3*sample_bytes] if channels==4 else 255
         prior=scan
     return width,height,bytes(result)
 

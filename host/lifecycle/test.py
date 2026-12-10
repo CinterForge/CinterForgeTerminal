@@ -630,6 +630,13 @@ class RepositoryContractSmoke(unittest.TestCase):
                 with self.subTest(source=str(path.relative_to(REPO))):
                     ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
         ast.parse((REPO / 'Cinter').read_text(encoding='utf-8'), filename='Cinter')
+        # The actual authored icon can be RGBA16; the Windows generator must
+        # decode it without changing the source PNG or requiring Pillow.
+        from host.mac.mac_app import _rgba_png, _icon_source
+        width, height, rgba = _rgba_png(_icon_source())
+        self.assertGreaterEqual(width, 16)
+        self.assertGreaterEqual(height, 16)
+        self.assertEqual(len(rgba), width * height * 4)
 
     def test_03_authored_json_manifests(self):
         """Parse every operational Terminal manifest from the delivered repo."""
