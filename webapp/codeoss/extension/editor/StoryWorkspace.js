@@ -5,7 +5,7 @@
     // The ordinary Preview File action and semantic tree share the same
     // Website/Path editors. Only authored Story files may override JSON.
     C.openStoryJSONPreview=async function(uri,openSite,openPath,focus,activeGroup){
-        if(uri.scheme!=='cinterforge'||!/^\/(?:Source|Data)\/(?:[^/]+\.json|(?:People|Places|Things)\/[^/]+\/entity\.json)$/.test(uri.path))return false;
+        if(uri.scheme!=='cinterforge'||!/^\/(?:Source\/Story\/[^/]+\.json|Source\/Media\/(?:People|Places|Things)\/[^/]+\/entity\.json|(?:Source|Data)\/(?:[^/]+\.json|(?:People|Places|Things)\/[^/]+\/entity\.json))$/.test(uri.path))return false;
         // Avoid a semantic worker request for unrelated JSON files.
         if(!/\/(?:world|people|characters|places|rooms|things|objects|walkthrough|validation|entity)\.json$/.test(uri.path))return false;
         const state=await C.request('/code/command',{operation:'story-workspace'});
@@ -51,6 +51,12 @@
             const src=state.sources||[];
             const story=node('Story','book',src.length===1?cmd('cinterforge.previewFile',file(src[0]),true,true):null,src.map(p=>sourceNode(p.split('/').pop(),p)),src.length===1?src[0]:null);
             const entries=[story];
+            for(const [key,label] of [['hud','HUD'],['character_panel','Character Panel']]){
+                if(!files[key])continue;
+                const children=[sourceNode('HTML',files[key])];
+                if(files[key+'_style'])children.push(sourceNode('CSS',files[key+'_style']));
+                entries.push(node(label,'preview',cmd('cinterforge.previewFile',file(files[key]),true,true),children,files[key]));
+            }
             for(const [key,label,icon] of [['world','World','globe'],['layout','Layout','map']]){
                 if(files[key])entries.push(node(label,icon,cmd('cinterforge.previewFile',file(files[key]),true,true),[sourceNode('Source',files[key])],files[key]));
             }

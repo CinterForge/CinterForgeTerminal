@@ -192,6 +192,12 @@ def _copy_runtime_tree(source: Path, destination: Path) -> None:
 def _stage_complete_resources(builds: Path, app: Path) -> None:
     """Assemble complete runtime before codesign; ZIP never edits the .app."""
     payload = app / 'Contents/Resources/Builds'
+    # The real WebApp site is an owner artifact, separate from the native
+    # Terminal HTTP static root. Copy it before signing the app.
+    from host.lifecycle.webapp_dependency import stage_workspace_site
+    stage_workspace_site(builds, payload)
+    from host.lifecycle.card_service_dependency import stage_card_service
+    stage_card_service(builds, "mac", "arm64", payload / "CardService")
     host = builds / 'Python/Host/mac/arm64' / HOST_RELEASE
     sources = (
         (builds / 'Python/Environments/mac/arm64/cinterterminalenv',

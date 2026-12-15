@@ -214,7 +214,7 @@ async function activateCoordinator(context) {
         if(current){if(!current.pathSpec){clearTimeout(current.timer);void refreshLayout(current);}}
         else if(/(?:\.ni|\/(?:map|places|people|things)\.json)$/i.test(document.uri.path)){
             for(const panel of layoutPanels.values()){
-                if(!panel.pathSpec&&document.uri.scheme===panel.uri.scheme && document.uri.path.startsWith(panel.uri.path.replace(/(?:Source|Data)\/layout\.json$/i,'')))void refreshLayout(panel);
+                if(!panel.pathSpec&&document.uri.scheme===panel.uri.scheme && document.uri.path.startsWith(panel.uri.path.replace(/(?:Source(?:\/Story)?|Data)\/layout\.json$/i,'')))void refreshLayout(panel);
             }
         }
     }));
@@ -230,7 +230,7 @@ async function activateCoordinator(context) {
     const previewMime = path => ({png:'image/png',svg:'image/svg+xml',gltf:'model/gltf+json',glb:'model/gltf-binary',html:'text/html',htm:'text/html',css:'text/css',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif',bin:'application/octet-stream',woff:'font/woff',woff2:'font/woff2',mp3:'audio/mpeg',ogg:'audio/ogg',pdf:'application/pdf',schem:'application/x-schematic',md:'text/markdown',markdown:'text/markdown',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',csv:'text/csv',tsv:'text/tab-separated-values',tab:'text/tab-separated-values',json:'application/json',ni:'application/x-cinterforge-inform7',rive:'application/x-cinterforge-rivescript'}[String(path).split('.').pop().toLowerCase()] || '');
     const filePreviews = new Map();
     const storyRoot=path=>path.includes('/Source/')?path.slice(0,path.indexOf('/Source/')+1):'/';
-    const isStoryOverlay=(path,root)=>path.startsWith(root)&&/^Data\/(people|characters|places|rooms|things|objects|map|layout|walkthrough|world)\.json$/i.test(path.slice(root.length));
+    const isStoryOverlay=(path,root)=>path.startsWith(root)&&/^(?:Data|Source(?:\/Story)?)\/(people|characters|places|rooms|things|objects|map|layout|walkthrough|world)\.json$/i.test(path.slice(root.length));
     const spreadsheetMime = mime => ['text/csv','text/tab-separated-values'].includes(mime);
     async function previewRead(uri) {
         if(uri.scheme!=='cinterforge' || !CinterForgeCode.terminalHostEnabled) return vscode.workspace.fs.readFile(uri);
@@ -247,6 +247,7 @@ async function activateCoordinator(context) {
         const bytes=new Uint8Array(size);let pos=0;for(const chunk of chunks){bytes.set(chunk,pos);pos+=chunk.length;}return bytes;
     }
     const isRive = uri => previewMime(uri.path)==='application/x-cinterforge-rivescript';
+    const uiStylePath = path => /\/Source\/(?:(?:Code\/)?JavaScript\/HUD|(?:UI\/)?Dialogs\/Character)\.html$/.test(path) ? path.replace(/\.html$/,'.css') : null;
     async function closeRive(current) {
         const token=current.riveSession;
         current.riveSession=null;
@@ -328,6 +329,8 @@ async function activateCoordinator(context) {
             }else if(message.mime==='text/html'&&current.uri.scheme==='cinterforge'&&CinterForgeCode.terminalHostEnabled){
                 const result=await request('/code/command',{operation:'html-preview-open',path:current.uri.path,session:current.htmlSession});
                 current.htmlSession=result.session;message.previewUrl=result.url;
+                const stylePath=uiStylePath(current.uri.path);
+                if(stylePath){const buffer=vscode.workspace.textDocuments.find(d=>d.uri.scheme===current.uri.scheme&&d.uri.path===stylePath&&d.isDirty);if(buffer&&buffer.getText().length<=262144)message.uiCss=buffer.getText();}
             }else if(message.mime==='application/x-schematic'){
                 if(current.uri.scheme!=='cinterforge')throw new Error('Open the schematic in the Terminal workspace');
                 message.schematic=await request('/code/command',{operation:'schematic-preview',path:current.uri.path});
@@ -392,9 +395,9 @@ async function activateCoordinator(context) {
             if(message.type==='layout-reconcile-open'){
                 const panel=layoutPanels.get(message.id), r=panel?.reconciliation;
                 if(!r)return;
-                const entry=message.target==='map'?r.map_entry:message.target==='source'&&r.source_editable?r.source_entry: ['places','people','things'].includes(message.target)&&Object.hasOwn(r.catalogs||{},message.target)?'Data/'+message.target+'.json':null;
+                const entry=message.target==='map'?r.map_entry:message.target==='source'&&r.source_editable?r.source_entry: ['places','people','things'].includes(message.target)&&Object.hasOwn(r.catalogs||{},message.target)?(panel.uri.path.includes('/Source/Story/')?'Source/Story/':panel.uri.path.includes('/Source/')?'Source/':'Data/')+message.target+'.json':null;
                 if(typeof entry!=='string'||entry.split('/').some(p=>!p||p==='.'||p==='..'||p.includes('\\')))return;
-                const root=panel.uri.path.replace(/Data\/layout\.json$/i,'');
+                const root=panel.uri.path.replace(/(?:Source(?:\/Story)?|Data)\/layout\.json$/i,'');
                 const uri=panel.uri.with({path:root+entry});
                 try{
                     const doc=await vscode.workspace.openTextDocument(uri);
@@ -416,7 +419,7 @@ async function activateCoordinator(context) {
                     let uri=current.uri,line=message.line;
                     if(message.file){
                         const match=Object.values(current.bindings?.tabs||{}).flat().some(r=>Object.values(r.links||{}).some(l=>l.file===message.file&&l.key===message.key));
-                        if(!match||! /^(?:Data|Story)\/[A-Za-z0-9_-]+\.json$/.test(message.file))return;
+                        if(!match||! /^(?:Data|Story|Source(?:\/Story)?)\/[A-Za-z0-9_-]+\.json$/.test(message.file))return;
                         uri=current.uri.with({path:storyRoot(current.uri.path)+message.file});line=1;
                     }
                     const doc=await vscode.workspace.openTextDocument(uri);
@@ -490,6 +493,9 @@ async function activateCoordinator(context) {
     context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event=>{
         const current=filePreviews.get(event.document.uri.toString());
         if(!event.contentChanges.length)return;
+        for(const p of filePreviews.values())if(p.uri.scheme===event.document.uri.scheme&&uiStylePath(p.uri.path)===event.document.uri.path){
+            clearTimeout(p.timer);p.timer=setTimeout(()=>void refreshFile(p).catch(console.error),200);
+        }
         for(const p of filePreviews.values())if(p!==current&&previewMime(p.uri.path)==='application/x-cinterforge-inform7'&&p.uri.scheme===event.document.uri.scheme&&isStoryOverlay(event.document.uri.path,storyRoot(p.uri.path))){
             ++p.revision;clearTimeout(p.timer);p.timer=setTimeout(()=>void refreshInform(p).catch(console.error),500);
         }

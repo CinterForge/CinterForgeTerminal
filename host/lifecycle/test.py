@@ -160,7 +160,7 @@ def verify_staged_asset_modules(app: Path, target: str, release: str) -> None:
     Windows, so cross-target source freshness belongs to each target's Test.
     A full `Cinter test all` still verifies all three targets individually.
     """
-    from host.lifecycle.universal_package import FOUR_ARCH
+    from host.lifecycle.universal_package import FOUR_ARCH, RETIRED_TERMINAL_WEBAPP
 
     if target not in ('mac', 'linux', 'win'):
         raise ValueError(f'Assets installed-source test has no target {target!r}')
@@ -184,7 +184,7 @@ def verify_staged_asset_modules(app: Path, target: str, release: str) -> None:
         if _sha256(installed) != _sha256(source):
             raise RuntimeError(f'{target} Assets runtime in installed app is stale: {installed}; '
                                f'run ./Cinter build {target} and ./Cinter stage {target}')
-    for relative in ('views/BedrockReport.html', 'client/minecraft/CinterForgeBedrockReport.js', 'client/minecraft/CinterForgeJavaReport.js'):
+    for relative in RETIRED_TERMINAL_WEBAPP:
         if (service / relative).exists():
             raise RuntimeError("Obsolete Terminal worlds page is still installed: " + relative)
     from host.lifecycle.craftmaster_dependency import craftmaster_minecraft_files
@@ -1552,6 +1552,72 @@ assert.deepEqual([...Buffer.from(spreadsheetBase64('abc',true),'base64')],[239,1
                         self.assertEqual('DevTools required' in text, not installed)
                         self.assertEqual('(not configured)' in text, not (configured and grants))
 
+    def test_04l_stage_reconciles_retired_owned_files(self):
+        """Exercise the actual incremental Stage and cache-hit paths in an isolated file fixture."""
+        from host.lifecycle import universal_package as up, unpacked_release as ur
+        workspace_builds = REPO.parent / 'Builds'
+        workspace_builds.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='StageReconcile-', dir=workspace_builds) as tmp:
+            fixture = Path(tmp)
+            builds, steam = fixture / 'Builds', fixture / 'steamapps'
+            builds.mkdir()
+            steam.mkdir()
+            target, release = 'linux', up.HOST_RELEASE
+            prefix = up.terminal_webapp_prefix(target, release)
+            root = up._steam_release_path(steam, target, release)
+            source = builds / 'fixture-resource'
+            source.write_bytes(b'authored fixture resource')
+            def entry():
+                return {'source': str(source), 'sha256': ur._sha(source),
+                        'bytes': source.stat().st_size, 'mode': 0o644, 'stat': ur._stat(source)}
+            files = {prefix + name: entry() for name in up._terminal_resource_members()}
+            old_name = prefix + 'retired-owned.js'
+            files[old_name] = entry()
+            def write_build():
+                fingerprint = ur._fingerprint({k: [v['sha256'], v['mode']] for k, v in files.items()})
+                ur._atomic_json(ur._built_receipt(builds, release), {
+                    'schema': ur.BUILT_SCHEMA, 'release': release,
+                    'targets': {target: {'files': files, 'fingerprint': fingerprint,
+                                         'bytes': sum(v['bytes'] for v in files.values())}}})
+            def stage():
+                ur.stage_four(builds, release=release, steamapps=steam, targets=(target,))
+            write_build()
+            stage()
+            # An old installed report is not in the current Build, even if
+            # the Stage receipt matches and all inventoried bytes are unchanged.
+            for name in up.RETIRED_TERMINAL_WEBAPP:
+                path = root / (prefix + name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'old report')
+            unrelated = root / (prefix + 'unmanaged-user-file.txt')
+            unrelated.write_bytes(b'keep')
+            receipt_path = root / 'stage-receipt.json'
+            receipt = json.loads(receipt_path.read_text())
+            receipt.pop('managed_files')
+            ur._atomic_json(receipt_path, receipt)  # legacy receipt migration
+            self.assertFalse(ur.status_four(builds, steamapps=steam, targets=(target,))['targets'][target]['steam_receipt_matches'])
+            stage()
+            for name in up.RETIRED_TERMINAL_WEBAPP:
+                self.assertFalse((root / (prefix + name)).exists())
+            self.assertEqual(json.loads(receipt_path.read_text())['managed_files'], sorted(files))
+            del files[old_name]
+            write_build()
+            stage()
+            self.assertFalse((root / old_name).exists())
+            self.assertEqual(unrelated.read_bytes(), b'keep')
+            self.assertTrue(ur.status_four(builds, steamapps=steam, targets=(target,))['targets'][target]['steam_receipt_matches'])
+            before = receipt_path.stat().st_mtime_ns
+            stage()
+            self.assertEqual(receipt_path.stat().st_mtime_ns, before)
+            # A malicious retired-path symlink must not delete an external file.
+            external = fixture / 'external.txt'
+            external.write_bytes(b'outside')
+            retired = root / (prefix + up.RETIRED_TERMINAL_WEBAPP[0])
+            retired.symlink_to(external)
+            with self.assertRaisesRegex(RuntimeError, 'Unsafe retired Stage file symlink'):
+                stage()
+            self.assertEqual(external.read_bytes(), b'outside')
+
     def test_05_test_phase_is_not_invoked_by_setup(self):
         """Assert the actual CLI's Setup branch doesn't call Test by mistake."""
         source = (REPO / 'Cinter').read_text()
@@ -1645,6 +1711,8 @@ class RealStagedSystemSmoke(unittest.TestCase):
                     # Their source-integrity checks run in `Cinter test linux`
                     # and `Cinter test win`, including during `test all`.
                     if target == 'mac':
+                        from host.lifecycle.webapp_dependency import verify_workspace_site
+                        verify_workspace_site(self.builds, app / 'Contents/Resources/Builds')
                         verify_staged_asset_modules(app, target, self.release)
                         run_staged_java_smoke(self.builds, app, target, self.release)
 

@@ -78,6 +78,8 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
         self.lan_id = uuid.uuid4().hex
         self.discovery = None
         self.sidecars = None  # Same owner; HTTP viewer ports + browser WS ports.
+        self.card_service = None
+        self.card_service_lock = threading.Lock()
         self.builds = builds
         self.mutable_builds = _CinterForgeSessions._terminal_mutable_root(builds)
         self.system = _CinterForgeSessions.target_platform()
@@ -252,6 +254,16 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
             self.sidecars = None
             if self.lan:
                 _CinterForgeAuthentication._remove_lan_owner(self)
+        card_error = None
+        with self.card_service_lock:
+            if self.card_service is not None:
+                try:
+                    self.card_service.stop()
+                except Exception as error:
+                    card_error = error
+                    self.log_event(f'CinterCore shutdown failed: {error}')
+                finally:
+                    self.card_service = None
         try:
             if self.discovery is not None:
                 self.discovery.close()
@@ -274,6 +286,8 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
             self.log_event('backend shutdown completed')
         finally:
             self.log.close()
+        if card_error is not None:
+            raise card_error
 
 
 class CinterForgeHTTPRequestHandler(CinterForgeHTTPAuthorization, CinterForgeHTTPCode,

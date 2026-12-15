@@ -36,6 +36,13 @@ CinterForgeState.makeBuffer = () => {
 CinterForgeState.renderTabs = () => {
     if (!CinterForgeState.tabBar) return;
     CinterForgeState.tabBar.replaceChildren();
+    if (window.CinterForgeDesktop) {
+      window.CinterForgeDesktop.synchronize();
+      const navigation = CinterForgeState.activeTab?.adminNavControls;
+      if (navigation) CinterForgeState.tabBar.append(navigation);
+      CinterForgeState.tabBar.hidden = !navigation;
+      return;
+    }
     for (const tab of CinterForgeState.tabs) {
       const tabButton = document.createElement('button');
       tabButton.type = 'button';
@@ -79,6 +86,9 @@ CinterForgeState.renderTabs = () => {
   // Original source lines 794–886
 CinterForgeState.activateTab = async function activateTab(tab) {
     if (!tab || !CinterForgeState.tabs.includes(tab) || CinterForgeState.activeTab === tab) return;
+    if (window.CinterForgeDesktop && !window.CinterForgeDesktop.allowedSession(tab)) {
+      throw new Error('Session is not entitled: ' + tab.label);
+    }
     if (tab.profileId === 'codeoss' && !await CinterForgeState.ensureStoryFolders()) return;
     // The shell, each IF interpreter and each emulator own separate tabs.
     if (CinterForgeState.activeTab?.kind === 'if' && CinterForgeState.activeTab.game) CinterForgeState.activeTab.game.draft = CinterForgeState.$('terminal-input').value;

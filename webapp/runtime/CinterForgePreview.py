@@ -22,7 +22,15 @@ ALLOWED = frozenset(TYPES) | frozenset('.css .svg .png .jpg .jpeg .webp .gif .av
 BRIDGE = '''<script>(function(){
 const report=()=>parent.postMessage({type:'cinterforge-preview-location',url:location.href},'*');
 addEventListener('DOMContentLoaded',report);addEventListener('pageshow',report);addEventListener('hashchange',report);addEventListener('popstate',report);
-addEventListener('message',e=>{if(e.source===parent&&e.data?.type==='cinterforge-preview-reload')location.reload();});
+addEventListener('message',e=>{
+ if(e.source!==parent)return;
+ if(e.data?.type==='cinterforge-preview-reload'){location.reload();return;}
+ if(e.data?.type!=='cinterforge-ui-css'||!/(?:^|\/)(HUD|Character)\.html$/.test(location.pathname))return;
+ const name=location.pathname.split('/').pop().replace(/\.html$/,'.css');
+ if(typeof e.data.css!=='string'||e.data.css.length>262144)return;
+ for(const link of document.querySelectorAll('link[rel=stylesheet]'))if(new URL(link.href).pathname===location.pathname.replace(/\.html$/,'.css'))link.disabled=true;
+ let style=document.getElementById('cf-editor-css');if(!style){style=document.createElement('style');style.id='cf-editor-css';document.head.append(style);}style.textContent=e.data.css;
+});
 for(const method of ['pushState','replaceState']){const original=history[method];history[method]=function(...args){const result=original.apply(this,args);report();return result;};}
 const scope=location.pathname.split('/').slice(0,4).join('/')+'/';
 function local(value){try{const u=new URL(value,location.href);return u.origin===location.origin&&u.pathname.startsWith(scope);}catch(_){return false;}}

@@ -224,3 +224,80 @@ including copy/export and launch resolution; other OSes never mount the app
 disk. Existing classic-Mac profiles continue to request Infinite HD. The provider owns actual
 machine compatibility and disposable guest-side disk writes. Lagomorph's
 hard-coded two-floppy boot path remains unchanged.
+
+### Integrated workspace site — Build ownership (December 14)
+
+Terminal application Build consumes the existing Website/WebApp owner bundle
+`Builds/WebApps/CinterForgeWebApp/2026`. Its manifest must use
+`cinterforge.webapp.bundle.v1`, version `2026`, and cover every file under
+`websites/dev`. The owner lifecycle is `./Cinter build web` in
+`cinterforge_website`, after Server, CraftMaster and Plugins inputs are built
+and staged. Terminal does not run Hugo, produce Packs, copy the corporate
+website, or substitute the restricted Runtime Preview.
+
+All native application builds embed the verified integrated site at the same
+Builds-relative path, outside the privileged Terminal HTTP static root. Mac
+assembles it before signing; Windows/Linux include its files in the existing
+application Build inventory. Test checks the installed site against the owner
+artifact. Build fails on a missing, stale, incomplete or unsafe owner site.
+This is a packaging boundary, not a runtime launch checksum gate.
+
+The installed site is not yet the active native shell. The current Terminal
+session UI remains active until the real desktop CinterCore service (20380)
+and authorized native session integration are completed. The public preview
+(20383) is not the desktop service. Existing native editor assets remain in
+place during this intermediate integration; editor routing and duplicate
+browser payload review are still required before release.
+
+### Desktop CinterCore listener boundary
+
+Server owns the loopback-only desktop listener (20380) and its bind readiness
+and shutdown. The installed WebApp must use the same-origin desktop API; do
+not restore wildcard CORS to connect the Terminal session UI on 20300. The Server entrypoint now supports explicit `--native-session` mode with a
+private launch-pipe credential and the existing `X-CPH-Token` HTTP header
+contract. Managed mode rejects every unauthenticated route before dispatch.
+The Server strips the transport credential before dispatch to legacy handlers.
+The credential is separate from the browser-visible Terminal API token and
+must remain in the native owner/server-side forwarding boundary. The native
+launcher does not yet start or forward to this managed service; standalone
+CinterCore retains its local-only development behavior. Trusted workspace
+session routing, account authorization and Collection ownership remain
+required before exposing account, Collection or commerce operations. Runtime
+Preview 20383 remains independent.
+
+The managed CinterCore child now retains its stdin as an owner-lifetime pipe.
+The native owner must keep the write end open after the token line and close
+it for orderly child shutdown. On successful bind the child emits
+`CINTER_NATIVE_READY http://127.0.0.1:20380/` on private stdout (configured port).
+This is socket readiness, not account or workspace readiness. The Terminal
+launcher/forwarder and packaged Server environment are not yet connected.
+Discord remains an account federation and communications requirement.
+
+### Terminal-owned CinterCore child process
+
+The private PythonHost RPC `start_card_service` accepts `interpreter` and
+`entrypoint` as explicit Builds-relative artifact paths. Terminal owns one
+CinterCore process on port 20380, sends a new private credential through its
+stdin pipe, waits for the exact loopback readiness line, and closes that pipe
+on shutdown. No credential is returned by RPC or exposed to browser code.
+The managed child participates in existing service health and shutdown.
+Its private HTTP transport injects the child credential only on its fixed
+loopback connection and never follows redirects. Browser routes must still
+authorize and constrain the operation before invoking this transport.
+Startup does not install dependencies or substitute Terminal's interpreter.
+The Server environment and application must be staged by their owners; the
+native composition caller and browser-facing authorized request routing are
+not yet wired. The process contract tests exercise Server's real HTTP and
+owner-pipe helpers, not a full installed CinterCore.
+
+The focused cross-owner transport test in Server `test_local_http.py` explicitly
+reads Terminal’s sibling launcher source in this shared development workspace.
+It is not an installed runtime dependency or a full native release test.
+
+### Desktop workspace composition (drop 09)
+
+The authenticated native document uses the owner-built WebApp as its sole application shell. Its existing `Desktop` application mode starts in `Terminal`; the native session DOM stays mounted as a sibling of the replaceable workspace content. `CinterForgeDesktop.js` projects the existing session registry into the WebApp WorkspaceSwitcher; it does not own PTYs, emulators or IF sessions. Collection, Cinter, Forge and Universe are the existing WebApp workspaces. Identifire is excluded from Desktop. Code, Voxel, Converter and Publisher are registered with entitlement requirements, but grants are deliberately empty until the account authority is wired. Code uses its existing session entry; other paid workspace actions are not yet connected.
+
+All three packaging paths consume the real Server Stage CinterEnv archive and current Server application sources. The private native initialization route starts the existing managed CinterCore child and uses its authenticated same-origin proxy. The installed site and Server resources are read-only; existing Steam content roots are preserved, standalone data uses Terminal's established mutable state root. No runtime dependency installation, public/LAN Card proxy or duplicate session owner. The remaining AI worker is not started in native Desktop. Discord federation remains required and is not implemented by this change.
+
+Production WebApp and CinterEnv artifacts and actual installed client acceptance are required before declaring this integrated application ready. The owner build must supply real Cards/Plugins; no sample fixture is installed.

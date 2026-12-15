@@ -16,7 +16,8 @@
  * the selectable original palettes, CRT scanlines, screen-glass falloff and
  * whole-screen retro mode. The native Python PTY remains the input authority.
  */
-:root {
+:root:not([data-cinter-desktop]),
+#cinter-native-workspaces {
    color-scheme: dark;
    --bg: #001400;
    --fg: #66ff66;
@@ -31,21 +32,23 @@
    box-sizing: border-box
 }
 
-html,
-body {
+html:not([data-cinter-desktop]),
+html:not([data-cinter-desktop]) body {
    margin: 0;
    width: 100%;
    height: 100%;
    overflow: hidden
 }
 
-body {
+html:not([data-cinter-desktop]) body {
    display: flex;
    flex-direction: column
 }
 
-button,
-select {
+html:not([data-cinter-desktop]) button,
+html:not([data-cinter-desktop]) select,
+#cinter-native-workspaces button,
+#cinter-native-workspaces select {
    font: inherit;
    font-size: 12px;
    color: var(--fg);
@@ -56,24 +59,32 @@ select {
    cursor: pointer
 }
 
-button:hover,
-select:hover,
-summary:hover {
+html:not([data-cinter-desktop]) button:hover,
+html:not([data-cinter-desktop]) select:hover,
+html:not([data-cinter-desktop]) summary:hover,
+#cinter-native-workspaces button:hover,
+#cinter-native-workspaces select:hover,
+#cinter-native-workspaces summary:hover {
    background: color-mix(in srgb, var(--bg) 67%, white 33%)
 }
 
-button:focus-visible,
-select:focus-visible,
-summary:focus-visible {
+html:not([data-cinter-desktop]) button:focus-visible,
+html:not([data-cinter-desktop]) select:focus-visible,
+html:not([data-cinter-desktop]) summary:focus-visible,
+#cinter-native-workspaces button:focus-visible,
+#cinter-native-workspaces select:focus-visible,
+#cinter-native-workspaces summary:focus-visible {
    outline: 2px solid var(--accent)
 }
 
-button:disabled {
+html:not([data-cinter-desktop]) button:disabled,
+#cinter-native-workspaces button:disabled {
    opacity: .45;
    cursor: not-allowed
 }
 
-a {
+html:not([data-cinter-desktop]) a,
+#cinter-native-workspaces a {
    color: var(--accent)
 }
 
@@ -785,3 +796,17 @@ a {
 /* Identical visible startup on every platform. Only an explicit hide
    command or the Code full-workbench toggle may hide this row. */
 html[data-html-menus="hide"] #terminal-overlay > .terminal-titlebar { display:none; }
+
+/* The WebApp owns the one workspace bar and footer. Native sessions are kept
+   in a persistent sibling of its replaceable workspace content. */
+#cinter-native-workspaces {
+   position: absolute;
+   inset: 3.5rem 0 var(--app-workspace-bottom-clearance, 2rem) 0;
+   display: flex;
+   flex-direction: column;
+   overflow: hidden;
+}
+#cinter-native-workspaces[hidden],
+#cinter-native-workspaces #terminal-tabs[hidden] { display: none; }
+#cinter-native-workspaces .terminal-footer { display: none; }
+html[data-cinter-desktop] [data-workspace-switcher].is-collapsed .native-session-close { display: none; }

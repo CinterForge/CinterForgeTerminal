@@ -414,39 +414,39 @@ To associate the current Story with an existing Minecraft Java save, choose **St
 
 #### 3. Edit the project files
 
-A Story project is its entire folder. The semantic Story Explorer is the primary authoring interface; the conventional file browser and Source tabs provide access to the underlying files. The Inform inspector is a read-only view of source semantics. In the migrated format the three top-level folders are Source, Game and Site:
+A Story project is its entire folder. The semantic Story Explorer is the primary authoring interface; the conventional file browser and Source tabs provide access to the underlying files. The Inform inspector is a read-only view of source semantics. In the organized format, Source contains five authoring folders. Generated outputs are its siblings:
 
 ```text
 STORY-My-Adventure/
-    Source/                   # authored inputs
-        world.json, places.json, people.json, things.json
-        layout.json, walkthrough.json, validation.json, website.json
-        People/, Places/, Things/
-        WebsiteTheme/, GameTheme/, Dialogue/, Sounds/
-        My Adventure.inform/Source/story.ni
-        Intermediates/        # generated compiler/model/validation data
-    Game/                     # generated playable game
-    Site/                     # generated interactive website
+    Source/
+        Code/          # Inform project, JavaScript, Dialogue
+        Media/         # People, Places, Things, original media
+        Minecraft/     # Java Data, Java Resources, Bedrock Data, Bedrock Resources
+        Story/         # world.json and other Story catalogs
+        UI/            # Dialogs, GameTheme, WebsiteTheme
+    Intermediates/     # generated compiler/model/validation data
+    Game/              # generated playable game
+    Site/              # generated interactive website
 ```
 
-Only authored files in `Source/` (or the supported legacy `Data/` catalogs) are necessary to regenerate the project. `Source/Intermediates/`, `Game/` and `Site/` are disposable build outputs. Keep custom templates, portraits, CSS, scripts and validation expectations in the authored inputs.
+Only authored files in `Source/` are necessary to regenerate an organized project. Earlier flat `Source/` and legacy `Data/` projects remain readable; do not mix organized and flat catalogs. In an organized project, `world.source` and `validation.source` are project-relative, while catalog media references are relative to `Source/` (for example `Media/People/cinter/entity.json`). Entity-local assets remain relative to the entity definition. `Intermediates/`, `Game/` and `Site/` are generated outputs. The planned loaded Card exporter is a later feature, not part of this layout change.
 
 | File | Purpose |
 |---|---|
-| `Source/<project>.inform/Source/story.ni` | Inform narrative, rooms, objects and rules |
-| `Source/<project>.inform/Settings.plist`, `uuid.txt` | Desktop Inform settings and persistent project identity |
-| `Source/world.json` | Story identity and logical starting location |
-| `Source/places.json` | Authored place metadata overlay, linked to Inform by stable location IDs |
-| `Source/people.json` | Authored character metadata/asset overlay, linked by stable character IDs |
-| `Source/things.json` | Authored item/asset metadata overlay, linked by stable thing IDs |
-| `Source/layout.json` | Physical Minecraft coordinates, fills, grids and asset references |
-| `Source/walkthrough.json` | Interactive fiction command sequence |
-| `Source/map.json` | IF map overrides, not physical construction |
-| `Source/validation.json` | Authored validation cases and expected outcomes |
-| `Source/WebsiteTheme/`, `Source/GameTheme/` | Authored presentation and media |
-| `Source/website.json` | Site title, labels, artwork and optional audio reference |
-| `Source/Dialogue/` | Shared and character-specific authored RiveScript and knowledge data |
-| `Source/Sounds/Atlas.mp3` | Optional world soundtrack for Site and Atlas |
+| `Source/Code/<project>.inform/Source/story.ni` | Inform narrative, rooms, objects and rules |
+| `Source/Code/<project>.inform/Settings.plist`, `uuid.txt` | Desktop Inform settings and persistent project identity |
+| `Source/Story/world.json` | Story identity and logical starting location |
+| `Source/Story/places.json` | Authored place metadata overlay, linked to Inform by stable location IDs |
+| `Source/Story/people.json` | Authored character metadata/asset overlay, linked by stable character IDs |
+| `Source/Story/things.json` | Authored item/asset metadata overlay, linked by stable thing IDs |
+| `Source/Story/layout.json` | Physical Minecraft coordinates, fills, grids and asset references |
+| `Source/Story/walkthrough.json` | Interactive fiction command sequence |
+| `Source/Story/map.json` | IF map overrides, not physical construction |
+| `Source/Story/validation.json` | Authored validation cases and expected outcomes |
+| `Source/UI/WebsiteTheme/`, `Source/UI/GameTheme/` | Authored presentation and media |
+| `Source/Story/website.json` | Site title, labels, artwork and optional audio reference |
+| `Source/Code/Dialogue/` | Shared and character-specific authored RiveScript and knowledge data |
+| `Source/Media/Sounds/Welcome.mp3` | Optional world soundtrack for Site and Atlas |
 
 The shipped **Let’s All Go to the Lobby** project demonstrates six achievement entities, two one-coin purchases, one initial point and a six-point win. Open that supplied project for the tutorial. New Project creates a separate starter; older generated starters can differ. The Lobby includes its flatland layout, Site artwork, walkthrough and soundtrack. Native gameplay and the future personal Collection access are distinct features.
 
@@ -462,15 +462,15 @@ The shipped **Let’s All Go to the Lobby** project demonstrates six achievement
 
 | Tab | JSON authority / output | Inspect |
 |---|---|---|
-| People | `Source/people.json` | Stable identity, placement and asset reference. |
-| Places | `Source/places.json` | Stable room, exits, `map.json`, `layout.json`, structure reference. |
-| Things | `Source/things.json` | Stable object, containment, physical placement and item asset. |
-| Actions | `Source/Intermediates/actions.json` | Grammar and bounded native action representation. |
-| Rules | `Source/Intermediates/rules.json` | Source-linked rule phases, conditions and effects. |
-| Scenes | `Source/Intermediates/scenes.json` | Scene begin/end predicates and transitions. |
-| Scoring | `Source/Intermediates/scoring.json` | Maximum score, score-changing and ending rules. |
-| Walkthrough | `Source/walkthrough.json` | Inform tests, authored command sequence and static command recognition. |
-| World | `Source/world.json` | Source, start, score, optional currency and Build evidence. |
+| People | `Source/Story/people.json` | Stable identity, placement and asset reference. |
+| Places | `Source/Story/places.json` | Stable room, exits, `map.json`, `layout.json`, structure reference. |
+| Things | `Source/Story/things.json` | Stable object, containment, physical placement and item asset. |
+| Actions | `Intermediates/actions.json` | Grammar and bounded native action representation. |
+| Rules | `Intermediates/rules.json` | Source-linked rule phases, conditions and effects. |
+| Scenes | `Intermediates/scenes.json` | Scene begin/end predicates and transitions. |
+| Scoring | `Intermediates/scoring.json` | Maximum score, score-changing and ending rules. |
+| Walkthrough | `Source/Story/walkthrough.json` | Inform tests, authored command sequence and static command recognition. |
+| World | `Source/Story/world.json` | Source, start, score, optional currency and Build evidence. |
 
 Filter by name, ID or status. Select a declaration to jump to Inform; select a file-linked status to open the corresponding JSON. Unsaved source and overlay changes refresh the inspector. Linked means a checked source/catalog or file relationship, not proof that gameplay works. Unverified, missing, conflicting, unspecified, JSON-only and not-required entries remain distinct. A project may legitimately contain nonphysical or external-only entities. Do not invent bindings based on display names or compiled object numbers. Older catalog names (`characters`, `rooms`, `objects`) are inspected but not silently migrated. The four generated files are read-only projections of `native_game.json` and are sealed during Build. They are not additional authored rules.
 
@@ -490,11 +490,11 @@ CSV, TSV and TAB files open in a Jspreadsheet Community Edition spreadsheet tab.
 *Figure 01.12 — Build and Play. Show the actual build output and the completed game. Screenshot pending.*
 
 
-Build is enabled when a Story has an Inform 7 `.ni` source and both libraries are configured. Save edits first, choose **Story → Build**, and follow the streamed compiler output. Build validates Inform, extracts the native model and generates `Source/Intermediates/`, `Game/` and `Site/`. The playable Glulx reference uses Glulxe, independently of the native CinterForge game engine. Legacy compiled-only games use their existing interpreter.
+Build is enabled when a Story has an Inform 7 `.ni` source and both libraries are configured. Save edits first, choose **Story → Build**, and follow the streamed compiler output. Build validates Inform, extracts the native model and generates `Intermediates/`, `Game/` and `Site/`. The playable Glulx reference uses Glulxe, independently of the native CinterForge game engine. Legacy compiled-only games use their existing interpreter.
 
 Select **Build and Play** to run the generated game in Terminal. The same source defines gameplay in Minecraft. Construction and deployment of a world are explicit operations; compiling a story alone does not alter an existing world.
 
-Open `Site/index.html` to inspect the generic website. Select **Play Game** to play the standalone game within the Site, and use the world music player when the project supplies audio. Every person, place and thing has a detail page. Use `Source/WebsiteTheme/` to customize the shared templates, styles and media. Each person has one portrait binding shared by the website, Talk, Minecraft conversation/trading dialog and Companion. The portrait may refer to an existing asset or a project-owned image. Site output includes readable HTML, CSS, JavaScript and JSON; edit the authored theme rather than the generated files.
+Open `Site/index.html` to inspect the generic website. Select **Play Game** to play the standalone game within the Site, and use the world music player when the project supplies audio. Every person, place and thing has a detail page. Use `Source/UI/WebsiteTheme/` to customize the shared templates, styles and media. Each person has one portrait binding shared by the website, Talk, Minecraft conversation/trading dialog and Companion. The portrait may refer to an existing asset or a project-owned image. Site output includes readable HTML, CSS, JavaScript and JSON; edit the authored theme rather than the generated files.
 
 #### 6. Services and publishing
 
@@ -504,7 +504,7 @@ Open `Site/index.html` to inspect the generic website. Select **Play Game** to p
 *Figure 01.13 — Services and publishing. Show provider selection and publication controls without credentials. Screenshot pending.*
 
 
-To publish a Story website, build and test the Story, then choose **Story → Publish → Beta** (or Internal / Release) or enter `story publish beta` (or `internal` / `release`) with that Story open. Terminal uses the Server-owned publication service in RuntimeEnv and the existing Cloudflare credentials. The complete generated `Site/` replaces the public story at the channel’s Site URL (`interactive-fiction/sites/beta/<STORY-id>/index.html` for Beta), including its embedded `Game/`, music and public media. The operation reports its final URL. Authored `Source/` and `Source/` are not uploaded; no separate Game is published. A changed Inform source requires another Build. Native Minecraft coverage is independent of reference Game publication. Hosted Talk requires a connected conversation service; publishing static files alone does not deploy one. CraftMaster world publication and the application lifecycle are separate operations.
+To publish a Story website, build and test the Story, then choose **Story → Publish → Beta** (or Internal / Release) or enter `story publish beta` (or `internal` / `release`) with that Story open. Terminal uses the Server-owned publication service in RuntimeEnv and the existing Cloudflare credentials. The complete generated `Site/` replaces the public story at the channel’s Site URL (`interactive-fiction/sites/beta/<STORY-id>/index.html` for Beta), including its embedded `Game/`, music and public media. The operation reports its final URL. Authored `Source/` and `Intermediates/` are not uploaded; no separate Game is published. A changed Inform source requires another Build. Native Minecraft coverage is independent of reference Game publication. Hosted Talk requires a connected conversation service; publishing static files alone does not deploy one. CraftMaster world publication and the application lifecycle are separate operations.
 
 Each channel has a separate Content Catalog: Internal at `https://cdn-dev.ucreg.io/index.html`, Beta at `https://cinterforge.ucreg.io/beta/index.html`, and Release at `https://cinterforge.ucreg.io/index.html`. Games register only after Site publication; Assets and Packs open the galleries in the channel's published Assets index, and Worlds reads the channel's CraftMaster world catalog. **Story → Unpublish → Beta** (or Internal / Release), or `story unpublish beta`, removes only that channel's public Site and Games entry, not authored inputs or Minecraft world data.
 

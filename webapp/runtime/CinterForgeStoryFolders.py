@@ -79,9 +79,16 @@ def lobby_members(stage):
         if source.resolve() != source or not source.is_file() or source.is_symlink():
             raise ValueError('Missing or linked bundled Lobby member: ' + rel)
         members[rel] = (source,digest)
-    if not {'Source/world.json','Source/layout.json','Source/people.json','Source/things.json',
-            'Source/java_object_resources/pack.mcmeta', 'Source/bedrock_object_datapack/manifest.json',
-            'Source/bedrock_object_resources/manifest.json'} <= members.keys():
+    organized = any(name.startswith('Source/Story/') for name in members)
+    if organized and any(name in members for name in ('Source/world.json', 'Source/layout.json', 'Source/people.json', 'Source/things.json')):
+        raise ValueError('Mixed Lobby authoring layouts in Stage')
+    catalog = 'Source/Story/' if organized else 'Source/'
+    packs = ('Source/Minecraft/Java Resources/pack.mcmeta',
+             'Source/Minecraft/Bedrock Data/manifest.json',
+             'Source/Minecraft/Bedrock Resources/manifest.json') if organized else (
+             'Source/java_object_resources/pack.mcmeta', 'Source/bedrock_object_datapack/manifest.json',
+             'Source/bedrock_object_resources/manifest.json')
+    if not {*(catalog + name + '.json' for name in ('world', 'layout', 'people', 'places', 'things')), *packs} <= members.keys():
         raise RuntimeError('CraftMaster Stage lacks the built-in Lobby; rebuild the owner')
     for pack in ('java_object_datapack', 'java_object_resources'):
         native_name = 'data/'+pack+'/pack.mcmeta'
@@ -95,7 +102,7 @@ def lobby_members(stage):
         if (not native_meta.is_file() or native_meta.resolve() != native_meta or
                 hashlib.sha256(native_meta.read_bytes()).hexdigest() != doc['files'].get(native_name)):
             raise ValueError('Missing or invalid staged native Bedrock pack: ' + pack)
-    world = json.loads(members['Source/world.json'][0].read_text('utf-8'))
+    world = json.loads(members[catalog + 'world.json'][0].read_text('utf-8'))
     if world.get('story_id') != LOBBY or world.get('source') not in members:
         raise ValueError('Invalid bundled Lobby Story identity or source')
     return members

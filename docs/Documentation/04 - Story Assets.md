@@ -262,7 +262,7 @@ In Asset View, use **Re-Blockify** on a saved Block representation to enter the 
 *Figure 04.08 — Portrait and conversation. Show the entity page and corresponding portrait binding. Screenshot pending.*
 
 
-Each person in a Story uses a shared portrait reference in its `Source/people.json` binding, resolved from the character asset or an explicitly supplied image. The same resolved image appears in the Site, Talk, custom Minecraft conversation and trading dialog, and Companion. Preserve original source media and let Build package portable derivatives.
+Each person in a Story uses a shared portrait reference in its `Source/Story/people.json` binding, resolved from the character asset or an explicitly supplied image. The same resolved image appears in the Site, Talk, custom Minecraft conversation and trading dialog, and Companion. Preserve original source media and let Build package portable derivatives.
 
 
 ## Shared CraftMaster native content
@@ -283,7 +283,7 @@ The CraftMaster repository owns shared Java packs under RuntimeSDK/Java, the aut
 *Figure 04.10 — Portable Graphic Novel and item folders. Show metadata, PDF, artwork and native asset files. Screenshot pending.*
 
 
-Shared SDK content remains distributed by its owner. Story content belongs in `Source/People/`, `Source/Places/`, and `Source/Things/` with each entity's `entity.json`, optional behavior, portraits, conversations, documents, and native assets. The catalog row owns Story-specific relationships and the entity owns portable assets. The existing exporter composes entity-local Java and Bedrock packs and rejects conflicts; shared pack headers remain Story-level. Legacy inline catalogs remain supported. See [03 – Story Projects](03%20-%20Story%20Projects.md) for the exact reference contract. The migrated Lobby is the example; installed post-migration acceptance is pending.
+Shared SDK content remains distributed by its owner. Story content belongs in `Source/Media/People/`, `Source/Media/Places/`, and `Source/Media/Things/` with each entity's `entity.json`, optional behavior, portraits, conversations, documents, and native assets. The catalog row owns Story-specific relationships and the entity owns portable assets. The existing exporter composes entity-local Java and Bedrock packs and rejects conflicts; shared pack headers remain Story-level. Legacy inline catalogs remain supported. See [03 – Story Projects](03%20-%20Story%20Projects.md) for the exact reference contract. The migrated Lobby is the example; installed post-migration acceptance is pending.
 
 
 ![Gold Coin native texture](Images/gold-coin-texture.png)

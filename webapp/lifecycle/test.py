@@ -693,9 +693,9 @@ class RepositoryContractSmoke(unittest.TestCase):
                 resolver.start(); self.addCleanup(resolver.stop)
                 canonical=stage/'data/Projects'/LOBBY
                 members=lobby_members(stage)
-                world=json.loads((canonical/'Source/world.json').read_text('utf-8'))
+                world=json.loads((canonical/'Source/Story/world.json').read_text('utf-8'))
                 (canonical/'Source/.DS_Store').write_bytes(b'ignore')
-                for name in ('Game/stale.json','Site/stale.json','Source/Intermediates/stale.json'):
+                for name in ('Game/stale.json','Site/stale.json','Intermediates/stale.json'):
                     path=canonical/name; path.parent.mkdir(parents=True,exist_ok=True); path.write_text('{}')
                 (projects/'existing.txt').write_text('untouched'); (assets/'asset.txt').write_text('keep')
                 (projects/'STORY-Other'/'Data').mkdir(parents=True)
@@ -708,7 +708,7 @@ class RepositoryContractSmoke(unittest.TestCase):
                 self.assertEqual(state['installed'], ['Projects'])
                 for name, (path, digest) in members.items():
                     self.assertEqual(hashlib.sha256((projects/LOBBY/name).read_bytes()).hexdigest(), digest)
-                for name in ('Data/.DS_Store','Game','Site','Source/Intermediates'):
+                for name in ('Data/.DS_Store','Game','Site','Intermediates'):
                     self.assertFalse((projects/LOBBY/name).exists())
                 self.assertEqual(workspace.operation({'operation':'prepare-code'})['current']['name'], 'Lets All Go to the Lobby')
                 sdk = stage/'data/Projects/RuntimeSDK'
@@ -751,7 +751,7 @@ class RepositoryContractSmoke(unittest.TestCase):
                 self.assertEqual((projects/'STORY-Other/Data/keep.json').read_text(),'{}')
                 # Bad identity must fail before creating another seed.
                 other = root/'OtherProjects'; other.mkdir()
-                (canonical/'Source/world.json').write_text('{}'); seal()
+                (canonical/'Source/Story/world.json').write_text('{}'); seal()
                 with self.assertRaisesRegex(ValueError, 'Invalid bundled Lobby'):
                     install_lobby(assets, other)
                 self.assertFalse((other/LOBBY).exists())
@@ -788,39 +788,39 @@ class RepositoryContractSmoke(unittest.TestCase):
                 self.assertEqual(state['current']['name'],'My Adventure')
                 project = projects/'STORY-My-Adventure'
                 files = {str(p.relative_to(project)):p.read_bytes() for p in project.rglob('*') if p.is_file()}
-                bundle = 'Source/My Adventure.inform/'
+                bundle = 'Source/Code/My Adventure.inform/'
                 source_entry = bundle+'Source/story.ni'
-                self.assertEqual(set(files), {source_entry, bundle+'uuid.txt', bundle+'Settings.plist', *('Source/'+n+'.json' for n in ('world','people','places','things','layout','walkthrough','map','website','validation')), *('Source/WebsiteTheme/cards/'+kind+'Card.png' for kind in ('Person','Place','Thing','Story')), 'Source/WebsiteTheme/css/card-frames.css', *((p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').as_posix() if p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').parts[0] == 'Source' else 'Source/'+p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').as_posix()) for p in (stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').rglob('*') if p.is_file() and p.name != '.DS_Store' and not p.name.startswith('._') and '__MACOSX' not in p.parts)})
-                world=json.loads(files['Source/world.json']); layout=json.loads(files['Source/layout.json'])
+                self.assertEqual(set(files), {source_entry, bundle+'uuid.txt', bundle+'Settings.plist', *('Source/Story/'+n+'.json' for n in ('world','people','places','things','layout','walkthrough','map','website','validation')), *('Source/UI/WebsiteTheme/cards/'+kind+'Card.png' for kind in ('Person','Place','Thing','Story')), 'Source/UI/WebsiteTheme/css/card-frames.css', *((p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').as_posix() if p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').parts[0] == 'Source' else 'Source/'+p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').as_posix()) for p in (stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').rglob('*') if p.is_file() and p.name != '.DS_Store' and not p.name.startswith('._') and '__MACOSX' not in p.parts)})
+                world=json.loads(files['Source/Story/world.json']); layout=json.loads(files['Source/Story/layout.json'])
                 import plistlib, uuid
                 self.assertEqual(world['source'], source_entry)
                 self.assertEqual(plistlib.loads(files[bundle+'Settings.plist'])['IFOutputSettings']['IFSettingZCodeVersion'],256)
                 uuid.UUID(files[bundle+'uuid.txt'].decode('ascii'))
                 self.assertTrue((project/world['source']).is_file())
                 self.assertEqual([p.relative_to(project).as_posix() for p in project.rglob('story.ni')], [source_entry])
-                self.assertEqual(world['start_location_id'],json.loads(files['Source/places.json'])[0]['id'])
+                self.assertEqual(world['start_location_id'],json.loads(files['Source/Story/places.json'])[0]['id'])
                 self.assertEqual(layout['schema'],'cinterforge.world.layout.v2')
                 self.assertEqual(layout['construction']['steps'],[{'fill':'platform'},'places','things','people'])
                 self.assertEqual(layout['places']['lobby']['bounds_xz'],[-1,-1,1,1])
                 self.assertEqual(world['start_location_id'],'lobby')
                 self.assertIn(b'The Lobby is a room.',files[source_entry])
                 self.assertIn(b'The location-key of the Lobby is "lobby".',files[source_entry])
-                self.assertEqual(json.loads(files['Source/walkthrough.json']),['discover lobby','examine workstation','talk to vendor','give coin to vendor'])
-                self.assertEqual(set(json.loads(files['Source/map.json'])['rooms']),{'lobby'})
+                self.assertEqual(json.loads(files['Source/Story/walkthrough.json']),['discover lobby','examine workstation','talk to vendor','give coin to vendor'])
+                self.assertEqual(set(json.loads(files['Source/Story/map.json'])['rooms']),{'lobby'})
                 self.assertEqual(world['maximum_score'],5)
                 self.assertEqual(world['initial_score'],1)
-                self.assertEqual(json.loads(files['Source/people.json'])[0]['id'],'popcorn-vendor')
+                self.assertEqual(json.loads(files['Source/Story/people.json'])[0]['id'],'popcorn-vendor')
                 self.assertIn(b'You win!',files[source_entry])
-                self.assertEqual({row['id'] for row in json.loads(files['Source/things.json'])},{'gold-coin','popcorn','workstation'})
-                self.assertEqual(files['Source/Sounds/Atlas.mp3'],(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter/Source/Sounds/Atlas.mp3').read_bytes())
+                self.assertEqual({row['id'] for row in json.loads(files['Source/Story/things.json'])},{'gold-coin','popcorn','workstation'})
+                self.assertEqual(files['Source/Media/Sounds/Welcome.mp3'],(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter/Source/Media/Sounds/Welcome.mp3').read_bytes())
                 with self.assertRaises(ValueError):
-                    workspace.operation({'operation':'inform7-preview','path':'/Source/world.json','text':'A room.'})
+                    workspace.operation({'operation':'inform7-preview','path':'/Source/Story/world.json','text':'A room.'})
                 with self.assertRaises(ValueError):
                     workspace.operation({'operation':'inform7-preview','path':'/'+source_entry,'text':None})
                 with self.assertRaises(FileExistsError): command('story','new','my adventure')
                 self.assertEqual(files,{str(p.relative_to(project)):p.read_bytes() for p in project.rglob('*') if p.is_file()})
-                self.assertFalse((project/'Source/JavaScript/CinterMinecraftAPI.js').exists())
-                sdk = project/'Source/JavaScript/LegacyStory.js'
+                self.assertFalse((project/'Source/Code/JavaScript/CinterMinecraftAPI.js').exists())
+                sdk = project/'Source/Code/JavaScript/LegacyStory.js'
                 legacy = project/'Data/LegacyStory.js'
                 legacy.parent.mkdir(exist_ok=True)
                 edited = b'var LegacyStory = {PlayerJoin: function(Event) {}};\n'

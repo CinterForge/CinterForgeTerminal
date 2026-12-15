@@ -1,6 +1,6 @@
 # Minecraft Events
 
-**Shared RuntimeSDK authoring contract (December 5, 2026).** See the installed read-only `RuntimeSDK/README.md` reference in Code for the complete public reference and delivery/capability status. Both editions use the same SDK and Story callbacks. The SDK is distributed in the staged CraftMaster package at `data/Projects/RuntimeSDK`; Story-specific callbacks belong in `Source/JavaScript/`, not in per-Story copies of SDK classes. Do not redeclare SDK objects. The following is a synchronous Story callback:
+**Shared RuntimeSDK authoring contract (December 5, 2026).** See the installed read-only `RuntimeSDK/README.md` reference in Code for the complete public reference and delivery/capability status. Both editions use the same SDK and Story callbacks. The SDK is distributed in the staged CraftMaster package at `data/Projects/RuntimeSDK`; Story-specific callbacks belong in `Source/Code/JavaScript/`, not in per-Story copies of SDK classes. Do not redeclare SDK objects. The following is a synchronous Story callback:
 
 ```javascript
 CinterMinecraftAPI.PlayerJoin = function(Event)

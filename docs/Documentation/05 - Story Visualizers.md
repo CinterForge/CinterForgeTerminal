@@ -200,8 +200,8 @@ The editor previews are workspaces, not reports. Visual content fills the pane; 
 | Surface | Source of truth | Generated output |
 |---|---|---|
 | Layout, schematic, Inform, conversation, HTML toolbar, JSON, DOCX, Zoomify | Terminal `webapp/css/12-code.css` (shared preview selectors) | Code - OSS `extensions/cinterforge-if/Preview.css` |
-| Standalone Game | Server `cf/ifserver/resources/Code/IFPlayer/Style/TerminalPlay.css`; optional `Source/GameTheme/TerminalPlay.css` | Project `Game/Style/TerminalPlay.css` and embedded CSS in `Game/index.html` |
-| Website | `Source/WebsiteTheme/` templates, CSS and media | `Site/` generated pages and assets |
+| Standalone Game | Server `cf/ifserver/resources/Code/IFPlayer/Style/TerminalPlay.css`; optional `Source/UI/GameTheme/TerminalPlay.css` | Project `Game/Style/TerminalPlay.css` and embedded CSS in `Game/index.html` |
+| Website | `Source/UI/WebsiteTheme/` templates, CSS and media | `Site/` generated pages and assets |
 | Markdown | Built-in Code - OSS renderer + Terminal shared preview CSS | Inert formatted editor pane |
 
 Do not edit generated Code - OSS or Game files as the source of a customization. Build replaces them. Edit the source stylesheet and run the owning Build/Stage workflow. Terminal chrome changes belong in the Terminal source; project Game/Site changes belong in the project. No new theme engine or runtime service is needed.
@@ -225,7 +225,7 @@ Example: change `--cf-preview-gap: 4px` for tighter editor controls. Preserve th
 
 ## Project Game style
 
-Create `Source/GameTheme/TerminalPlay.css` in the authored Data folder. The existing Server producer appends this to the defaults and embeds the combined CSS into standalone Play during Build. The project override survives rebuilding because it is outside generated `Game/`.
+Create `Source/UI/GameTheme/TerminalPlay.css` in the authored Data folder. The existing Server producer appends this to the defaults and embeds the combined CSS into standalone Play during Build. The project override survives rebuilding because it is outside generated `Game/`.
 
 ```css
 :root {
@@ -264,4 +264,4 @@ Use these viewers to verify the authored work before publishing: layout selectio
 
 ## Site templates and portraits
 
-Customize shared People, Places and Things templates and appearance through `Source/WebsiteTheme/`. Store images and other media in authored data or refer to the shared asset library. Portraits are resolved once for the website, Talk and Minecraft conversation/trading dialog. Build emits indented HTML, CSS, JavaScript and JSON in `Site/`; do not edit generated files as persistent customizations.
+Customize shared People, Places and Things templates and appearance through `Source/UI/WebsiteTheme/`. Store images and other media in authored data or refer to the shared asset library. Portraits are resolved once for the website, Talk and Minecraft conversation/trading dialog. Build emits indented HTML, CSS, JavaScript and JSON in `Site/`; do not edit generated files as persistent customizations.

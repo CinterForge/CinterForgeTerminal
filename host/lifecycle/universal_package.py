@@ -385,6 +385,18 @@ def _require_terminal_resource_pack(files: dict, target: str, release: str) -> N
                                f'apply the complete showroom update and run ./Cinter build {target}')
 
 
+# Terminal-owned report resources retired when CraftMaster became the sole
+# Admin Console owner. Older Stage receipts do not enumerate installed files.
+RETIRED_TERMINAL_WEBAPP = ('views/BedrockReport.html',
+                           'client/minecraft/CinterForgeBedrockReport.js',
+                           'client/minecraft/CinterForgeJavaReport.js')
+
+
+def terminal_webapp_prefix(target: str, release: str) -> str:
+    embedded = '/Contents/Resources/Builds' if target == 'mac' else '/Builds'
+    return APP_ROOTS[target] + embedded + f'/Python/Host/{target}/{FOUR_ARCH[target]}/{release}/webapp/'
+
+
 def _authored_webapp_assets(repo: Path) -> tuple[str, ...]:
     """Inventory the entire authored webapp once, with no filename allowlist.
 
@@ -398,7 +410,7 @@ def _authored_webapp_assets(repo: Path) -> tuple[str, ...]:
     members: list[str] = []
     for item in sorted(root.rglob('*')):
         relative = item.relative_to(root)
-        if _python_cache_member(relative) or relative.as_posix() in ('views/BedrockReport.html', 'client/minecraft/CinterForgeBedrockReport.js', 'client/minecraft/CinterForgeJavaReport.js'):
+        if _python_cache_member(relative) or relative.as_posix() in RETIRED_TERMINAL_WEBAPP:
             continue
         if item.is_symlink():
             raise RuntimeError('Authored webapp symlink forbidden: ' + str(item))
@@ -681,6 +693,8 @@ def _app_assets(builds: Path, target: str, release: str) -> dict[str, Path | byt
         if not (app / 'Contents/MacOS/CinterForgeTerminal').is_file() or not (app / 'Contents/Info.plist').is_file():
             raise FileNotFoundError('Mac Release .app missing; stage the Mac application first: ' + str(app))
         _verify_mac_if_runtime(app)
+        from host.lifecycle.webapp_dependency import verify_workspace_site
+        verify_workspace_site(builds, app / 'Contents/Resources/Builds')
         prefix = 'CinterForge Terminal.app'
         assets: dict[str, Path | bytes] = _files_under(app, prefix)
         builds_prefix = prefix + '/Contents/Resources/Builds'
@@ -810,6 +824,13 @@ exec "$HERE/CinterForge Terminal" --builds "$BUILDS" --python "$BUILDS/Python/En
         assets.update({builds_prefix + '/' + name: source for name, source in hosting_assets(builds).items()})
         # Stage authored service code (no CPH SDK/toolchain in lightweight apps).
         host_root = builds_prefix + f'/Python/Host/{target}/{arch}/{release}'
+        from host.lifecycle.webapp_dependency import SITE, workspace_site_files
+        assets.update({builds_prefix + '/' + SITE.as_posix() + '/' + name: source
+                       for name, source in workspace_site_files(builds).items()})
+        from host.lifecycle.card_service_dependency import stage_card_service
+        prepared = stage_card_service(builds, target, arch,
+            builds / "Intermediates/CinterForgeTerminal/CardService" / target / arch)
+        assets.update(_files_under(prepared, builds_prefix + "/CardService"))
         repo = Path(__file__).resolve().parents[2]
         assets[host_root + '/python/worker.py'] = repo / 'host/worker.py'
         for name in _authored_webapp_assets(repo):

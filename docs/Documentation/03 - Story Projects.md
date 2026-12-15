@@ -33,40 +33,50 @@ The shipped migrated Lobby contains 12 catalog entities and six scoring achievem
 ```text
 STORY-Lets-All-Go-to-the-Lobby/
     Source/
-        world.json, people.json, places.json, things.json
-        layout.json, walkthrough.json, validation.json, website.json
-        People/cinter/entity.json
-        Places/lobby/entity.json
-        Things/gold-coin/entity.json
-        Things/gold-coin/Java/
-        Things/gold-coin/Bedrock/
-        Things/graphic-novel/entity.json
-        Things/graphic-novel/Lets-All-Go-to-the-Lobby.pdf
-        JavaScript/Lobby.js
-        Dialogue/, Dialogs/, WebsiteTheme/, GameTheme/, Sounds/
-        Lets All Go to the Lobby.inform/Source/story.ni
-        Intermediates/     (generated)
+        Code/
+            Lets All Go to the Lobby.inform/Source/story.ni
+            JavaScript/Lobby.js
+            JavaScript/LobbyHUD.js
+            Dialogue/
+        Media/
+            People/cinter/entity.json
+            Places/lobby/entity.json
+            Things/gold-coin/entity.json
+            Things/gold-coin/Java/
+            Things/gold-coin/Bedrock/
+            Things/graphic-novel/entity.json
+            Things/graphic-novel/Lets-All-Go-to-the-Lobby.pdf
+            Images/, Animations/, PDFs/, Sounds/, Videos/
+        Minecraft/
+            Java Data/, Java Resources/
+            Bedrock Data/, Bedrock Resources/
+        Story/
+            world.json, people.json, places.json, things.json
+            layout.json, walkthrough.json, validation.json, website.json
+        UI/
+            Dialogs/, WebsiteTheme/, GameTheme/
+    Intermediates/         (generated)
     Game/                  (generated)
     Site/                  (generated)
 ```
 
-Authored files in `Source/` are the inputs. Legacy `Data/` catalogs remain supported. A clean input-only Story omits generated outputs. The Inform bundle retains its settings and UUID; desktop Inform Build and Index products are generated.
+Authored files in `Source/` are inputs. The `Source/Story/` directory identifies the organized format; flat `Source/` and legacy `Data/` catalogs remain readable, but mixed flat and organized catalogs are rejected. Keep `world.source` and `validation.source` relative to the project; catalog asset paths relative to `Source/`; and entity-local media paths relative to `entity.json`. Native pack outputs retain their existing runtime names. A clean input-only Story omits generated outputs. The Inform bundle retains its settings and UUID. Desktop Inform Build and Index products are not authored inputs. The future `Cards/` output and general media conversion are not implemented by this migration.
 
 The tree specifies the generic output and theme organization. Project-specific asset folder names are resolved through project configuration; the format does not require authors to duplicate existing packs or artwork. The generated semantic products have a common contract regardless of the input project's catalog filenames. The complete native Minecraft world and distribution bundles are built under the managed Builds roots, not in the repository.
 
 | **File or directory** | **Authority and purpose** |
 | --- | --- |
-| `Source/<story name>.inform/Source/story.ni` (legacy loose source is also supported) | Authoritative logical entities, state, behavior, scoring, scenes and ending conditions. |
-| `Source/validation.json` | Authored expectations for solution validation. |
-| `Source/world.json` | Project identity, source, coordinate convention and world configuration. Logical score/start metadata must agree with Inform. |
-| `Source/places.json`, `people.json`, `things.json` | Editable descriptive catalogs, asset metadata and stable references; shared logical facts must reconcile with Inform. External-only content is allowed. |
-| `Source/map.json` | Editable logical-map coordinates and group offsets. |
-| `Source/layout.json` | Authoritative Minecraft placement, construction order, fills and grids. |
-| `Source/walkthrough.json` | Authored command sequence for verification. |
-| `Source/website.json`, `WebsiteTheme/` | Site configuration, templates, artwork, media and portfolio. |
-| `Source/Dialogue/`, `Source/Sounds/Atlas.mp3` | Authored shared and individual RiveScript, knowledge data and world soundtrack. |
-| Project pack directories | Authored Java functions, resource definitions and Bedrock representations. |
-| `Source/Intermediates/`, `Game/`, `Site/` | Generated semantic data, executable game, standalone IF, website and validation outputs. Never edit as authoring sources. |
+| `Source/Code/<story name>.inform/Source/story.ni` (legacy loose source is also supported) | Authoritative logical entities, state, behavior, scoring, scenes and ending conditions. |
+| `Source/Story/validation.json` | Authored expectations for solution validation. |
+| `Source/Story/world.json` | Project identity, source, coordinate convention and world configuration. Logical score/start metadata must agree with Inform. |
+| `Source/Story/places.json`, `people.json`, `things.json` | Editable descriptive catalogs, asset metadata and stable references; shared logical facts must reconcile with Inform. External-only content is allowed. |
+| `Source/Story/map.json` | Editable logical-map coordinates and group offsets. |
+| `Source/Story/layout.json` | Authoritative Minecraft placement, construction order, fills and grids. |
+| `Source/Story/walkthrough.json` | Authored command sequence for verification. |
+| `Source/Story/website.json`, `Source/UI/WebsiteTheme/` | Site configuration, templates, artwork, media and portfolio. |
+| `Source/Code/Dialogue/`, `Source/Media/Sounds/Welcome.mp3` | Authored shared and individual RiveScript, knowledge data and world soundtrack. |
+| `Source/Minecraft/Java Data/`, `Java Resources/`, `Bedrock Data/`, `Bedrock Resources/` | Authored Java functions, resource definitions and Bedrock representations. |
+| `Intermediates/`, `Game/`, `Site/` | Generated semantic data, executable game, standalone IF, website and validation outputs. Never edit as authoring sources. |
 
 The normal authoring root is `~/Source/Builds/InteractiveFiction/Projects/`. Shared assets are under `~/Source/Builds/Assets/`. Generated caches and shared assets stay outside source repositories. `CINTER_WORLD_PROJECT` selects a project explicitly; automatic discovery is permitted when there is a single eligible project. `CINTER_CRAFTU_PROJECT` is an accepted selection alias and `CINTER_CRAFTU_MODELS` overrides the Mosaicary root. Use the managed Builds paths on all platforms.
 
@@ -274,7 +284,7 @@ The same state and action contract drives Minecraft and any native game interfac
 
 Traditional IF is a separate independently executable reference: Inform compiles the same source to Glulx, and the pinned Glulxe prebuilt executes it in the lightweight Terminal Game package. The independent interpreter is not a dependency of the native engine. Compare semantic outcomes across the reference and native game; exact text rendering, visual assets and interaction methods can differ.
 
-## 5. `Source/world.json`
+## 5. `Source/Story/world.json`
 
 
 ![Screenshot placeholder: World and Website Home](Images/03-home.png)
@@ -287,7 +297,7 @@ A single JSON object. CraftMaster University example:
 {  
   "schema": "cinterforge.craftu.entity-data.v1",  
   "story_id": "STORY-CraftMaster-University",  
-  "source": "Source/CraftMaster University.inform/Source/story.ni",  
+  "source": "Source/Code/CraftMaster University.inform/Source/story.ni",  
   "maximum_score": 30,  
   "start_location_id": "front-gate",  
   "initial_emerald_balance": 32,  
@@ -306,7 +316,7 @@ A single JSON object. CraftMaster University example:
 
 The Inform source is authoritative for game start, maximum score, initial score and game-state initialization. Shared metadata must reconcile before acceptance. Currency is a separate authored state/configuration value; an initial balance must be applied by the appropriate runtime binding, not inferred from scoring. For a New Project, `start_location_id` is `lobby` and the maximum score agrees with the Inform declaration.
 
-## 6. `Source/places.json`
+## 6. `Source/Story/places.json`
 
 Array of logical location definitions. CraftMaster University example (building and room kinds):
 
@@ -323,7 +333,7 @@ Array of logical location definitions. CraftMaster University example (building 
 
 Connections are logical navigation, not construction operations. Add the physical anchor to `layout.places`, not here. A named room does not need its own schematic. Removing a building from the layout does not remove its logical story location. Moving a building does not automatically move its rooms, people or furniture; update their anchors deliberately.
 
-## 7. `Source/people.json`
+## 7. `Source/Story/people.json`
 
 Array of character definitions; for example, a University faculty member (abbreviated record):
 
@@ -357,7 +367,7 @@ Array of character definitions; for example, a University faculty member (abbrev
 
 `layout.people[id]` supplies the actual feet position and facing. The Java entity binding spawns a persistent named character with the appropriate physical representation, trades and explicitly placed workstation where present. It does not infer a nearby floor or relocate characters. The character asset metadata resolves to the required Java data/resource-pack representation and Bedrock Blockify representation via the asset registry; an artwork reference alone does not define either model.
 
-## 8. `Source/things.json`
+## 8. `Source/Story/things.json`
 
 Array of authored object and merchandise definitions. CraftMaster University illustrates a large external merchandise catalog alongside logical workstations and merchandise lists. Inventory-only or external-only entries are not necessarily physical entities.
 
@@ -392,7 +402,7 @@ For a sale record, link `seller_id` to a person, retain the correct `minecraft_i
 
 `initial_holder` is `{ "category": "Locations", "id": "..." }`, with category `Locations`, `Characters` or `Items` referencing places, people or things respectively. `initial_location_id` and every connection target must resolve to a place. Seller, assigned worker and list owner IDs resolve to people. Workstation, merchandise-list, merchandise and contents IDs resolve to things. These data-integrity checks remain fatal when references are invalid; the unrestricted placement rule does not disable logical reference validation.
 
-## 9. `Source/layout.json` — v2
+## 9. `Source/Story/layout.json` — v2
 
 
 ![Screenshot placeholder: Layout and selected object](Images/03-layout.png)
@@ -520,7 +530,7 @@ Operations can be omitted, repeated or interleaved. Later writes replace earlier
 *Figure 03.05 — Story paths. Capture Walkthrough and Validation overlays in Layout. Screenshot pending.*
 
 
-`Source/map.json` is the editable logical map (`cinterforge.ifplayer.story-map-overrides.v1`). It describes positions of logical room nodes, not physical construction commands. It contains `story`, `rooms` and `groups`. The rooms dictionary is keyed by stable location identity; each record has `id`, `localXYZ`, `groups`, `asset_ref`, `name`, `location_id` and optional `floorY`. `location_id` links to a place record and the corresponding Inform key. Groups use `id`, `name`, `offset`. Legacy map rows may still use `object:<number>` keys; only an explicit stable `location_id` binds such a row. Never infer identity from a compiled object number.
+`Source/Story/map.json` is the editable logical map (`cinterforge.ifplayer.story-map-overrides.v1`). It describes positions of logical room nodes, not physical construction commands. It contains `story`, `rooms` and `groups`. The rooms dictionary is keyed by stable location identity; each record has `id`, `localXYZ`, `groups`, `asset_ref`, `name`, `location_id` and optional `floorY`. `location_id` links to a place record and the corresponding Inform key. Groups use `id`, `name`, `offset`. Legacy map rows may still use `object:<number>` keys; only an explicit stable `location_id` binds such a row. Never infer identity from a compiled object number.
 
 The starter's logical map input is:
 
@@ -557,9 +567,9 @@ The Layout Viewer is a read-only physical XZ plan on the left and an isolated se
 | Unresolved / ambiguous | Resolve identity explicitly. No automatic guessed matches. |
 | Physical-only / external-only | Preserve decorations, native blocks and catalog items that are not logical story entities. |
 
-`Source/walkthrough.json` is an ordered array of IF command strings, for example `["enter lobby", "examine workstation", "talk to Cinter", "buy popcorn", "buy graphic novel"]`. These are logical player instructions, not Minecraft console commands. Authors can maintain multiple tests using Inform `Test` declarations and validation expectations.
+`Source/Story/walkthrough.json` is an ordered array of IF command strings, for example `["enter lobby", "examine workstation", "talk to Cinter", "buy popcorn", "buy graphic novel"]`. These are logical player instructions, not Minecraft console commands. Authors can maintain multiple tests using Inform `Test` declarations and validation expectations.
 
-`Source/validation.json` is the authored solution/validation configuration, schema `cinterforge.if.authored-solution.v1`, containing `source` (a real project-relative walkthrough source), `expected_commands`, `expected_score`, `random_seed` and `completion_markers`. For the Lobby starter the expected command count is 5, score 6, random seed 1, and completion marker `You win!`. The validation output also records expected starting/ending location, inventory, scenes, objective completion and win/loss. The solver-generated solution is a Build output, never an independent authored rule source. The test suite verifies the authored sequence, independently discovered solution, rejection paths and state restoration.
+`Source/Story/validation.json` is the authored solution/validation configuration, schema `cinterforge.if.authored-solution.v1`, containing `source` (a real project-relative walkthrough source), `expected_commands`, `expected_score`, `random_seed` and `completion_markers`. For the Lobby starter the expected command count is 5, score 6, random seed 1, and completion marker `You win!`. The validation output also records expected starting/ending location, inventory, scenes, objective completion and win/loss. The solver-generated solution is a Build output, never an independent authored rule source. The test suite verifies the authored sequence, independently discovered solution, rejection paths and state restoration.
 
 ## 12. Schematics, packs and custom functions
 
@@ -577,12 +587,12 @@ Reference these with `path: "Assets/Schematics/Farms/Greenhouse.schem"`, etc. St
 
 | **Directory** | **Format and usage** |
 | --- | --- |
-| `Source/java_object_datapack/data/cinter/function/` | Public native `.mcfunction` commands; `campus/` for custom construction scripts. |
-| `Source/java_object_datapack/data/cinterforge/function/` | Internal gameplay, item, visual, terminal, stand-in and workstation functions. |
-| `Source/java_object_resources/assets/cinterforge/` | Native Java resource JSON/models/textures and client assets. |
+| `Source/Minecraft/Java Data/data/cinter/function/` | Public native `.mcfunction` commands; `campus/` for custom construction scripts. |
+| `Source/Minecraft/Java Data/data/cinterforge/function/` | Internal gameplay, item, visual, terminal, stand-in and workstation functions. |
+| `Source/Minecraft/Java Resources/assets/cinterforge/` | Native Java resource JSON/models/textures and client assets. |
 | `Source/bedrock_resources/` (project-configured path) | Bedrock Blockify entity geometry, textures, animations, resource definitions and supporting behavior bindings. |
 
-For example create `Source/java_object_datapack/data/cinter/function/campus/garden_bench.mcfunction`:
+For example create `Source/Minecraft/Java Data/data/cinter/function/campus/garden_bench.mcfunction`:
 
 setblock ~ ~ ~ minecraft:oak_stairs[facing=north]  
 setblock ~1 ~ ~ minecraft:oak_stairs[facing=north]  
@@ -615,7 +625,7 @@ The Minecraft adapter translates interactions, navigation, inventory operations 
 *Figure 03.06 — Site file browser. Show Site/index.html and generated entity pages. Screenshot pending.*
 
 
-Every Story uses a shared generic site generator. `Source/website.json` specifies the title, home content and visibility; `Source/WebsiteTheme/` owns template overrides, CSS, media, and artwork. Do not author files in `Site/`. Build generates a portable, human-readable site from the resolved model and authored data.
+Every Story uses a shared generic site generator. `Source/Story/website.json` specifies the title, home content and visibility; `Source/UI/WebsiteTheme/` owns template overrides, CSS, media, and artwork. Do not author files in `Site/`. Build generates a portable, human-readable site from the resolved model and authored data.
 
 ```text
 Site/
@@ -636,7 +646,7 @@ Site/
     media/
 ```
 
-Every person, place and thing receives an individual stable-ID page. Profiles link to related entities, locations, holdings and assets. Use the same templates for CraftMaster University, Dracula and every other story. Theme-specific styling and vocabulary belong in authored content, not generator code. The public navigation includes People, Places and Things, with project-defined labels. The home page links to Play Game, embedding the standalone Game package, and includes a non-autoplay music player when audio is supplied. Set `audio` in `Source/website.json` to `Sounds/Atlas.mp3` to use the authored world soundtrack; Atlas uses the same world audio.
+Every person, place and thing receives an individual stable-ID page. Profiles link to related entities, locations, holdings and assets. Use the same templates for CraftMaster University, Dracula and every other story. Theme-specific styling and vocabulary belong in authored content, not generator code. The public navigation includes People, Places and Things, with project-defined labels. The home page links to Play Game, embedding the standalone Game package, and includes a non-autoplay music player when audio is supplied. Set `audio` in `Source/Story/website.json` to `Sounds/Atlas.mp3` to use the authored world soundtrack; Atlas uses the same world audio.
 
 Each person has a shared portrait binding in `people.json`, resolved from the existing character asset or an explicit project-owned portrait reference. Use the same image in directory/profile cards, website Talk, Minecraft's custom villager conversation/trading dialog, and Companion. A missing portrait is an authoring diagnostic; select a real image rather than invent an identity. Use a portable local asset reference and include the resolved image in the generated Site media. Thing artwork and Java model textures are similarly resolved and packaged, without links escaping the generated site's directory. The asset pipeline owns conversions.
 
@@ -648,15 +658,15 @@ All derived outputs refer to the same source and data revision. Generated artifa
 
 | **Location** | **Outputs and consumers** |
 | --- | --- |
-| `Source/Intermediates/semantic.json` | Resolved People, Places, Things, Actions, Rules, Scenes, scoring, objectives and tests. Consumed by Code, Layout, Website and game generation. |
-| `Source/Intermediates/native_game.json` | Executable native model: action grammar, rule order, typed conditions/effects, initial state, transitions and endings. Consumed by CinterForge Engine and Agatha. |
-| `Source/Intermediates/actions.json`, `Source/Intermediates/rules.json`, `Source/Intermediates/scenes.json`, `Source/Intermediates/scoring.json` | Deterministic read-only projections of the same native model: action grammar, executable rule operations, scene predicates and score/ending effects. They share source digest, coverage diagnostics and candidate receipt. Never author these files or maintain a second game language. |
-| `Source/Intermediates/reconciliation.json` | Matched identities, placement coverage, unresolved entries and external-only entities. |
-| `Source/Intermediates/candidate.json` | Source and input hashes, compiler provenance, model coverage, diagnostics, solver and product integrity. |
-| `Source/Intermediates/` | Glulx executable, graph/world JSON, `world_svg.svg`, `world_gltf.gltf`, spatial plan and IF panels. |
+| `Intermediates/semantic.json` | Resolved People, Places, Things, Actions, Rules, Scenes, scoring, objectives and tests. Consumed by Code, Layout, Website and game generation. |
+| `Intermediates/native_game.json` | Executable native model: action grammar, rule order, typed conditions/effects, initial state, transitions and endings. Consumed by CinterForge Engine and Agatha. |
+| `Intermediates/actions.json`, `Intermediates/rules.json`, `Intermediates/scenes.json`, `Intermediates/scoring.json` | Deterministic read-only projections of the same native model: action grammar, executable rule operations, scene predicates and score/ending effects. They share source digest, coverage diagnostics and candidate receipt. Never author these files or maintain a second game language. |
+| `Intermediates/reconciliation.json` | Matched identities, placement coverage, unresolved entries and external-only entities. |
+| `Intermediates/candidate.json` | Source and input hashes, compiler provenance, model coverage, diagnostics, solver and product integrity. |
+| `Intermediates/` | Glulx executable, graph/world JSON, `world_svg.svg`, `world_gltf.gltf`, spatial plan and IF panels. |
 | `Game/` | Lightweight standalone Terminal: `index.html`, `manifest.json`, Glulxe runtime, style, story and media. No native RPG dependencies required. |
 | `Site/` | Complete generated static site and resolved artwork/media. |
-| `Source/Intermediates/Validation/` | Authored and discovered solutions, JSONL replay, transcripts, parity/behavior checks, scene/score/ending checks and acceptance evidence. |
+| `Intermediates/Validation/` | Authored and discovered solutions, JSONL replay, transcripts, parity/behavior checks, scene/score/ending checks and acceptance evidence. |
 | `Builds/Assets/Mosaicary/Structures/` | Native templates and `Index.json`. |
 | `Builds/Assets/Mosaicary/MosaicaryStructures.zip` | Native Java structure datapack. |
 | Managed content distribution | Content ZIP, catalog, verified website and Java/Bedrock pack candidates. |
@@ -720,10 +730,10 @@ Converted brain: github.com/aichaos/alice-benchmarks/tree/master/alice
 
 ## CraftMaster Runtime SDK
 
-Code mounts the installed shared SDK as a read-only `RuntimeSDK` reference; `Source/JavaScript/` contains only authored Story logic. Runtime gameplay support scripts belong in that folder or its subfolders. Code migrates legacy top-level `Source/*.js` and `Source/Scripts/**/*.js` on opening or building an editable Story, preserving authored bytes and rejecting conflicting copies. Authored native Java dialog JSON belongs in `Source/Dialogs/`. Managed Java dialog discovery and rendering are implemented; generic Bedrock conversion and visual Code preview remain planned. The Lobby supplies working author definitions for Talk and Trade and uses its authored JavaScript scoreboard. See [CinterForge CraftMaster Runtime SDK](Developer/CraftMaster%20Runtime%20SDK.md) for the event and command contract, live Build and Run behavior, and current implementation coverage.
+Code mounts the installed shared SDK as a read-only `RuntimeSDK` reference; `Source/Code/JavaScript/` contains only authored Story logic. Runtime gameplay support scripts belong in that folder or its subfolders. Code migrates legacy `Data/*.js` and `Data/Scripts/**/*.js` on opening or building an editable Story, preserving authored bytes and rejecting conflicting copies. Authored native Java dialog JSON belongs in `Source/UI/Dialogs/`. Managed Java dialog discovery and rendering are implemented; generic Bedrock conversion and visual Code preview remain planned. The Lobby supplies working author definitions for Talk and Trade and uses its authored JavaScript scoreboard. See [CinterForge CraftMaster Runtime SDK](Developer/CraftMaster%20Runtime%20SDK.md) for the event and command contract, live Build and Run behavior, and current implementation coverage.
 
 
-Story-specific character callbacks belong in the Story JavaScript (for example `Source/JavaScript/Lobby.js`), not the shared Character class. See the Runtime SDK Character reference for movement, facing, and native edition coverage.
+Story-specific character callbacks belong in the Story JavaScript (for example `Source/Code/JavaScript/Lobby.js`), not the shared Character class. See the Runtime SDK Character reference for movement, facing, and native edition coverage.
 
 ### SDK example distribution
 

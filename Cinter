@@ -653,6 +653,8 @@ def main(argv: list[str]) -> int:
         if platform.system() != 'Darwin':
             raise RuntimeError('The application release orchestrator currently requires macOS/Xcode; '
                                'run target-native acceptance separately before production publish')
+        from host.lifecycle.webapp_dependency import workspace_site_files
+        workspace_site_files(BUILDS)
         _runtime_environment_for_apps('build', ('mac', 'linux', 'win'))
         # Read the Release Team / Developer ID choice set once in Xcode's UI.
         # This only selects signing references from Keychain: no provisioning,
@@ -787,6 +789,8 @@ def main(argv: list[str]) -> int:
         return 0
     if len(argv) == 2 and argv[0] == 'build' and argv[1] in ('mac', 'linux', 'win'):
         target = argv[1]
+        from host.lifecycle.webapp_dependency import workspace_site_files
+        workspace_site_files(BUILDS)
         _runtime_environment_for_apps('build', (target,))
         native = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}.get(platform.system())
         if target == 'mac' and native == 'mac':
@@ -1016,6 +1020,8 @@ def main(argv: list[str]) -> int:
         verify_embedded_craftmaster(app, target)
         from host.lifecycle.craftmaster_dependency import verify_current_embedded_dependencies
         verify_current_embedded_dependencies(BUILDS, app, target)
+        from host.lifecycle.webapp_dependency import verify_workspace_site
+        verify_workspace_site(BUILDS, app / 'Builds')
         # Source freshness is target-scoped: Mac Test checks Mac, while the
         # Windows/Linux tests compare only their own installed HTTP modules.
         from host.lifecycle.test import verify_staged_asset_modules, verify_staged_zeroconf_library

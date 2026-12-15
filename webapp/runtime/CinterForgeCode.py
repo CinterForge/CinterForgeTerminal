@@ -454,9 +454,10 @@ class CinterForgeCodeWorkspace:
         """All real Inform 7 source files, regardless of name or folder depth."""
         from runtime.CinterForgeStoryFolders import debris
         sources = []
-        for root, dirs, files in os.walk(project, followlinks=False):
+        source_root = project / 'Source/Code' if (project / 'Source/Story').is_dir() else project
+        for root, dirs, files in os.walk(source_root, followlinks=False):
             root = Path(root)
-            dirs[:] = sorted(name for name in dirs if not debris(name) and not (root/name).is_symlink())
+            dirs[:] = sorted(name for name in dirs if not debris(name) and name not in ('Build', 'Index', 'Intermediates') and not (root/name).is_symlink())
             sources.extend(root/name for name in files if not debris(name) and
                            Path(name).suffix.casefold() == '.ni' and not (root/name).is_symlink()
                            and (root/name).is_file())
@@ -528,7 +529,7 @@ class CinterForgeCodeWorkspace:
     def _seed_runtime_sdk(self, project):
         project = Path(project)
         data = project/'Data'
-        scripts = project/'Source/JavaScript'
+        scripts = project / ('Source/Code/JavaScript' if (project / 'Source/Story').is_dir() else 'Source/JavaScript')
         if not data.is_dir() or any(p.is_symlink() for p in (data,*data.parents)):
             return
         if any(p.is_symlink() for p in (scripts, scripts.parent, data/'Scripts')):
@@ -669,9 +670,9 @@ class CinterForgeCodeWorkspace:
                           'name': 'Popcorn Vendor',
                           'description': 'Sells fresh popcorn for one gold coin.',
                           'initial_location_id': 'lobby',
-                          'portrait': 'WebsiteTheme/media/vendor.svg',
+                          'portrait': 'UI/WebsiteTheme/media/vendor.svg',
                           'portrait_placeholder': True,
-                          'dialogue': 'Dialogue/Characters/popcorn-vendor.rive',
+                          'dialogue': 'Code/Dialogue/Characters/popcorn-vendor.rive',
                           'workstation_id': 'workstation',
                           'merchandise_ids': ['popcorn'],
                           'minecraft_id': 'minecraft:villager',
@@ -681,14 +682,14 @@ class CinterForgeCodeWorkspace:
                           'kind': 'room',
                           'description': 'A three-by-three oak plank platform with a popcorn workstation.',
                           'connections': {},
-                          'image': 'WebsiteTheme/media/lobby.svg',
+                          'image': 'UI/WebsiteTheme/media/lobby.svg',
                           'card': {'points': 1, 'trigger': 'discover'}}],
          'things.json': [{'id': 'gold-coin',
-                          'entity': 'Things/gold-coin/entity.json',
+                          'entity': 'Media/Things/gold-coin/entity.json',
                           'initial_owner_id': 'player',
                           'card': {'points': 1, 'trigger': 'possess'}},
                          {'id': 'popcorn',
-                          'entity': 'Things/popcorn/entity.json',
+                          'entity': 'Media/Things/popcorn/entity.json',
                           'initial_owner_id': 'popcorn-vendor',
                           'price': 1,
                           'currency': 'gold coin',
@@ -703,7 +704,7 @@ class CinterForgeCodeWorkspace:
                           'description': 'The Popcorn Vendor’s concession workstation.',
                           'initial_location_id': 'lobby',
                           'assigned_worker_id': 'popcorn-vendor',
-                          'image': 'WebsiteTheme/media/workstation.svg',
+                          'image': 'UI/WebsiteTheme/media/workstation.svg',
                           'card': {'points': 1, 'trigger': 'discover'}}],
          'layout.json': {'schema': 'cinterforge.world.layout.v2',
                          'coordinate_convention': 'Minecraft X east, Y up, Z south',
@@ -730,7 +731,7 @@ class CinterForgeCodeWorkspace:
                       'groups': {}},
          'walkthrough.json': ['discover lobby', 'examine workstation', 'talk to vendor', 'give coin to vendor'],
          'validation.json': {'schema': 'cinterforge.if.authored-solution.v1',
-                             'source': 'Source/walkthrough.json',
+                             'source': 'Source/Story/walkthrough.json',
                              'expected_commands': 4,
                              'expected_score': 5,
                              'random_seed': 1,
@@ -740,15 +741,15 @@ class CinterForgeCodeWorkspace:
                                    'description': 'Collect five People, Places and Things Cards to win the '
                                                   'Story Card.'},
                           'labels': {'people': 'People', 'places': 'Places', 'things': 'Things'},
-                          'logo': 'WebsiteTheme/media/logo.svg',
-                          'icon': 'WebsiteTheme/media/logo.svg',
+                          'logo': 'UI/WebsiteTheme/media/logo.svg',
+                          'icon': 'UI/WebsiteTheme/media/logo.svg',
                           'preview_image': '',
-                          'audio': 'Sounds/Atlas.mp3',
+                          'audio': 'Media/Sounds/Welcome.mp3',
                           'cards': {'enabled': True, 'completion_reward': True}}}
         data['world.json']['story_id'] = project.name
-        source_entry = Path('Source') / (title + '.inform') / 'Source' / 'story.ni'
+        source_entry = Path('Source/Code') / (title + '.inform') / 'Source' / 'story.ni'
         data['world.json']['source'] = source_entry.as_posix()
-        data['world.json']['currency'] = {'name':'Gold Coin','icon':'WebsiteTheme/media/coin.png','exchange_rate':1}
+        data['world.json']['currency'] = {'name':'Gold Coin','icon':'UI/WebsiteTheme/media/coin.png','exchange_rate':1}
         data['map.json']['story'] = _if_project_command(project.name)
         data['website.json']['title'] = title
         data['website.json']['home']['heading'] = title
@@ -756,7 +757,7 @@ class CinterForgeCodeWorkspace:
         project.mkdir()
         written, directories = [], []
         try:
-            for child in ('Source',):
+            for child in ('Source', 'Source/Code', 'Source/Media', 'Source/Minecraft', 'Source/Story', 'Source/UI'):
                 directory = project / child
                 directory.mkdir()
                 directories.append(directory)
@@ -873,7 +874,7 @@ class CinterForgeCodeWorkspace:
                           '\n'
                           'Test lobby with "discover lobby / examine workstation / talk to vendor / give coin to vendor".\n')
             for filename, value in data.items():
-                path = project/'Source'/filename
+                path = project/'Source/Story'/filename
                 with path.open('x', encoding='utf-8') as out:
                     written.append(path)
                     if isinstance(value, list) and value:
@@ -885,9 +886,9 @@ class CinterForgeCodeWorkspace:
             inputs = [(item, Path(relative)) for relative, item in starter_members(release_root()).items()]
             # Export the one canonical Terminal Card renderer and frames into
             # each portable project. Do not maintain a second source copy.
-            inputs += [(ASSETS / 'cards' / name, Path('WebsiteTheme/cards') / name)
+            inputs += [(ASSETS / 'cards' / name, Path('UI/WebsiteTheme/cards') / name)
                        for name in ('PersonCard.png','PlaceCard.png','ThingCard.png','StoryCard.png')]
-            inputs.append((ASSETS / 'css/card-frames.css', Path('WebsiteTheme/css/card-frames.css')))
+            inputs.append((ASSETS / 'css/card-frames.css', Path('UI/WebsiteTheme/css/card-frames.css')))
             for item, relative in inputs:
                 if any(part == '.DS_Store' or part.startswith('._') or part == '__MACOSX' for part in relative.parts):
                     continue
@@ -903,7 +904,7 @@ class CinterForgeCodeWorkspace:
                 with dest.open('xb') as out:
                     written.append(dest)
                     payload = item.read_bytes()
-                    if relative.as_posix() in ('Source/Things/gold-coin/entity.json', 'Source/Things/popcorn/entity.json'):
+                    if relative.as_posix() in ('Source/Media/Things/gold-coin/entity.json', 'Source/Media/Things/popcorn/entity.json'):
                         entity = json.loads(payload)
                         if entity['id'] == 'gold-coin':
                             entity.update(name='gold coin', description='A shiny gold coin.')
@@ -1399,7 +1400,7 @@ class CinterForgeCodeWorkspace:
                 if project is not None and not path.is_relative_to(project / 'Source'):
                     project = None
                 overlays = body.get('overlays', {})
-                allowed = {prefix+'/'+name+'.json' for prefix in ('Source','Data') for name in ('people','characters','places','rooms','things','objects','map','layout','walkthrough','world')}
+                allowed = {prefix+'/'+name+'.json' for prefix in ('Source/Story','Source','Data') for name in ('people','characters','places','rooms','things','objects','map','layout','walkthrough','world')}
                 if (not isinstance(overlays, dict) or not set(overlays) <= allowed or
                         any(not isinstance(v,str) for v in overlays.values()) or
                         sum(len(v.encode('utf-8')) for v in overlays.values()) > 8*1024*1024):
@@ -1469,7 +1470,7 @@ class CinterForgeCodeWorkspace:
                 # Only the selected project's authored layout is authorized here.
                 project = self._story_project(body)
                 layout = self._path(str(body.get('path') or '/'))
-                if layout != (project / ('Source/layout.json' if (project/'Source/world.json').is_file() else 'Data/layout.json')).resolve() or not layout.is_relative_to(project):
+                if layout != (project / ('Source/Story/layout.json' if (project/'Source/Story').is_dir() else 'Source/layout.json' if (project/'Source/world.json').is_file() else 'Data/layout.json')).resolve() or not layout.is_relative_to(project):
                     raise ValueError('Select the authored project layout.json')
                 from runtime.CinterForgeDevTools import _server_environment_root, runtime_if_context
                 launcher, server, env = runtime_if_context(_server_environment_root(self.writable_root), self.writable_root)

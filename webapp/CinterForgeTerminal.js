@@ -112,7 +112,7 @@
           const kept = previous.map((tab, index) => ({ tab, index })).filter(({ tab }) =>
             tab && tab.backend !== 'minecraft' && (tab.kind === 'server' || tab.kind === 'launcher' &&
               ['mac', 'win', 'linux'].includes(tab.backend) ||
-              tab.profileId === 'codeoss' || byId.has(tab.profileId) &&
+              tab.profileId === 'codeoss' && !window.CinterForgeDesktop || byId.has(tab.profileId) &&
               ['terminal', 'emulator', 'joshua'].includes(tab.kind)));
           const active = kept.findIndex(item => item.index === CinterForgeState.startupGuestRestore?.active);
           CinterForgeState.startupGuestRestore = {
@@ -122,6 +122,8 @@
           CinterForgeState.retainingPriorLayout = CinterForgeState.startupGuestRestore.tabs.length > 0;
           void CinterForgeState.openSession('modern', 'native');
           void CinterForgeState.openServerTab(false); // Live background log, never startup foreground.
+        } else if (window.CinterForgeDesktop) {
+          void CinterForgeState.openSession('modern', 'native');
         } else {
           let saved;
           try { saved=JSON.parse(localStorage.getItem(CinterForgeState.layoutKey)||'null'); } catch (_) {}
@@ -137,6 +139,12 @@
       // The JOSHUA welcome is spoken once per Terminal WebView startup,
       // not once per Bash tab, and does not run during native UI acceptance.
       if (!CinterForgeState.acceptUI) playJoshuaWelcome();
+      if (window.CINTERFORGE_DESKTOP_HOST === true) {
+        const startup = window.CinterForgeDesktopStartup;
+        if (!startup) throw new Error('Missing integrated Desktop startup contract');
+        const result = await startup.ready;
+        if (!result.ok) throw new Error(result.error);
+      }
       await CinterForgeState.nativeEvent('ready', { menu: (data.museum || []).length, profile: initialId });
       // Restore saved local Macintosh machines immediately. Only verified
       // Linux/Windows guest Bash and VNC tabs wait for guest readiness.

@@ -19,6 +19,7 @@ CinterForgeState.input = CinterForgeState.$('terminal-input');
 
   // Original source lines 2083–2085
 CinterForgeState.focusTerminal = () => {
+    if (window.CinterForgeDesktop && !window.CinterForgeDesktop.isVisible()) return;
     if ((CinterForgeState.session || CinterForgeState.activeGame() || CinterForgeState.activeTab?.kind === 'discord') && !CinterForgeState.overlay.hidden && !CinterForgeState.input.disabled) CinterForgeState.input.focus();
   };
 
@@ -118,6 +119,7 @@ window.CinterEdit = Object.freeze({
 
   // Original source lines 2192–2201
 document.addEventListener('keydown', event => {
+    if (window.CinterForgeDesktop && !window.CinterForgeDesktop.isVisible()) return;
     if (CinterForgeState.platform !== 'mac' || !event.metaKey || event.ctrlKey || event.altKey ||
         event.shiftKey || event.isComposing || !CinterForgeState.computerView.hidden) return;
     const key = event.key.toLowerCase();
@@ -130,6 +132,7 @@ document.addEventListener('keydown', event => {
 
   // Original source lines 2206–2221
 document.addEventListener('keydown', event => {
+    if (window.CinterForgeDesktop && !window.CinterForgeDesktop.isVisible()) return;
     if (CinterForgeState.platform !== 'win' || !event.ctrlKey || event.metaKey || event.altKey ||
       event.isComposing || CinterForgeState.computerView.hidden === false) return;
     const key = event.key.toLowerCase();
@@ -204,6 +207,7 @@ CinterForgeState.input.addEventListener('wheel', e => {
 
   // Original source lines 2275–2288
 document.addEventListener('keydown', e => {
+    if (window.CinterForgeDesktop && !window.CinterForgeDesktop.isVisible()) return;
     if (!CinterForgeState.session || CinterForgeState.activeTab?.kind === 'if' || CinterForgeState.computerView.hidden === false ||
         e.isComposing || e.target === CinterForgeState.input) return;
     if (e.target && ['SELECT', 'BUTTON', 'SUMMARY', 'INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
@@ -220,6 +224,7 @@ document.addEventListener('keydown', e => {
 
   // Original source lines 2289–2296
 document.addEventListener('paste', e => {
+    if (window.CinterForgeDesktop && !window.CinterForgeDesktop.isVisible()) return;
     if (!CinterForgeState.session || CinterForgeState.activeTab?.kind === 'if' || CinterForgeState.computerView.hidden === false || e.target === CinterForgeState.input) return;
     const text = e.clipboardData?.getData('text/plain');
     if (text) {

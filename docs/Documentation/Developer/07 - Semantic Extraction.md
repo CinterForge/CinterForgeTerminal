@@ -161,7 +161,7 @@ The folder identity is the SHA-256 of candidate.json. Payload bytes are serializ
 | Phase | Responsibility |
 |---|---|
 | Setup | Acquire verified interpreter and compiler dependencies. |
-| Build | Compile the authored Inform source, produce the native model, and generate `Source/Intermediates/`, `Game/` and `Site/`. |
+| Build | Compile the authored Inform source, produce the native model, and generate `Intermediates/`, `Game/` and `Site/`. |
 | Stage | Package generated content, dependencies and receipts. |
 | Test | Verify source identity, candidate integrity, native execution, reference replay and authored validation expectations. |
 | Publish | Distribute the accepted content revision. |
@@ -172,4 +172,4 @@ Compiler diagnostics are retained in logs. A successful compilation alone does n
 
 The Layout Viewer displays physical geometry; the Story inspector reconciles current Inform and authored overlays across People, Places, Things, Actions, Rules, Scenes, Scoring, Walkthrough and World. Unbuilt source changes are identified separately from verified Build results. `engine/story_bindings.py` creates deterministic projections of the native model; no second authoring language is needed.
 
-The project stores authored expectations in `Data/validation.json`, generated semantics and validation evidence under `Source/Intermediates/`, the playable reference in `Game/`, and the generic interactive website in `Site/`. The Site generator consumes the same stable IDs for People, Places and Things, portrait and artwork bindings, and the shared conversation service. CraftMaster consumes the native model for physical interactions. Native state remains independent of Glulxe.
+The project stores authored expectations in `Data/validation.json`, generated semantics and validation evidence under `Intermediates/`, the playable reference in `Game/`, and the generic interactive website in `Site/`. The Site generator consumes the same stable IDs for People, Places and Things, portrait and artwork bindings, and the shared conversation service. CraftMaster consumes the native model for physical interactions. Native state remains independent of Glulxe.

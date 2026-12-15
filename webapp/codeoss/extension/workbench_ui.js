@@ -171,7 +171,12 @@
             update();
         };
         window.addEventListener('message',receive);session.cleanups.push(()=>window.removeEventListener('message',receive));
-        session.htmlUrl=message.previewUrl;session.reloadHtml=refresh;
+        let css=message.uiCss;
+        const sendCSS=()=>{if(typeof css==='string')frame.contentWindow?.postMessage({type:'cinterforge-ui-css',css},'*');};
+        frame.addEventListener('load',sendCSS);
+        session.cleanups.push(()=>frame.removeEventListener('load',sendCSS));
+        session.updateUiCSS=value=>{css=value;sendCSS();};
+        session.htmlUrl=message.previewUrl;session.reloadHtml=()=>{css=undefined;refresh();};
         panel.append(bar,frame);body.replaceChildren(panel);update();load(entry.href);
     }
     async function previewModel(message, body, session) {
@@ -650,7 +655,7 @@
             previewWheelBoundaries.add(body);
         }
         const previous=previewSessions.get(body);
-        if(message.mime==='text/html'&&message.previewUrl&&previous?.htmlUrl===message.previewUrl&&!message.error){previous.reloadHtml();return;}
+        if(message.mime==='text/html'&&message.previewUrl&&previous?.htmlUrl===message.previewUrl&&!message.error){if(typeof message.uiCss==='string'&&previous.updateUiCSS)previous.updateUiCSS(message.uiCss);else previous.reloadHtml();return;}
         disposePreview(body);
         if(message.type==='preview-loading'){body.textContent='Loading '+String(message.name||'preview')+'…';return;}
         if(message.type==='layout-update'){previewLayout(message,body);return;}

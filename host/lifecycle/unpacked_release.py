@@ -429,6 +429,40 @@ def _activate_staged_setup_devtools(builds: Path, steam: Path) -> None:
           ' (one Setup-owned VM; no VM or SDK copy)', flush=True)
 
 
+def _retired_stage_files(root: Path, files: dict, previous: dict,
+                         target: str, release: str) -> list[Path]:
+    """Find only obsolete Build-owned files, never arbitrary installed extras."""
+    up = _up()
+    retired = {up.terminal_webapp_prefix(target, release) + name
+               for name in up.RETIRED_TERMINAL_WEBAPP}
+    if retired.intersection(files):
+        raise RuntimeError('Build contains retired Terminal report resources')
+    if (previous.get('schema') == BUILT_SCHEMA and previous.get('target') == target
+            and previous.get('release') == release):
+        owned = previous.get('managed_files', [])
+        if not isinstance(owned, list) or not all(isinstance(name, str) for name in owned):
+            raise RuntimeError('Invalid Stage managed-file inventory')
+        for name in owned:
+            _safe_name(name, target)
+        retired.update(set(owned).difference(files))
+    stale = []
+    for name in sorted(retired):
+        _safe_name(name, target)
+        path = root / name
+        ancestor = path.parent
+        while ancestor != root:
+            if ancestor.is_symlink():
+                raise RuntimeError('Unsafe retired Stage directory symlink: ' + str(ancestor))
+            ancestor = ancestor.parent
+        if path.is_symlink():
+            raise RuntimeError('Unsafe retired Stage file symlink: ' + str(path))
+        if path.exists():
+            if not path.is_file():
+                raise RuntimeError('Retired Stage file is not a regular file: ' + str(path))
+            stale.append(path)
+    return stale
+
+
 def stage_four(builds: Path, *, release: str | None = None,
                steamapps: Path | None = None, targets: tuple[str, ...] | None = None) -> Path:
     """Install directly from Build inventory. Absolutely no ZIP reads/writes."""
@@ -467,13 +501,19 @@ def stage_four(builds: Path, *, release: str | None = None,
             discovery_member = up._windows_discovery_member(release)
         # Fast and complete stat-only clean check; Stage never hashes or
         # transfers the multi-GB SDK again when its installed files are intact.
-        unchanged = (previous.get('build_fingerprint') == info['fingerprint'] and
+        retired = _retired_stage_files(root, files, previous, target, release)
+        unchanged = (not retired and
+                     previous.get('build_fingerprint') == info['fingerprint'] and
                      previous.get('installed_state') == _installed_state(root, files))
         if unchanged and discovery_member is not None:
             staged = root / discovery_member
             unchanged = (staged.is_file() and not staged.is_symlink() and
                          _sha(staged) == files[discovery_member]['sha256'])
         if unchanged:
+            # Upgrade an old receipt without recopying a clean app.
+            if previous.get('managed_files') != sorted(files):
+                previous['managed_files'] = sorted(files)
+                _atomic_json(receipt_path, previous)
             if discovery_member is not None:
                 print('[TERMINAL STAGE] PASS Windows retail Bonjour-compatible Host DLL: ' +
                       str(root / discovery_member), flush=True)
@@ -485,6 +525,9 @@ def stage_four(builds: Path, *, release: str | None = None,
             changed = _mac_install(builds, root, files, target=target)
         else:
             changed = 0
+            for path in retired:
+                path.unlink()
+                print('[TERMINAL STAGE] Removed retired managed file: ' + str(path), flush=True)
             for name, detail in files.items():
                 dest = root / name
                 current = root
@@ -521,7 +564,7 @@ def stage_four(builds: Path, *, release: str | None = None,
                   str(staged), flush=True)
         _atomic_json(receipt_path, {'schema': BUILT_SCHEMA, 'release': release,
                                      'target': target, 'build_fingerprint': info['fingerprint'],
-                                     'installed_state': state})
+                                     'installed_state': state, 'managed_files': sorted(files)})
         print(f'[TERMINAL STAGE] {target}: {changed} refreshed files directly from Builds', flush=True)
     # A full developer Stage activates the same Setup-owned DevTools in the
     # installed Mac app. The only write is a small selection in its Steam state.
@@ -620,7 +663,10 @@ def status_four(builds: Path, *, release: str | None = None, steamapps: Path | N
                 # the multi-GiB DevTools closure). Content-check ONLY when
                 # metadata drifted, rather than fail on an unrelated ctime.
                 try:
-                    if receipt.get('installed_state') != _installed_state(root, info['files']):
+                    retired = _retired_stage_files(root, info['files'], receipt, target, release)
+                    if retired:
+                        reason = 'retired managed Stage file remains: ' + str(retired[0])
+                    elif receipt.get('installed_state') != _installed_state(root, info['files']):
                         reason = _check_stage_files(root, info['files'], target)
                 except (OSError, ValueError, KeyError, RuntimeError) as error:
                     reason = 'Stage file inspection failed: ' + str(error)

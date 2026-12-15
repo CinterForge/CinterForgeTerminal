@@ -165,7 +165,7 @@ class CinterForgeHTTPAuthorization:
         return allowed
 
 
-    def _send(self, code: int, body: bytes, ctype='application/json; charset=utf-8', *, same_origin_frame: bool = False) -> None:
+    def _send(self, code: int, body: bytes, ctype='application/json; charset=utf-8', *, same_origin_frame: bool = False, desktop_shell: bool = False) -> None:
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
@@ -178,7 +178,25 @@ class CinterForgeHTTPAuthorization:
                         urlsplit(self.path).path.startswith('/craftmaster-map/'))
         self.send_header('Referrer-Policy', 'same-origin' if map_document else 'no-referrer')
         images = "img-src 'self' data:; " if map_document else ''
-        self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; " + images + "connect-src 'self' ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330; object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
+        if desktop_shell:
+            # The actual Hugo shell uses authored inline bootstrap/event code,
+            # data/blob card images and browser workers. Do not apply this
+            # policy to downloaded content, remote/LAN pages or native APIs.
+            # OpenCV's Emscripten bindings and the bundled FileTree jQuery
+            # distribution require Function/eval. Grant it only to these two
+            # authenticated, authored native documents, never the LAN UI,
+            # user Card HTML, or arbitrary packaged frame documents.
+            native_eval = (urlsplit(self.path).path in
+                           ('/', '/index.html', '/Code/Libs/FileTree/tree.html'))
+            script_eval = " 'unsafe-eval'" if native_eval else ""
+            self.send_header('Content-Security-Policy',
+                "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'" + script_eval + "; "
+                "worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: data:; "
+                "connect-src 'self' ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330; "
+                "object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
+        else:
+            self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; " + images + "connect-src 'self' ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330; object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
         self.end_headers()
         try:
             self.wfile.write(body)

@@ -232,12 +232,30 @@ def handle(method: str, params: dict) -> dict:
         return {'url': _server.origin + '/', 'port': _server.server_port,
                 'native_grant': _server.native_grant,
                 'platform': _server.system, 'server_log': str(_server.log.path)}
+    if method == 'start_card_service':
+        # This is private native PythonHost RPC, never a browser HTTP route.
+        # The native composition owner must supply the real staged artifact paths.
+        owner = _server
+        if owner is None or owner._stopping:
+            raise RuntimeError('Terminal must own a running HTTP service first')
+        from runtime.CinterForgeCardService import CinterForgeCardService
+        with owner.card_service_lock:
+            if owner._stopping:
+                raise RuntimeError('Terminal is stopping')
+            if owner.card_service is not None:
+                raise RuntimeError('CinterCore already started')
+            owner.card_service = CinterForgeCardService.launch(
+                owner.builds, params['interpreter'], params['entrypoint'],
+                owner.mutable_builds, log=owner.log_event)
+        return {'ready': True, 'port': CinterForgeCardService.PORT}
     if method == 'service_health':
         # The native app must not remain alive with a dead HTTP listener while
         # its Colima watchdog sees the native PID and keeps the guests running.
         alive = (_server is not None and _server_thread is not None and
                  _server_thread.is_alive() and _server._http_serving.is_set() and
                  not _server._stopping)
+        if alive and _server.card_service is not None:
+            _server.card_service.check_running()
         return {'alive': alive}
     if method == 'next_lifecycle_reboot_request':
         if _server is None:

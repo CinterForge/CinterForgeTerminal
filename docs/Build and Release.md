@@ -578,3 +578,17 @@ From the Terminal repository, `./Cinter all devtools publish beta` provisions th
 ## Product dependency acquisition (Drop 16)
 
 Terminal uses a complete local CraftMaster sibling as-is and delegates local owner Setup/Build/Stage through the existing dirty gate. Otherwise Terminal Setup acquires the verified CraftMaster platform archive from the owner's public beta distribution (or release via `CINTER_CRAFTMASTER_DISTRIBUTION_CHANNEL=release`), restoring the canonical `Builds/CinterForgeCraftMaster/Stage/<platform>`. Build reuses that Stage without compiling CraftMaster. It contains the native binary and actual owner-authored runtime/data files. A missing/invalid publication is an error, not authorization to clone a product. For local CraftMaster only, its Setup may clone its maintained LevelDB source library if absent. Published CraftMaster requires no LevelDB source. Server/Code/Voxel prebuilt handoffs are not implemented yet; missing local inputs for those integrations still block Setup. DevTools remains an independent published SDK. Native acceptance remains required before release.
+
+### WebApp prerequisite for application Build
+
+Before building a new Terminal application, run the existing owner lifecycle
+for Server → CraftMaster → Plugins → WebApp. The Website's `./Cinter build web`
+produces `Builds/WebApps/CinterForgeWebApp/2026/manifest.json` and the integrated
+`websites/dev` tree. Terminal validates the existing owner receipt; it does
+not build WebApp or Packs during Stage. A missing or mismatched site stops
+application Build with its actual path. The reusable Host SDK lifecycle is
+unchanged. The new site is packaged but not yet selected as the native shell.
+
+### Desktop Card service prerequisite
+
+Terminal Build consumes the Server-owned `Builds/CinterForgeServer/Staged/0.1.0/Environments/<target>/<arch>/CinterEnv.zip` alongside the verified WebApp package. The target tuples are mac/arm64, win/x64 and linux/x64. The application build copies the current Server source into its immutable `CardService/Application` payload and verifies the archive manifest before extracting the interpreter. Native launch reads `CardService/launch.json`; it does not download, provision or inspect a checkout. Complete the existing Server → CraftMaster → Plugins → WebApp → Terminal lifecycle before installing.

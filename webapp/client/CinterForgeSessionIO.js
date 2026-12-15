@@ -14,6 +14,9 @@
   // Original source lines 1768–1770
 CinterForgeState.notice = text => {
     CinterForgeState.$('terminal-message').textContent = text;
+    if (window.CinterForgeDesktop?.isVisible()) {
+        window.Cinter?.UpdateStatusBar(String(text), { origin: 'Terminal' });
+    }
   };
 
   // Original source lines 1774–1783
@@ -121,6 +124,9 @@ CinterForgeState.closeTerminalSocket = function closeTerminalSocket(tab) {
 
   // Original source lines 1832–1952
 CinterForgeState.openSession = async function openSession(profileId, backend = 'native') {
+    if (profileId === 'codeoss' && window.CinterForgeDesktop && !window.CinterForgeDesktop.entitled('Code')) {
+      throw new Error('Code entitlement required');
+    }
     // The museum, typed `code`, restored layouts and native menus all go
     // through this single readiness gate. A saved Code-OSS tab must never
     // load guest PTYs while the VM is still connecting.

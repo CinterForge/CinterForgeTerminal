@@ -1,0 +1,195 @@
+"""Own the Server Card process on behalf of Terminal's private PythonHost RPC.
+
+The native owner supplies the installed interpreter and entrypoint; this module
+never provisions an environment, probes a source checkout or exposes a token to
+WebView code. One pipe owns one child for its entire lifetime.
+"""
+from __future__ import annotations
+
+from collections import deque
+from concurrent.futures import Future, TimeoutError
+from http.client import HTTPConnection
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import threading
+
+
+class CinterForgeCardService:
+    PORT = 20380
+
+    def __init__(self, command, *, cwd, env, port=PORT, startup_timeout=60, log=None):
+        self._token = secrets.token_urlsafe(36)
+        self.origin = f'http://127.0.0.1:{port}/'
+        self._port = port
+        self._ready = Future()
+        self._lock = threading.Lock()
+        self._log = log
+        self._startup_output = deque(maxlen=12)
+        self._process = subprocess.Popen(
+            command, cwd=cwd, env=env, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            encoding='utf-8', errors='replace', bufsize=1,
+        )
+        self._reader = threading.Thread(target=self._read_output,
+                                        name='cinter-card-service-output', daemon=True)
+        self._reader.start()
+        try:
+            self._process.stdin.write(self._token + '\n')
+            self._process.stdin.flush()
+            self._ready.result(timeout=startup_timeout)
+            self.check_running()
+        except BaseException as error:
+            try:
+                self.stop()
+            except Exception as cleanup_error:
+                print(f'[Card service] startup cleanup: {cleanup_error}', file=sys.stderr, flush=True)
+            if isinstance(error, TimeoutError):
+                raise RuntimeError('CinterCore did not report readiness before startup deadline'
+                                   + self._startup_diagnostics()) from error
+            raise
+
+    @classmethod
+    def launch(cls, builds: Path, interpreter: str, entrypoint: str, storage: Path, *, log=None):
+        """Accept only explicitly selected, staged resources under immutable Builds."""
+        root = builds.resolve(strict=True)
+
+        def staged_file(relative):
+            path = Path(relative)
+            if path.is_absolute() or '..' in path.parts or not path.parts:
+                raise ValueError('Card service input must be a Builds-relative path')
+            resolved = (root / path).resolve(strict=True)
+            if not resolved.is_relative_to(root) or not resolved.is_file():
+                raise ValueError(f'Card service input is outside staged resources: {relative}')
+            return root / path
+
+        python = staged_file(interpreter)
+        script = staged_file(entrypoint)
+        if script.name != 'CinterCore.py':
+            raise ValueError('Card service requires the Server-owned CinterCore.py entrypoint')
+        if not os.access(python, os.X_OK):
+            raise PermissionError(f'Card service interpreter is not executable: {python}')
+        storage = storage.resolve(strict=True)
+        if not storage.is_dir():
+            raise ValueError('Card service requires an existing writable storage directory')
+        env = os.environ.copy()
+        # Do not inherit the embedded Terminal Python environment or import paths.
+        for name in ('PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'):
+            env.pop(name, None)
+        env['PYTHONDONTWRITEBYTECODE'] = '1'
+        env['PYTHONNOUSERSITE'] = '1'
+        from runtime.CinterForgeDesktop import SITE
+        site = root / SITE
+        if not (site / 'index.html').is_file():
+            raise FileNotFoundError(f'Missing installed WebApp: {site}')
+        steam_root = next((parent for parent in (storage, *storage.parents)
+                           if parent.name == 'CinterForge' and parent.parent.name == 'common'
+                           and parent.parent.parent.name.lower() == 'steamapps'), None)
+        if steam_root is not None:
+            user_root = steam_root
+            product_root = steam_root / 'CinterForge'
+            product_root.mkdir(exist_ok=True)
+            env['CINTERFORGE_STEAM_APP_INSTALL_DIR'] = str(steam_root)
+        else:
+            user_root = storage
+            product_root = storage
+        env['CINTERFORGE_BUILD_MODE'] = 'Release'
+        env['CINTERFORGE_STORAGE_ROOT'] = str(product_root)
+        env['CINTERFORGE_INSTALL_STORAGE_ROOT'] = str(product_root)
+        env['CINTERFORGE_DESKTOP_APP_ROOT'] = str(root)
+        env['CINTERFORGE_DESKTOP_SITE_ROOT'] = str(site)
+        env['CINTERFORGE_DESKTOP_CATALOG_ROOT'] = str(script.parent.parent / 'Catalog')
+        env['CINTERFORGE_DESKTOP_USER_DATA_ROOT'] = str(user_root)
+        return cls([str(python), '-u', str(script), '--native-session',
+                    '--http_server', str(cls.PORT)], cwd=storage, env=env, log=log)
+
+    def _startup_diagnostics(self):
+        lines = list(self._startup_output)
+        return '\n' + '\n'.join(lines) if lines else ''
+
+    def _read_output(self):
+        try:
+            for line in self._process.stdout:
+                line = line.rstrip('\r\n')
+                if line.startswith('CINTER_NATIVE_READY '):
+                    if not self._ready.done():
+                        if line == 'CINTER_NATIVE_READY ' + self.origin:
+                            self._ready.set_result(None)
+                        else:
+                            self._ready.set_exception(RuntimeError('Invalid CinterCore readiness address'))
+                    else:
+                        print('[Card service] unexpected repeated readiness', file=sys.stderr, flush=True)
+                else:
+                    message = '[Card service] ' + line.replace(self._token, '[redacted]')
+                    if not self._ready.done():
+                        self._startup_output.append(message[:2000])
+                    if self._log is not None:
+                        self._log(message)
+                    else:
+                        print(message, file=sys.stderr, flush=True)
+            if not self._ready.done():
+                self._ready.set_exception(RuntimeError(
+                    f'CinterCore exited before readiness (exit {self._process.wait()})'
+                    + self._startup_diagnostics()))
+        except Exception as error:
+            if not self._ready.done():
+                self._ready.set_exception(error)
+            else:
+                print(f'[Card service] output reader failed: {error}', file=sys.stderr, flush=True)
+
+    def check_running(self):
+        code = self._process.poll()
+        if code is not None:
+            raise RuntimeError(f'CinterCore exited unexpectedly (exit {code})')
+
+    def request(self, method, path, *, body=None, content_type=None, accept=None):
+        """Private server-to-server transport; never accept browser authorization.
+
+        A future browser route must independently authorize the caller and
+        constrain its operation before invoking this transport. Redirects are
+        returned, not followed; credentials never leave the fixed loopback port.
+        """
+        if method not in ('GET', 'POST', 'PUT', 'DELETE'):
+            raise ValueError('Unsupported Card service request method')
+        if (not path.startswith('/') or path.startswith('//') or '\\' in path
+                or any(ord(character) < 32 for character in path)):
+            raise ValueError('Card service requires a local request path')
+        self.check_running()
+        headers = {'X-CPH-Token': self._token}
+        if content_type is not None:
+            headers['Content-Type'] = content_type
+        if accept is not None:
+            headers['Accept'] = accept
+        connection = HTTPConnection('127.0.0.1', self._port, timeout=30)
+        try:
+            connection.request(method, path, body=body, headers=headers)
+            response = connection.getresponse()
+            return response.status, response.getheader('Content-Type'), response.read()
+        finally:
+            connection.close()
+
+    def stop(self):
+        """Close the owner pipe; reap only our child, reporting any shutdown failure."""
+        with self._lock:
+            if not self._process.stdin.closed:
+                try:
+                    self._process.stdin.close()
+                except BrokenPipeError:
+                    pass  # The child's actual exit status is checked below.
+            try:
+                code = self._process.wait(timeout=10)
+            except subprocess.TimeoutExpired as error:
+                self._process.kill()
+                self._process.wait()
+                raise RuntimeError('CinterCore failed to stop after owner pipe closed') from error
+            finally:
+                self._reader.join(timeout=2)
+                if self._reader.is_alive():
+                    # A descendant retaining the output pipe must not block
+                    # owner shutdown on a cross-thread buffered stream close.
+                    raise RuntimeError('CinterCore output pipe did not close after child exit')
+                self._process.stdout.close()
+            if code:
+                raise RuntimeError(f'CinterCore stopped with exit {code}')

@@ -32,10 +32,10 @@ Open the shipped Lobby using **Story → Open**. To create a separate project, c
 
 | Authored inputs | Generated outputs |
 |---|---|
-| `Source/<story>.inform/Source/story.ni` | `Source/Intermediates/` semantic and validation evidence |
-| `Source/people.json`, `places.json`, `things.json`, `world.json` | `Game/` standalone reference |
-| `Source/layout.json`, `walkthrough.json`, `validation.json`, `website.json` | `Site/` generated Website |
-| `Source/People/`, `Places/`, `Things/`, dialogue, themes, sounds and native packs | Managed native world and pack candidates |
+| `Source/Code/<story>.inform/Source/story.ni` | `Intermediates/` semantic and validation evidence |
+| `Source/Story/people.json`, `places.json`, `things.json`, `world.json` | `Game/` standalone reference |
+| `Source/Story/layout.json`, `walkthrough.json`, `validation.json`, `website.json` | `Site/` generated Website |
+| `Source/Media/People/`, `Places/`, `Things/`, dialogue, themes, sounds and native packs | Managed native world and pack candidates |
 
 Edit authored files in the Source editor or expand the entity resources. Existing Stories with legacy Data catalogs remain supported. Build regenerates Game, Site and Intermediates; never use them as the authoring source. Open the Inform bundle in Inform or edit the same `story.ni` in Code.
 
@@ -47,7 +47,7 @@ Edit authored files in the Source editor or expand the entity resources. Existin
 *Figure 02.04 — Entity profiles and Inform inspector. Show a stable-ID link and the underlying source tab. Screenshot pending.*
 
 
-Open `Source/<story name>.inform/Source/story.ni` and read Volumes 1–4. Each entity has a stable key independent of its displayed name. The Inform source determines initial location, ownership and behavior; the corresponding Data records supply descriptive information and artwork.
+Open `Source/Code/<story name>.inform/Source/story.ni` and read Volumes 1–4. Each entity has a stable key independent of its displayed name. The Inform source determines initial location, ownership and behavior; the corresponding Data records supply descriptive information and artwork.
 
 | Achievement | Stable key | Award |
 |---|---|---|
@@ -74,7 +74,7 @@ Select People, Places and Things in the semantic workspace to view the Website g
 *Figure 02.06 — Conversation preview. Capture a real RiveScript exchange. Screenshot pending.*
 
 
-Open `Source/People/cinter/` — open its dialogue resource and use the RiveScript preview to try `how much is popcorn`. The vendor replies `One gold coin.` Shared conversation rules live in `Source/Dialogue/shared.rive`; character-specific additions and authored knowledge live in the Dialogue folder. Edit these files without rebuilding Server. The shared conversation runtime receives structured world context and session state when available. Authored dialogue controls what each character knows and says.
+Open `Source/Media/People/cinter/` — open its dialogue resource and use the RiveScript preview to try `how much is popcorn`. The vendor replies `One gold coin.` Shared conversation rules live in `Source/Code/Dialogue/shared.rive`; character-specific additions and authored knowledge live in the Dialogue folder. Edit these files without rebuilding Server. The shared conversation runtime receives structured world context and session state when available. Authored dialogue controls what each character knows and says.
 
 The Inform `talk to Cinter` command is a separate, authored gameplay action; a website Talk conversation is not itself the gold-coin transaction.
 
@@ -104,7 +104,7 @@ Spending coins never revokes the permanent Gold Coin credit. Each entity can be 
 *Figure 02.07 — The complete text-game session. Capture the five commands and final score 6/6. Screenshot pending.*
 
 
-Save all authored edits. Choose **Story → Build**, or use `story build`, and inspect the compiler output. Build produces `Source/Intermediates/`, `Game/` and `Site/`. Open the standalone game with **Build and Play** or preview `Game/index.html`. The Glulx reference executes in Glulxe, independently of the native CinterForge engine.
+Save all authored edits. Choose **Story → Build**, or use `story build`, and inspect the compiler output. Build produces `Intermediates/`, `Game/` and `Site/`. Open the standalone game with **Build and Play** or preview `Game/index.html`. The Glulx reference executes in Glulxe, independently of the native CinterForge engine.
 
 Expected sequence (illustrative scoring, not a new test receipt):
 
@@ -127,7 +127,7 @@ The two purchases consume the two coins. The score stays credited. The winning t
 *Figure 02.08 — Walkthrough and Validation on Layout. Show numbered action anchors and outcome details. Screenshot pending.*
 
 
-`Source/walkthrough.json` contains five authored commands:
+`Source/Story/walkthrough.json` contains five authored commands:
 
 ```json
 [
@@ -139,12 +139,12 @@ The two purchases consume the two coins. The score stays credited. The winning t
 ]
 ```
 
-`Source/validation.json` references that sequence and its expectations:
+`Source/Story/validation.json` references that sequence and its expectations:
 
 ```json
 {
   "schema": "cinterforge.if.authored-solution.v1",
-  "source": "Source/walkthrough.json",
+  "source": "Source/Story/walkthrough.json",
   "expected_commands": 5,
   "expected_score": 6,
   "random_seed": 1,
@@ -174,7 +174,7 @@ To publish the built website, choose **Story → Publish → Beta** (or Internal
 
 ## Customize the site and audio
 
-Edit `Source/website.json` to change the title, home text, category labels, logo, icon and soundtrack reference. The starter uses `WebsiteTheme/media/logo.svg` for logo and icon, and `Sounds/Atlas.mp3` for audio (paths relative to Source). Replace the example media or edit `Source/WebsiteTheme/style.css`; `Source/GameTheme/TerminalPlay.css` customizes the game. Build to regenerate the Site and its social preview. Generated HTML, CSS, JavaScript and JSON are intended to be readable, but edit the authored inputs instead.
+Edit `Source/Story/website.json` to change the title, home text, category labels, logo, icon and soundtrack reference. The starter uses `WebsiteTheme/media/logo.svg` for logo and icon, and `Sounds/Atlas.mp3` for audio (paths relative to Source). Replace the example media or edit `Source/UI/WebsiteTheme/style.css`; `Source/UI/GameTheme/TerminalPlay.css` customizes the game. Build to regenerate the Site and its social preview. Generated HTML, CSS, JavaScript and JSON are intended to be readable, but edit the authored inputs instead.
 
 ## Position the world and bind assets
 
@@ -184,7 +184,7 @@ Edit `Source/website.json` to change the title, home text, category labels, logo
 *Figure 02.10 — Physical Layout. Capture top view, selection and elevation. Screenshot pending.*
 
 
-Open Layout to inspect the actual authored flatland construction: the platform, back wall, Arcade, Map, Cinter and other placed entities. The project has Outside and Lobby logical rooms. The plan and selected-object elevation are driven by `Source/layout.json`; construction anchors remain separate from Inform semantics.
+Open Layout to inspect the actual authored flatland construction: the platform, back wall, Arcade, Map, Cinter and other placed entities. The project has Outside and Lobby logical rooms. The plan and selected-object elevation are driven by `Source/Story/layout.json`; construction anchors remain separate from Inform semantics.
 
 | Story identity | Native representation |
 |---|---|
@@ -232,4 +232,4 @@ The result is one authored story with a portable text game, interactive website 
 
 ## Shared SDK and REST reference
 
-Open the installed read-only `RuntimeSDK/README.md` reference in Code for the shared SDK manual and REST examples. Edit Story callbacks in `Source/JavaScript/`, not the managed SDK copy. The latest migration requires installed Code and live native regression acceptance; follow the current SDK documentation for native bindings.
+Open the installed read-only `RuntimeSDK/README.md` reference in Code for the shared SDK manual and REST examples. Edit Story callbacks in `Source/Code/JavaScript/`, not the managed SDK copy. The latest migration requires installed Code and live native regression acceptance; follow the current SDK documentation for native bindings.

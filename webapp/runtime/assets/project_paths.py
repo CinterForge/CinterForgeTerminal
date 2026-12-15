@@ -1,6 +1,6 @@
 """Authoritative Interactive Fiction project topology.
 
-Each project owns authored Data and Source. Source-backed builds generate Source/Intermediates, Game and Site.
+Organized Source projects generate Intermediates, Game and Site. Older flat Source and Data remain readable.
 Legacy compiled-only projects retain their existing Story/Play layout. Shared Assets remain outside the project.
 """
 from __future__ import annotations
@@ -13,8 +13,8 @@ import re
 
 def project_semantic_root(project: Path, *, source_backed: bool = False) -> Path:
     project = Path(project)
-    canonical = project / "Source" / "Intermediates"
-    return canonical if source_backed or (canonical / "candidate.json").is_file() else project / "Story"
+    canonical = project / ("Intermediates" if (project / "Source/Story").is_dir() else "Source/Intermediates")
+    return canonical if source_backed or (project / "Source/Story").is_dir() or (canonical / "candidate.json").is_file() else project / "Story"
 
 
 def project_game_root(project: Path, *, source_backed: bool = False) -> Path:
@@ -25,8 +25,8 @@ def project_game_root(project: Path, *, source_backed: bool = False) -> Path:
 
 def project_validation_root(project: Path, *, source_backed: bool = False) -> Path:
     project = Path(project)
-    canonical = project / "Source" / "Intermediates" / "Validation"
-    return canonical if source_backed or canonical.exists() or (canonical.parent / "candidate.json").is_file() else project / "Validation"
+    canonical = project / ("Intermediates" if (project / "Source/Story").is_dir() else "Source/Intermediates") / "Validation"
+    return canonical if source_backed or (project / "Source/Story").is_dir() or canonical.exists() or (canonical.parent / "candidate.json").is_file() else project / "Validation"
 
 
 def repo_root() -> Path:

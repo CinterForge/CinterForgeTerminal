@@ -62,7 +62,7 @@ from runtime.CinterForgeGuest import CinterForgeGuestSupervisor
 _BROWSER_ASSET_EXTENSIONS = frozenset({
     '.avif', '.css', '.gif', '.html', '.ico', '.jpeg', '.jpg', '.js',
     '.json', '.map', '.mp3', '.mp4', '.ogg', '.pdf', '.png', '.svg',
-    '.ttf', '.txt', '.wasm', '.wav', '.webm', '.webp', '.woff', '.woff2',
+    '.ttf', '.txt', '.wasm', '.wav', '.webm', '.webmanifest', '.webp', '.woff', '.woff2',
 })
 
 
@@ -231,6 +231,11 @@ class CinterForgeHTTPRoutes:
                 self._login_page()
             else:
                 self._json(401, {'error': 'LAN login required'})
+            return
+        from runtime.CinterForgeDesktop import proxy_card_service, serve_desktop
+        if proxy_card_service(self, 'GET'):
+            return
+        if path in ('/', '/index.html') and serve_desktop(self, path, _CinterForgeSettings.ASSETS, _webapp_static_file):
             return
         if path in ('/host/code-workspace', '/host/code-shell-output'):
             if not self._code_authorized():
@@ -831,6 +836,8 @@ class CinterForgeHTTPRoutes:
         # read-only Server tab shows startup; no splash replaces index.html.
         file = _webapp_static_file(_CinterForgeSettings.ASSETS, path)
         if file is None:
+            if serve_desktop(self, path, _CinterForgeSettings.ASSETS, _webapp_static_file):
+                return
             self._json(404, {'error': 'not found'})
             return
         mime = mimetypes.guess_type(file.name)[0] or 'application/octet-stream'
@@ -857,6 +864,9 @@ class CinterForgeHTTPRoutes:
         from runtime import CinterForgeSettings as _CinterForgeSettings
         from runtime import CinterForgeVMOperations as _CinterForgeVMOperations
         route = urlsplit(self.path).path
+        from runtime.CinterForgeDesktop import proxy_card_service
+        if proxy_card_service(self, 'POST'):
+            return
         from runtime.CinterForgePreview import serve_site_talk
         if serve_site_talk(self, route):
             return

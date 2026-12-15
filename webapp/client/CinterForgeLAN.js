@@ -21,6 +21,9 @@ window.CinterTerminalNewTab = async (kind = 'mac') => {
     if (typeof kind === 'string' && kind.startsWith('launcher:'))
       return CinterForgeState.openLauncherTab(kind.slice('launcher:'.length));
     if (kind === 'code') {
+      if (window.CinterForgeDesktop && !window.CinterForgeDesktop.entitled('Code')) {
+        throw new Error('Code entitlement required');
+      }
       const existing = CinterForgeState.tabs.find(tab => !tab.closed && tab.profileId === 'codeoss');
       return existing ? CinterForgeState.activateTab(existing) : CinterForgeState.openSession('codeoss');
     }
