@@ -159,34 +159,26 @@ namespace
 
     fs::path nativeLogRoot(const cinterforge::ApplicationShellConfig &cfg)
     {
-        if (cfg.developer) return fs::path(cfg.builds) / "Logs/CinterForgeTerminal";
-        // An installed app can reside in any selected Steam library.
-        const fs::path app = currentExecutable();
-        for (auto candidate = app.parent_path(); candidate != candidate.root_path();
-             candidate = candidate.parent_path())
-            if (candidate.filename() == "steamapps")
-                return candidate / "common/CinterForge/Logs/CinterForgeTerminal";
-        if (const char *selected = std::getenv("CINTER_STEAMAPPS")) {
-            const fs::path steam(selected);
-            if (steam.filename() == "steamapps" && fs::is_directory(steam) && !fs::is_symlink(steam))
-                return steam / "common/CinterForge/Logs/CinterForgeTerminal";
+        fs::path root;
+        if (const char *configured = std::getenv("CINTERFORGE_ROOT")) {
+            if (*configured) root = configured;
         }
-        // A separately downloaded DMG may be outside the Steam library. Use
-        // the already-existing default Steam library only if unambiguous.
-        if (const char *home = std::getenv("HOME")) {
-            const fs::path steam = fs::path(home) / "Library/Application Support/Steam/steamapps";
-            if (fs::is_directory(steam) && !fs::is_symlink(steam) &&
-                fs::is_directory(steam / "common/CinterForge"))
-                return steam / "common/CinterForge/Logs/CinterForgeTerminal";
+        if (root.empty()) {
+#if defined(_WIN32)
+            if (const char *data = std::getenv("LOCALAPPDATA")) root = fs::path(data) / "CinterForge";
+#elif defined(__APPLE__)
+            if (const char *home = std::getenv("HOME")) root = fs::path(home) / "Library/Application Support/CinterForge";
+#else
+            if (const char *data = std::getenv("XDG_DATA_HOME")) {
+                if (*data) root = fs::path(data) / "CinterForge";
+            }
+            if (root.empty()) if (const char *home = std::getenv("HOME")) root = fs::path(home) / ".local/share/CinterForge";
+#endif
         }
-        // A direct-download DMG is fully usable without the Steam client.
-        // Match the Python installed runtime's standard macOS Logs location.
-        if (const char *home = std::getenv("HOME")) {
-            const fs::path user(home);
-            if (user.is_absolute())
-                return user / "Library/Logs/CinterForgeTerminal";
-        }
-        return {};
+        if (!root.is_absolute() || fs::is_symlink(root)) return {};
+        for (const auto &part : root.lexically_normal())
+            if (part == "steamapps") return {};
+        return root / "Logs/CinterForgeTerminal";
     }
 
     void beginNativeLogging(const cinterforge::ApplicationShellConfig &cfg)
@@ -335,15 +327,17 @@ namespace
             setenv("CINTER_BUILDS_ROOT", cfg.builds.c_str(), 1);
             setenv("CINTER_TERMINAL_RUNTIME_MODE", "developer", 1);
             std::cerr << "[CinterForgeTerminal] Xcode/developer runtime: " << cfg.builds
-                      << "; Server logs: " << (builds / "Logs/CinterForgeTerminal/Runtime").string() << '\n';
+                      << "; Server logs: " << (nativeLogRoot(cfg) / "Runtime").string() << '\n';
         }
         // No Colima/Docker selectors are set by the native launcher.
         // The Python VM owner supplies the exact Setup-owned
         // Builds/CFTVM/T environment when DevTools are explicitly available.
         // On HOPE-DEV, developer tools may exist in sibling Builds. The lightweight
         // released app does not require them for its normal WebView startup.
-        const fs::path tools = builds / "Toolchains/mac";
-        if (fs::is_directory(tools))
+        const fs::path logRoot = nativeLogRoot(cfg);
+        const fs::path tools = logRoot.empty() ? fs::path{} :
+            logRoot.parent_path().parent_path() / "Toolchains/mac";
+        if (!tools.empty() && fs::is_directory(tools))
         {
             const std::string prior = std::getenv("PATH") ? std::getenv("PATH") : "";
             setenv("PATH", ((tools / "lima/bin").string() + ":" + (tools / "env/bin").string() + ":" + prior).c_str(), 1);

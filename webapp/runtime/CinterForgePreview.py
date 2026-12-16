@@ -52,7 +52,7 @@ def open_preview(workspace, file: Path, token=None, *, private_root=None):
     if not any(root.is_relative_to(p) for _,p in workspace.roots):
         root = file.parent
     if private_root is not None:
-        preview_base = workspace.writable_root / 'CinterForgeTerminal/CodeOSS/StoryPreview'
+        preview_base = workspace.writable_root / 'Intermediates/CinterForgeTerminal/StoryPreview'
         root = Path(private_root)
         if (root.name != 'Site' or root.parent.parent != preview_base or
                 not re.fullmatch(r'[a-f0-9]{64}', root.parent.name) or

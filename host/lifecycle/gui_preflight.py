@@ -17,6 +17,8 @@ Build, Stage, Test and the installed application never provision GUI packages.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import json
 import os
 from pathlib import Path
@@ -34,7 +36,7 @@ def verify_guest_gui(builds: Path, *, guest: str, docker: str | None,
     """Prove X11, real RFB handshake and browser endpoint before Wine starts."""
     if guest not in ('linux', 'windows'):
         raise ValueError('GUI preflight only supports Linux and Windows guests')
-    logs = builds / 'Logs/CinterForgeTerminal'
+    logs = application_root() / 'Logs/CinterForgeTerminal'
     logs.mkdir(parents=True, exist_ok=True)
     logfile = logs / f'{guest}-gui-preflight.log'
     receipt = logs / f'{guest}-gui-preflight.json'

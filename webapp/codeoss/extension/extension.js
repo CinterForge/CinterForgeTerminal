@@ -763,7 +763,7 @@ async function activateCoordinator(context) {
     let themeChannel = null;
 
     if (terminalHost) {
-        // One shared preference in TerminalState survives WebView restarts.
+        // One shared preference in Settings/Terminal survives WebView restarts.
         try {
             await applyIFPlayerTheme(terminalHost.theme !== 'light', context.globalState.get('cinterforge.theme.'+(terminalHost.theme === 'light'?'light':'dark')));
         } catch (error) {

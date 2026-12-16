@@ -25,7 +25,8 @@ def build_documentation(repo: Path, builds: Path) -> Path:
     subprocess.run([str(launcher), '-B', '-m', 'cf.io.CinterMarkdownPDF', str(source),
                     str(output), '--title', 'CinterForge Documentation'],
                    cwd=server, env=env, check=True, stdin=subprocess.DEVNULL)
-    projects = builds / 'InteractiveFiction/Projects'
+    from webapp.runtime.CinterForgePaths import projects_root
+    projects = projects_root()
     destination = projects / PDF_NAME
     if any(p.is_symlink() for p in (destination, *destination.parents)):
         raise ValueError('Unsafe Projects documentation PDF path: ' + str(destination))

@@ -1,5 +1,25 @@
 # 06 - Menus and Commands
 
+### Product ownership and packaging (current plan)
+
+Free CinterForge Terminal includes IF/retro games, Computer Museum, Collection, Cinter (built-in Pleias) and baseline Forge. Permanent Desktop workspaces: Terminal (default), Collection, Forge, Cinter and Registry where configured; dynamic native sessions remain. Registry discovery is distinct from Identifire recognition. Paid workspaces require installation and entitlement; paid unentitled commands hidden, entitled uninstalled and free uninstalled commands visible disabled, installed authorized commands enabled. Catalog lists every product, including Coming Soon. No fabricated purchases or entitlements. Commercial Installer Cards enable bundled software without a second payload Card.
+
+| SKU ID | Scope |
+|---|---|
+| `CinterForgeCode` | IDE with embedded Terminal |
+| `CinterForgeConverter` | Conversion Queue (landing), Asset Search, shared native conversion engine |
+| `CinterForgePublisher` | CraftMaster and CraftMaster commands |
+| `CinterForgeVoxel` | Assets Report (landing), Voxel editor, Blockify, all Assets commands, Terrain Atelier |
+| `CinterForgeDesignerBundle` | Named bundle; exact grants pending approval |
+| `CinterForgeDeveloperBundle` | Named bundle; exact grants pending approval |
+| `CinterForgeUltimate` | Named bundle; exact grants pending approval |
+
+Prices, bundle membership and release dates are not approved; the earlier $10 assumptions are financial-model placeholders only. Content Packs and paid Companion are separate. Stable CinterForge IDs, not Steam App IDs, determine product identity. Account/commerce comes after free Terminal acceptance. General-purpose conversion expansion follows Terminal and Companion.
+
+### Integrated WebApp and Converter (target and current gap)
+
+`cinterforge_website` owns the combined Hugo lifecycle (`./Cinter setup/build/stage/test/all web` as separate commands), consuming CinterForgeWebApp. Converter owns Conversion Queue and Asset Search; the current frontend producer is `./CC build web` from Converter. The standard `./Cinter` Converter lifecycle and automatic WebApp consumption are planned, not delivered: current tests explicitly exclude the Converter vendor artifact and sibling build. Plugins invokes only Converter `setup-databases`, `databases`, `test-databases`; it does not build the frontend or native engine. Restore integration and acceptance before exposing the workspace. Target loopback Converter service: 20340, shared RuntimeEnv, native job/progress/cancel/error plumbing. Voxel owns Assets Report, Blockify, Assets commands and Terrain Atelier. Reuse local pinned Babylon, not CDN copies. Converter must consume independently installed provider indexes rather than bundle a unified search DB. Legacy CreativeSuite output paths and native packaging still need migration. No installed app writes into developer Builds.
+
 [Back to the User Manual](01%20-%20User%20Manual.md)
 
 This reference covers application menus, generated museum entries, LAN and recent-project entries, Code-OSS commands and the separate classic 68K application.

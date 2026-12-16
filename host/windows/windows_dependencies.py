@@ -34,6 +34,8 @@ engine. No Setup manifest is marked passed without the executable checks.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import argparse
 import hashlib
 import json
@@ -83,7 +85,7 @@ def _download_msys2(builds: Path) -> Path:
     recovering provenance.  A receipt without its payload is likewise
     recovered only when the new download matches its recorded SHA-256.
     """
-    stage = builds / 'Toolchains/Windows/Downloads'
+    stage = application_root() / 'Toolchains/Windows/Downloads'
     stage.mkdir(parents=True, exist_ok=True)
     installer = stage / f'msys2-x86_64-{MSYS2_VERSION}.exe'
     receipt = stage / f'msys2-x86_64-{MSYS2_VERSION}.json'
@@ -143,6 +145,16 @@ def _verify_image(builds: Path) -> Path:
     return image_dir / (manifest['dockerfile_sha256'][:16] + '.tar')
 
 
+def _dependency_relative(path: Path, builds: Path) -> Path:
+    """Return the logical archive member for a verified managed dependency."""
+    native = application_root()
+    if path.is_relative_to(native / 'Toolchains'):
+        return path.relative_to(native)
+    if path.is_relative_to(builds):
+        return path.relative_to(builds)
+    raise RuntimeError(f'Windows dependency escapes managed roots: {path}')
+
+
 def _verify_staged_closure(builds: Path, entries: dict[str, Path]) -> dict:
     """Verify Setup's local dependency closure without packaging a running VM.
 
@@ -162,8 +174,7 @@ def _verify_staged_closure(builds: Path, entries: dict[str, Path]) -> dict:
         if entry.is_symlink():
             raise RuntimeError(f'Windows dependency root must not be a symlink: {name}: {entry}')
         root = entry.resolve()
-        if not root.is_relative_to(builds):
-            raise RuntimeError(f'Windows dependency escapes Builds: {name}: {entry}')
+        _dependency_relative(root, builds)
         if root.is_file():
             if root.stat().st_size == 0:
                 raise RuntimeError(f'Windows dependency is empty: {name}: {root}')
@@ -172,7 +183,7 @@ def _verify_staged_closure(builds: Path, entries: dict[str, Path]) -> dict:
                 raise RuntimeError(f'Windows dependency directory is empty: {name}: {root}')
         else:
             raise RuntimeError(f'Windows dependency is missing: {name}: {root}')
-        categories[name] = root.relative_to(builds).as_posix()
+        categories[name] = _dependency_relative(root, builds).as_posix()
     return {'status': 'verified-local', 'packaging': 'deferred',
             'categories': categories}
 
@@ -186,7 +197,7 @@ def _transfer_archive(builds: Path, entries: dict[str, Path], *, output: Path) -
     roots = {name: path.resolve() for name, path in entries.items()}
     files: dict[str, Path] = {}
     for name, root in roots.items():
-        if not root.is_relative_to(builds) or root.is_symlink():
+        if root.is_symlink():
             raise RuntimeError(f'{name} escapes Builds: {root}')
         if root.is_file():
             paths = (root,)
@@ -199,18 +210,17 @@ def _transfer_archive(builds: Path, entries: dict[str, Path], *, output: Path) -
             if linked_directories:
                 raise RuntimeError(f'Windows closure has unresolved directory symlinks: {linked_directories[:4]}')
         for path in paths:
-            if not path.resolve().is_relative_to(builds):
-                raise RuntimeError(f'Windows dependency references external file: {path}')
+            _dependency_relative(path.resolve(), builds)
             # Follow only symlinks that stay inside the Builds closure. ZIP
             # stores bytes, not links, so relocation cannot break them.
-            rel = path.relative_to(builds).as_posix()
+            rel = _dependency_relative(path, builds).as_posix()
             if rel in files and files[rel] != path:
                 raise RuntimeError(f'Windows dependency path collision: {rel}')
             files[rel] = path
     if not files or set(REQUIRED) - set(entries):
         raise RuntimeError('Windows dependency transfer archive missing required category')
     payload = {'schema': ZIP_SCHEMA, 'platform': 'linux/amd64-wine-cross',
-               'source': 'Builds-relative', 'categories': {n: p.relative_to(builds).as_posix()
+               'source': 'Builds-relative', 'categories': {n: _dependency_relative(p, builds).as_posix()
                                                       for n, p in roots.items()},
                'files': {rel: {'sha256': _sha(p), 'bytes': p.stat().st_size}
                          for rel, p in files.items()}}
@@ -254,7 +264,7 @@ def _mac_transfer_entries(builds: Path) -> dict[str, Path]:
     verified its image and Wine/MSYS2 work in the x86-64 t backend; neither
     c's VM state nor t's live disk is a transferable build dependency.
     """
-    mac = builds / 'Toolchains/mac'
+    mac = application_root() / 'Toolchains/mac'
     entries: dict[str, Path] = {}
     for name, rel in (
         ('MacHostEnvironment', 'env'),
@@ -295,7 +305,7 @@ def _verify_wine_runtime(cross: WindowsCrossEnvironment, *, cwd: Path) -> dict[s
     initialized = (cross.wine_prefix_initialized()
                    if hasattr(cross, 'wine_prefix_initialized') else False)
     if not initialized:
-        log_path = cwd / 'Logs/CinterForgeTerminal/windows-wineboot.log'
+        log_path = application_root() / 'Logs/CinterForgeTerminal/windows-wineboot.log'
         print(f'[WINDOWS SETUP] Wine boot diagnostic log: {log_path}', flush=True)
         with progress_step('initialize managed Wine prefix (wineboot --init)'):
             command = ['env', 'WINEDLLOVERRIDES=mscoree,mshtml=',
@@ -325,9 +335,9 @@ def ensure(builds: Path) -> dict:
         raise RuntimeError(f'Windows dependency staging requires sibling Builds directory: {builds}')
     if platform.system() not in ('Darwin', 'Linux'):
         raise RuntimeError('Windows cross-dependency staging requires a macOS or Linux host')
-    stage = builds / 'Toolchains/WindowsCross'
+    stage = application_root() / 'Toolchains/WindowsCross'
     stage.mkdir(parents=True, exist_ok=True)
-    log = builds / 'Logs/CinterForgeTerminal/windows-dependencies.json'
+    log = application_root() / 'Logs/CinterForgeTerminal/windows-dependencies.json'
     log.parent.mkdir(parents=True, exist_ok=True)
     report = {'schema': SCHEMA, 'status': 'failed', 'host': platform.system(),
               'required': list(REQUIRED), 'stages': {}, 'timestamp': time.time()}
@@ -360,7 +370,7 @@ def ensure(builds: Path) -> dict:
         if not linux_docker:
             raise RuntimeError('Windows/Linux Setup requires the accepted AMD64 Docker backend')
         linux_image = _docker_image(builds, str(linux_docker),
-                                   builds / 'Logs/CinterForgeTerminal/DevTooling-linux-image.log')
+                                   application_root() / 'Logs/CinterForgeTerminal/DevTooling-linux-image.log')
         with progress_step('verify Linux X11 and VNC display'):
             report['stages']['LinuxGUI'] = verify_guest_gui(
                 builds, guest='linux', docker=str(linux_docker), image=linux_image)

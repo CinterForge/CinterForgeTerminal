@@ -20,6 +20,8 @@ No unrelated Colima profile, user Docker engine, or Windows VM is selected.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -43,9 +45,9 @@ def require_managed_t_docker(builds: Path) -> str:
             os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'developer'):
         raise RuntimeError('Setup/Build must own the developer Builds t backend')
     # Exactly one VM state root, never an ancestor, OS cache or Steam copy.
-    root = builds / 'CFTVM/T'
+    root = application_root() / 'CFTVM/T'
     if Path(os.environ.get('COLIMA_HOME', '/__unmanaged__')).parent != root or root.is_symlink():
-        raise RuntimeError('Setup/Build Docker COLIMA_HOME is not the one Builds/CFTVM/T state')
+        raise RuntimeError('Setup/Build Docker COLIMA_HOME is not the one CinterForge/CFTVM/T state')
     expected = {
         'COLIMA_HOME': str(root / 'c'),
         'LIMA_HOME': str(root / 'l'),
@@ -88,21 +90,30 @@ def _setup_guest_rsync(builds: Path, vm, sdk: Path, environment: dict[str, str])
     """
     colima = str(sdk / 'mac/env/bin/colima')
     ssh = [colima, 'ssh', '--profile', vm.profile, '--']
+    # Colima wraps nonzero guest exit statuses (including our previous 42)
+    # as its own failure. Successful SSH must report package availability
+    # in stdout, not via a special exit code. A broken installed executable
+    # is a real error, not permission to reinstall it.
+    ready = 'CINTERFORGE_RSYNC_READY'
+    missing = 'CINTERFORGE_RSYNC_MISSING'
     probe = [*ssh, 'sh', '-c',
-             'command -v rsync >/dev/null 2>&1 && '
-             'rsync --version >/dev/null 2>&1 || exit 42']
+             'if command -v rsync >/dev/null 2>&1; then '
+             'rsync --version >/dev/null || exit $?; '
+             f'printf "%s\\n" {ready}; '
+             f'else printf "%s\\n" {missing}; fi']
 
-    def check_guest_rsync() -> int:
+    def check_guest_rsync() -> bool:
         result = subprocess.run(probe, env=environment, capture_output=True,
                                 text=True, check=False, timeout=45)
-        if result.returncode not in (0, 42):
+        status = result.stdout.strip()
+        if result.returncode != 0 or status not in (ready, missing):
             raise RuntimeError(
-                'Setup cannot check the managed t guest over SSH; '
-                'repair guest SSH before installing any packages. Detail: ' +
-                (result.stderr or result.stdout).strip()[-600:])
-        return result.returncode
+                'Setup cannot verify rsync inside the managed t guest; '
+                f'Colima exit={result.returncode}, '
+                f'stdout={result.stdout.strip()!r}, stderr={result.stderr.strip()!r}')
+        return status == ready
 
-    if check_guest_rsync() == 42:
+    if not check_guest_rsync():
         vm.progress('Setup: rsync missing in managed x86-64 t guest; installing it there')
         vm.run_checked(
             [*ssh, 'sudo', 'sh', '-c',
@@ -113,9 +124,9 @@ def _setup_guest_rsync(builds: Path, vm, sdk: Path, environment: dict[str, str])
             title='Setup provisioning required guest rsync (Ubuntu VM)',
             timeout=600,
         )
-        if check_guest_rsync() != 0:
+        if not check_guest_rsync():
             raise RuntimeError(
-                'Setup installed rsync, but the managed t guest cannot execute it; '
+                'Setup installed rsync, but it is still missing in the managed t guest; '
                 'refusing to seal an incomplete DevTools VM')
     vm.progress('PASS Setup guest rsync: executable verified inside t Ubuntu')
 
@@ -141,9 +152,9 @@ def managed_amd64_backend(builds: Path, *, setup: bool = True):
 
     builds = builds.resolve(strict=True)
     vm = CinterForgeLifecycleVM(builds)
-    sdk = builds / 'Toolchains'
+    sdk = application_root() / 'Toolchains'
     previous = {key: os.environ.get(key) for key in (
-        'CINTER_BUILDS_ROOT', 'CINTER_TERMINAL_RUNTIME_MODE',
+        'CINTER_BUILDS_ROOT', 'CINTER_TERMINAL_RUNTIME_MODE', 'CINTERFORGE_ROOT',
         'DOCKER_CONTEXT', 'DOCKER_HOST', 'DOCKER_TLS_VERIFY',
         'DOCKER_CERT_PATH', 'HOME', 'COLIMA_HOME', 'LIMA_HOME',
         'COLIMA_CACHE_HOME', 'DOCKER_CONFIG', 'XDG_CONFIG_HOME',

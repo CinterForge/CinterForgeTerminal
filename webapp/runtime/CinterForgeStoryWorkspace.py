@@ -57,7 +57,7 @@ def story_workspace_operation(workspace, operation, body):
         group, identity = body.get('group'), body.get('entity')
         if group not in ('home', 'people', 'places', 'things') or (identity is not None and (group == 'home' or not isinstance(identity, str))):
             raise ValueError('Invalid Story Website preview selection')
-        output = workspace.writable_root / 'CinterForgeTerminal/CodeOSS/StoryPreview' / hashlib.sha256(str(project).encode()).hexdigest() / 'Site'
+        output = workspace.writable_root / 'Intermediates/CinterForgeTerminal/StoryPreview' / hashlib.sha256(str(project).encode()).hexdigest() / 'Site'
         payload.update(source=str(project / selected), output=str(output), assets=str(workspace._asset_mount()) if workspace._asset_mount() else None)
     try:
         result = subprocess.run([str(launcher), '-B', '-c', _WORKER], cwd=server, env=env,

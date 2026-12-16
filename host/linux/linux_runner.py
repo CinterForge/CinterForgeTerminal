@@ -21,6 +21,8 @@ native ELF/WebView/Python tests. A missing image or source is a hard failure.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import hashlib
 from collections import deque
 import os
@@ -49,7 +51,7 @@ def stage(builds: Path, *, docker: str, logfile: Path) -> Path:
     cache = builds / 'Intermediates/CinterForgeTerminal/PythonPackages' / filename
     _download_verified(cache, filename, expected)
     image = _docker_image(builds, docker, logfile)
-    root = builds / 'Toolchains/TargetRunners/linux'
+    root = application_root() / 'Toolchains/TargetRunners/linux'
     root.mkdir(parents=True, exist_ok=True)
     executable = root / 'run'
     recipe_hash = linux_recipe_sha256()
@@ -75,7 +77,7 @@ esac
 GUEST_SCRIPT=/builds/${{BOOTSTRAP#"$BUILDS"/}}
 exec "$DOCKER" run --rm --platform linux/amd64 --network none \\
     --mount "type=bind,src={guest_builds},dst=/builds" \\
-    --workdir /builds --env HOME=/builds/Run/CinterForgeTerminal/LinuxRunner/Home \\
+    --workdir /builds --env HOME=/builds/Servers/Run/CinterForgeTerminal/LinuxRunner/Home \\
     --env WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \\
     --env LIBGL_ALWAYS_SOFTWARE=1 \\
     "$IMAGE" xvfb-run -a python3 -B "$GUEST_SCRIPT" --builds /builds --setup-local
@@ -113,7 +115,7 @@ def build_terminal(builds: Path, *, docker: str, logfile: Path) -> Path:
         'image': image,
         'linux_recipe_sha256': linux_recipe_sha256(),
         'cmake_source_sha256': hashlib.sha256((repo / 'CMakeLists.txt').read_bytes()).hexdigest(),
-        'webview': webview.relative_to(builds).as_posix(),
+        'webview': str(webview),
     }
     stamp = out / 'linux-native-inputs.json'
     if out.is_symlink():
@@ -132,7 +134,8 @@ def build_terminal(builds: Path, *, docker: str, logfile: Path) -> Path:
             '-DCPH_BUILD_APPLICATION_SHELL=ON',
             '-DCPH_ENABLE_ZEROCONF=ON', '-DCPH_BUILDS_ROOT=/builds',
             '-DFETCHCONTENT_FULLY_DISCONNECTED=ON',
-            '-DCPH_WEBVIEW_SOURCE_DIR=/builds/' + webview.relative_to(builds).as_posix()]
+            '-DCPH_TOOLCHAINS_ROOT=/toolchains',
+            '-DCPH_WEBVIEW_SOURCE_DIR=/toolchains/' + webview.relative_to(application_root() / 'Toolchains').as_posix()]
     # macOS bind mounts can expose source timestamps newer than Docker-generated
     # build.ninja, repeatedly triggering CMake until Ninja aborts (100 tries).
     # We configure explicitly above and invalidate this CMake tree when pinned
@@ -146,6 +149,7 @@ def build_terminal(builds: Path, *, docker: str, logfile: Path) -> Path:
         docker_command = [docker, 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none',
                           '--mount', f'type=bind,src={docker_bind_source(repo)},dst=/source,readonly',
                           '--mount', f'type=bind,src={docker_bind_source(builds)},dst=/builds',
+                          '--mount', f'type=bind,src={docker_bind_source(application_root() / "Toolchains")},dst=/toolchains,readonly',
                           '--workdir', '/source', image, *command]
         from host.lifecycle.setup_progress import progress_step
         tail_lines = deque(maxlen=80)
@@ -214,7 +218,7 @@ def main() -> int:
     args = parser.parse_args()
     builds = args.builds.resolve()
     stage(builds, docker=WindowsCrossEnvironment(builds)._docker_available(),
-          logfile=builds / 'Logs/CinterForgeTerminal/linux-runner.log')
+          logfile=application_root() / 'Logs/CinterForgeTerminal/linux-runner.log')
     return 0
 
 

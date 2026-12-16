@@ -1,6 +1,6 @@
 """Visible elapsed-time progress for blocking Setup/installer operations.
 
-The lifecycle already persists console output in Builds/Logs. A subprocess can
+The lifecycle already persists console output in CinterForge/Logs. A subprocess can
 legitimately buffer its output for minutes, so report time elapsed without
 changing the command, exit code, timeout, or captured diagnostic output.
 """

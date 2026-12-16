@@ -24,6 +24,8 @@ registered target runner. All evidence is written under sibling Builds.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import argparse
 import json
 import os
@@ -48,8 +50,8 @@ def target() -> tuple[str, str]:
 
 
 def msys2_root(builds: Path) -> Path:
-    """The only managed MSYS2 installation is Builds/Toolchains/Windows/MSYS2."""
-    root = builds / 'Toolchains/Windows/MSYS2'
+    """The only managed MSYS2 installation is CinterForge/Toolchains/Windows/MSYS2."""
+    root = application_root() / 'Toolchains/Windows/MSYS2'
     required = ('usr/bin/bash.exe', 'ucrt64/bin/gcc.exe',
                 'ucrt64/bin/g++.exe', 'ucrt64/bin/cmake.exe',
                 'ucrt64/bin/ninja.exe')
@@ -59,37 +61,15 @@ def msys2_root(builds: Path) -> Path:
 
 
 def stage_windows_msys2(builds: Path) -> Path:
-    """Reuse a complete preinstalled MSYS2; copy it once into shared Builds.
-
-    A full, conventional installation is easier and safer than manually
-    picking DLLs out of the UCRT64 toolchain. Never download at build time.
-    """
-    output = builds / 'Toolchains/Windows/MSYS2'
+    """Reuse or provision the single native Setup-owned MSYS2 tree."""
     try:
-        existing = msys2_root(builds)
+        return msys2_root(builds)
     except RuntimeError:
         if os.name != 'nt':
             raise
         from host.windows.windows_install import ensure
-        existing = ensure(builds)
-    if existing.is_relative_to(builds.resolve()):
-        return existing
-    if os.name != 'nt':
-        raise RuntimeError('Windows MSYS2 can only be staged on native Windows')
-    output.parent.mkdir(parents=True, exist_ok=True)
-    if output.exists():
-        raise RuntimeError(f'Incomplete Windows MSYS2 stage cannot be overwritten: {output}')
-    import tempfile
-    with tempfile.TemporaryDirectory(prefix='MSYS2-', dir=output.parent) as td:
-        candidate = Path(td) / 'MSYS2'
-        print(f'[MSYS2] staging existing full installation {existing} -> {output}', flush=True)
-        shutil.copytree(existing, candidate, symlinks=False)
-        candidate.rename(output)
-    if not all((output / name).is_file() for name in (
-        'usr/bin/bash.exe', 'usr/bin/cygpath.exe', 'ucrt64/bin/gcc.exe',
-        'ucrt64/bin/g++.exe', 'ucrt64/bin/cmake.exe', 'ucrt64/bin/ninja.exe')):
-        raise RuntimeError(f'MSYS2 copy is not a self-contained UCRT64 toolchain: {output}')
-    return output
+        ensure(builds)
+        return msys2_root(builds)
 
 
 def msys2_env(root: Path) -> dict[str, str]:
@@ -123,11 +103,11 @@ def probe_local(builds: Path, *, require_cross: bool = False) -> dict:
     if builds.name != 'Builds' or not builds.is_dir():
         raise RuntimeError(f'Toolchain evidence requires sibling Builds: {builds}')
     system, arch = target()
-    work = builds / 'Run/CinterForgeTerminal' / system / 'working-directory'
+    work = builds / 'Servers/Run/CinterForgeTerminal' / system / 'working-directory'
     work.mkdir(parents=True, exist_ok=True)
     marker = work / 'acceptance-marker.txt'
     marker.write_text('CinterForgeTerminal native terminal directory listing\n', encoding='utf-8')
-    logdir = builds / 'Logs/CinterForgeTerminal'
+    logdir = application_root() / 'Logs/CinterForgeTerminal'
     logdir.mkdir(parents=True, exist_ok=True)
     report = {'schema': SCHEMA, 'platform': system, 'arch': arch, 'status': 'failed',
               'working_directory': str(work), 'tools': {}, 'missing': [],
@@ -147,10 +127,10 @@ def probe_local(builds: Path, *, require_cross: bool = False) -> dict:
                      'python': [str(root / 'ucrt64/bin/python.exe'), '--version'],
                      'node': [str(root / 'ucrt64/bin/node.exe'), '--version']}
             report['msys2_root'] = str(root)
-            report['offline_toolchain_staged'] = root.is_relative_to(builds)
+            report['offline_toolchain_staged'] = root == (application_root() / 'Toolchains/Windows/MSYS2').resolve()
             # No success receipt for an external machine-wide MSYS2 installation.
             if not report['offline_toolchain_staged']:
-                report['missing'].append('Offline Windows MSYS2 closure is not staged inside Builds')
+                report['missing'].append('Offline Windows MSYS2 closure is not installed in native Toolchains')
         except RuntimeError as exc:
             report['missing'].append(str(exc))
             env = dict(os.environ)
@@ -161,7 +141,7 @@ def probe_local(builds: Path, *, require_cross: bool = False) -> dict:
         # The Mac toolchain is provisioned exclusively by Setup in sibling
         # Builds. Resolve it directly so a new Build process does not require
         # Homebrew/system installs or an inherited Setup-only PATH.
-        managed_mac_bin = builds / 'Toolchains/mac/env/bin'
+        managed_mac_bin = application_root() / 'Toolchains/mac/env/bin'
         bash = shutil.which('bash') or '/bin/bash'
         cc = shutil.which('clang' if system == 'mac' else 'gcc') or ('clang' if system == 'mac' else 'gcc')
         cxx = shutil.which('clang++' if system == 'mac' else 'g++') or ('clang++' if system == 'mac' else 'g++')

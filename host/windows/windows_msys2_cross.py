@@ -29,6 +29,8 @@ Windows installers.  Native Windows acceptance remains a separate gate.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import hashlib
 import io
 import json
@@ -263,7 +265,7 @@ def _unpack_ucrt(cross, builds: Path, root: Path, archives: list[Path]) -> None:
 
 
 def ensure(builds: Path, cross, base: Path) -> Path:
-    root = builds / 'Toolchains/Windows/MSYS2'
+    root = application_root() / 'Toolchains/Windows/MSYS2'
     manifest = root / 'closure.json'
     required = [root / name for name in (
         *REQUIRED, 'usr/bin/winpty.exe',

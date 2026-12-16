@@ -253,7 +253,10 @@ def _guest_name(kind: str) -> str:
 
 def _guest_host_binds(sdk: Path, kind: str, workspace: Path | None) -> list[str]:
     """All accessible Mac drives, not a sandbox/allowlist; stable startup cwd."""
-    binds = ['--mount', 'type=bind,src=/host/mac,dst=/host/mac']
+    from webapp.runtime.CinterForgePaths import application_root
+    product = application_root(create=True)
+    binds = ['--mount', 'type=bind,src=/host/mac,dst=/host/mac',
+             '--mount', 'type=bind,src=/host/mac' + str(product) + ',dst=/run/cinterforge']
     mounts = _mac_host_mounts()
     for _, guest in mounts[1:]:
         binds += ['--mount', 'type=bind,src=' + guest + ',dst=' + guest]
@@ -324,7 +327,7 @@ def _start_guest_locked(sdk: Path, env: dict[str, str], docker: str,
                 raise RuntimeError(str(error) + '; ' + evidence) from error
             return
         _stop_owned_guests_locked_one(docker, env, name)
-    environment = ['-e', 'MSYSTEM=UCRT64', '-e', 'CHERE_INVOKING=1',
+    environment = ['-e', 'CINTERFORGE_ROOT=/run/cinterforge', '-e', 'MSYSTEM=UCRT64', '-e', 'CHERE_INVOKING=1',
                    '-e', 'HOME=/tmp', '-e', 'TMPDIR=/tmp', '-e', 'TMP=/tmp', '-e', 'TEMP=/tmp']
     # Both loopback VNC endpoints belong to ONE persistent guest container.
     # Setup includes GUI dependencies; the two displays remain independent.
@@ -402,7 +405,7 @@ def _guest_verification_probe(docker: str, env: dict[str, str], name: str,
 
     A Docker exec may provide no stdout while Wine initializes. Never mistake
     that silence for a successful guest; report the exact layer and exit code.
-    The lifecycle console already persists these messages under Builds/Logs.
+    The lifecycle console already persists these messages under CinterForge/Logs.
     """
     started = time.monotonic()
     completed = threading.Event()
@@ -485,7 +488,7 @@ def _launcher_guest_env(kind: str) -> list[str]:
         # Match the guest's existing MSYS2 Bash environment and prefix, not
         # the separate builder-only Wine PREFIX or a second Windows image.
         result += ['-e', 'HOME=/tmp', '-e', 'WINEPREFIX=/tmp/.wine',
-                   '-e', 'CINTER_WINE_GUEST=1']
+                   '-e', 'CINTER_WINE_GUEST=1', '-e', r'CINTERFORGE_ROOT=Z:\run\cinterforge']
     return result
 
 def _verify_guest_vnc(docker: str, env: dict[str, str], kind: str, name: str) -> None:

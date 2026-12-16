@@ -6,6 +6,8 @@ clones, downloads or rebuilds an absent CraftMaster repository.
 """
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import hashlib
 import json
 import os
@@ -90,7 +92,7 @@ def _craftmaster_channel() -> str:
 def _publication_receipt(builds: Path, target: str) -> Path:
     if target not in TARGETS:
         raise ValueError('Unknown CraftMaster target: ' + target)
-    return builds / 'CinterForgeCraftMaster/Setup/Published' / (target + '.json')
+    return builds / 'Applications/CinterForgeCraftMaster/Setup/Published' / (target + '.json')
 
 
 def _publication_entry(doc: dict, target: str, channel: str) -> dict:
@@ -123,7 +125,7 @@ def _published_stage(builds: Path, target: str) -> Path:
     if doc.get('schema') != 'cinterforge.terminal.craftmaster.publication.v1':
         raise RuntimeError('Invalid CraftMaster publication receipt')
     entry = _publication_entry(doc.get('distribution'), target, channel)
-    stage = staged_craftmaster(builds, target, candidate=builds / 'CinterForgeCraftMaster/Stage' / target)
+    stage = staged_craftmaster(builds, target, candidate=builds / 'Applications/CinterForgeCraftMaster/Stage' / target)
     manifest = stage / 'manifest.json'
     if (_digest(manifest) != doc.get('stage_sha256') or
             json.loads(manifest.read_text('utf-8')).get('version') != entry['version']):
@@ -214,7 +216,7 @@ def acquire_published_craftmaster(builds: Path, targets: tuple[str, ...]) -> Non
                 continue
         except (OSError, ValueError, TypeError, KeyError, RuntimeError):
             pass
-        stage = builds / 'CinterForgeCraftMaster/Stage' / target
+        stage = builds / 'Applications/CinterForgeCraftMaster/Stage' / target
         if any(path.is_symlink() for path in (builds, stage, stage.parent, stage.parent.parent, receipt, receipt.parent, receipt.parent.parent)):
             raise RuntimeError('Unsafe CraftMaster output or publication receipt')
         stage.parent.mkdir(parents=True, exist_ok=True)
@@ -316,7 +318,8 @@ def craftmaster_source_identity(builds: Path, *, setup: bool = False) -> dict[st
         identities[name] = ('local:' + str(target.resolve()) if setup else
                             'local:' + _local_source_fingerprint(target))
         if setup and name == 'cinterforge-craftmaster':
-            for relative in ('data/CinterForgeBedrockAccess.py', 'data/CinterForgeLifecycleBedrock.py', 'data/CinterForgeJava.py'):
+            for relative in ('data/CinterForgeBedrockAccess.py', 'data/CinterForgeLifecycleBedrock.py',
+                             'data/CinterForgeJava.py', 'lifecycle/application_paths.py'):
                 identities[name] += ':' + _digest(target / relative)
     return identities
 
@@ -438,6 +441,10 @@ def _host_environment(builds: Path) -> dict[str, str]:
 SERVER_TEST_NAME = 'CinterForge TestGrounds'
 
 
+def server_acceptance_root(builds: Path) -> Path:
+    return builds / 'CraftMaster/Acceptance/CinterForgeTerminal'
+
+
 def _world_artifacts(builds: Path):
     # Delegate package validation and installation to the owning CraftMaster
     # implementation; never implement a second world generator or converter.
@@ -452,7 +459,7 @@ def _world_artifacts(builds: Path):
 
 def server_test_fixture(builds: Path) -> tuple[Path, dict]:
     """Verify the one immutable Setup snapshot; Test never downloads or generates."""
-    root = builds / 'Acceptance/CinterForgeTerminal/TestGrounds'
+    root = server_acceptance_root(builds) / 'TestGrounds'
     path = root / 'fixture.json'
     if root.is_symlink() or root.resolve() != root.absolute() or path.is_symlink() or not path.is_file():
         raise RuntimeError('Server test fixture missing; run ./Cinter setup testgrounds: ' + str(path))
@@ -500,7 +507,7 @@ def prepare_server_test_fixture(builds: Path, *, require_native: bool = False) -
                                                 entry, 'beta', report=lambda line: print(line, flush=True))
             print('[SERVER FIXTURE] Reusing verified ' + str(root) + ' (' + provenance + ')', flush=True)
             return
-    root = builds / 'Acceptance/CinterForgeTerminal/TestGrounds'
+    root = server_acceptance_root(builds) / 'TestGrounds'
     if root.is_symlink() or root.resolve() != root.absolute() or (root.exists() and not root.is_dir()):
         raise RuntimeError('Unsafe server fixture destination: ' + str(root))
     root.parent.mkdir(parents=True, exist_ok=True)
@@ -566,7 +573,7 @@ def setup_receipts_present(builds: Path, targets: tuple[str, ...]) -> bool:
                 _published_stage(builds, target)
             owner = craftmaster_bedrock_module(builds, 'CinterForgeJava')
             cm = owner.provider(_published_data(builds))
-            root = builds / 'CinterForgeCraftMaster/Server/Java'
+            root = builds / 'Applications/CinterForgeCraftMaster/Server/Java'
             for target in targets:
                 owner.ensure_runtime(root, cm, target=target,
                                      arch=owner.native_target()[1] if target == 'mac' else 'x64',
@@ -580,7 +587,7 @@ def setup_receipts_present(builds: Path, targets: tuple[str, ...]) -> bool:
             return False
         owner = craftmaster_bedrock_module(builds, 'CinterForgeJava')
         cm = owner.provider(source / 'lifecycle', staged=False)
-        root = builds / 'CinterForgeCraftMaster/Server/Java'
+        root = builds / 'Applications/CinterForgeCraftMaster/Server/Java'
         if not cm.java_eula_accepted(root):
             return False
         for target in targets:
@@ -619,7 +626,7 @@ def _prepare_guest_cmake_generator(builds: Path, target: str) -> None:
     target's disposable CMake intermediates are invalidated, never sources,
     build receipts, staged assets or any other platform's generated files.
     """
-    root = builds / 'CinterForgeCraftMaster' / 'Intermediates' / target
+    root = builds / 'Applications/CinterForgeCraftMaster' / 'Intermediates' / target
     if root.is_symlink():
         raise RuntimeError('Refusing symlinked CraftMaster CMake tree: ' + str(root))
     if not root.is_dir():
@@ -691,6 +698,7 @@ def _guest_lifecycle(builds: Path, action: str, target: str, *, docker: str | No
               ('--mount', f'type=bind,src={docker_bind_source(leveldb)},dst=/leveldb,readonly'),
               ('--mount', f'type=bind,src={docker_bind_source(server)},dst=/CinterForgeServer,readonly'),
               ('--mount', f'type=bind,src={docker_bind_source(builds)},dst=/builds'),
+              ('--mount', f'type=bind,src={docker_bind_source(application_root(create=True))},dst=/run/cinterforge'),
               ('--mount', f'type=bind,src={docker_bind_source(shared)},dst=/craftmaster-reference')]
     # The configured shared Assets library may be outside Builds. The guest
     # must consume the same distribution, not an older default Assets tree.
@@ -726,6 +734,7 @@ def _guest_lifecycle(builds: Path, action: str, target: str, *, docker: str | No
     def target_path(path):
         return 'Z:' + path.replace('/', '\\') if wine_test else path
     cmd.extend(['--workdir', '/craftmaster', '--env', 'CINTER_BUILDS_ROOT=' + target_path('/builds'),
+                '--env', 'CINTERFORGE_ROOT=' + target_path('/run/cinterforge'),
                 '--env', 'CINTER_LEVELDB_SOURCE=' + target_path('/leveldb'),
                 '--env', 'PYTHONUNBUFFERED=1', '--env', 'PYTHONDONTWRITEBYTECODE=1',
                 '--env', 'CINTER_CRAFTMASTER_SKIP_WORLD_SETUP=1',
@@ -760,7 +769,7 @@ def _guest_lifecycle(builds: Path, action: str, target: str, *, docker: str | No
         cmd.extend(['--env', 'CMAKE_GENERATOR=Ninja'])
     if target == 'win' and not wine_test:
         from host.lifecycle.webview import TAG
-        toolchain = ('/builds/Toolchains/WebView/' + TAG +
+        toolchain = ('/run/cinterforge/Toolchains/WebView/' + TAG +
                      '/source/cmake/toolchains/x86_64-w64-mingw32.cmake')
         cmd.extend(['--env', 'CINTER_CRAFTMASTER_WIN_CMAKE_TOOLCHAIN_FILE=' + toolchain])
     if hasattr(os, 'getuid'):
@@ -826,7 +835,7 @@ def setup_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
         if targets:
             owner = craftmaster_bedrock_module(builds, 'CinterForgeJava')
             cm = owner.provider(_published_data(builds))
-            root = builds / 'CinterForgeCraftMaster/Server/Java'
+            root = builds / 'Applications/CinterForgeCraftMaster/Server/Java'
             cm.require_java_eula(root)
             if 'mac' in targets:
                 cm.setup_mac_jdk(builds, print)
@@ -856,7 +865,7 @@ def setup_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
         owner = craftmaster_bedrock_module(builds, 'CinterForgeJava')
         source, _ = _source_roots(builds)
         cm = owner.provider(source / 'lifecycle', staged=False)
-        root = builds / 'CinterForgeCraftMaster/Server/Java'
+        root = builds / 'Applications/CinterForgeCraftMaster/Server/Java'
         cm.require_java_eula(root)
         cache = _host_saves_root(builds) / 'CinterForge/ReferenceData/Java' / cm.JAVA_VERSION
         cached = cache / f'minecraft_server_{cm.JAVA_VERSION}.jar'
@@ -888,7 +897,7 @@ def build_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
                 _build_windows_runtime(builds)
             print('[CRAFTMASTER BUILD] Using verified published ' + target + ': ' + str(stage), flush=True)
         return
-    owner_root = builds / 'CinterForgeCraftMaster'
+    owner_root = builds / 'Applications/CinterForgeCraftMaster'
     for target in targets:
         if target not in TARGETS:
             raise ValueError('Unknown CraftMaster target: ' + target)
@@ -937,7 +946,7 @@ def build_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
         # been restaged. Refuse to package a stale native dependency; the owner
         # remains responsible for compiling it, and Stage remains copy-only.
         server_manifest = Path(os.environ.get('CINTERFORGE_SERVER_SDK_ROOT') or
-                               builds/'CinterForgeServer/ServerSDK/Stage/ServerSDK')/'Manifest.json'
+                               builds/'Applications/CinterForgeServer/ServerSDK/Stage/ServerSDK')/'Manifest.json'
         for member, manifest_path in (
                 ('Projects/RuntimeSDK/Manifest.json', runtime_manifest),
                 ('ServerSDK/Manifest.json', server_manifest)):
@@ -961,7 +970,7 @@ def staged_craftmaster(builds: Path, target: str, *, candidate: Path | None = No
         raise ValueError('Unsupported CraftMaster target: ' + target)
     if candidate is None and not _local_craftmaster(builds):
         return _published_stage(builds, target)
-    candidates = (candidate if candidate is not None else builds / 'CinterForgeCraftMaster/Stage' / target,)
+    candidates = (candidate if candidate is not None else builds / 'Applications/CinterForgeCraftMaster/Stage' / target,)
     problems = []
     for root in candidates:
         if not root.is_dir() or root.is_symlink() or root.resolve() != root.absolute():
@@ -977,7 +986,7 @@ def staged_craftmaster(builds: Path, target: str, *, candidate: Path | None = No
             files = manifest.get('files')
             if not isinstance(files, dict) or not files:
                 raise RuntimeError('Stage has no file inventory')
-            if not {'data/management.py', 'data/lifecycle/driver.py', 'data/lifecycle/__init__.py', 'data/world_artifacts.py', 'data/minecraft_data.py', 'data/java_server.py', 'data/CinterForgeJava.py', 'data/JavaGenerate.mcfunction', 'data/ResourcesNew.json', 'data/AuxValueToBlockStateMap.md',
+            if not {'data/management.py', 'data/lifecycle/driver.py', 'data/lifecycle/application_paths.py', 'data/lifecycle/__init__.py', 'data/world_artifacts.py', 'data/minecraft_data.py', 'data/java_server.py', 'data/CinterForgeJava.py', 'data/JavaGenerate.mcfunction', 'data/ResourcesNew.json', 'data/AuxValueToBlockStateMap.md',
                     'data/IntrinsicBlockStatesList.md', 'data/BlockStateAndTraitListings.md',
                     'data/CinterForgeBedrockAccess.py', 'data/CinterForgeBedrockProperties.py', 'data/CinterForgeLifecycleBedrock.py',
                     'data/bedrock_status_bridge/manifest.json', 'data/bedrock_status_bridge/scripts/main.js',
@@ -1049,7 +1058,7 @@ def craftmaster_stage_files(root: Path, files: dict | None = None) -> dict[str, 
 
 def _windows_runtime_root(builds: Path) -> Path:
     # Build-generated files belong to Terminal, never to CraftMaster's verified Stage.
-    return builds / 'CinterForgeTerminal/Dependencies/CraftMaster/win'
+    return builds / 'Applications/CinterForgeTerminal/Dependencies/CraftMaster/win'
 
 
 def _build_windows_runtime(builds: Path) -> None:
@@ -1164,6 +1173,17 @@ def craftmaster_minecraft_files(data: Path) -> dict[str, Path]:
     declared = json.loads((data.parent / 'manifest.json').read_text('utf-8'))['files']
     files = {'runtime/' + name: data / name for name in (
         'CinterForgeBedrockAccess.py', 'CinterForgeBedrockProperties.py')}
+    consent = 'data/lifecycle/application_paths.py'
+    if consent not in declared:
+        raise RuntimeError('CraftMaster Stage lacks shared Bedrock consent policy')
+    policy = craftmaster_stage_files(data.parent, {consent: declared[consent]})[consent]
+    if _digest(policy) != declared[consent]:
+        raise RuntimeError('CraftMaster Stage Bedrock consent policy checksum mismatch')
+    if not any(isinstance(node, ast.ClassDef) and node.name == 'BedrockConsent'
+               for node in ast.parse(policy.read_bytes()).body):
+        raise RuntimeError('CraftMaster Stage has obsolete Bedrock consent policy; '
+                           'rebuild or install an updated CraftMaster package')
+    files['runtime/CinterForgeBedrockConsent.py'] = policy
     for pack in ('bedrock_status_bridge', 'bedrock_terminal_resources', 'bedrock_testgrounds'):
         if not (data / pack / 'manifest.json').is_file():
             raise RuntimeError('CraftMaster Stage missing ' + pack)
@@ -1227,7 +1247,7 @@ def verify_embedded_craftmaster(app_root: Path, target: str) -> Path:
     if 'bin/' + binary_name not in files or not binary.is_file():
         raise RuntimeError('Installed CraftMaster native CLI missing')
     if not all('data/' + data in files for data in
-               ('management.py', 'lifecycle/driver.py', 'lifecycle/__init__.py', 'Resources.json', 'Contours.json', 'MCTemplate.mcworld',
+               ('management.py', 'lifecycle/driver.py', 'lifecycle/application_paths.py', 'lifecycle/__init__.py', 'Resources.json', 'Contours.json', 'MCTemplate.mcworld',
                 'world-template.htm', 'zoomify-viewer.min.js', 'CinterForgeAtlas.js', 'TownNames.json', 'preview.py', 'world_artifacts.py',
                 'AuxValueToBlockStateMap.md', 'IntrinsicBlockStatesList.md', 'BlockStateAndTraitListings.md',
                 'ResourcesNew.json', 'minecraft_data.py', 'java_server.py', 'JavaGenerate.mcfunction')):
@@ -1255,7 +1275,7 @@ def verify_current_embedded_dependencies(builds: Path, app_root: Path, target: s
     installed_manifest = json.loads((base / 'CinterForgeCraftMaster' / target / 'manifest.json').read_text('utf-8'))
     expected, actual = owner_manifest['files'], installed_manifest['files']
     if _local_craftmaster(builds):
-        build = json.loads((builds / 'CinterForgeCraftMaster/Build' / target / 'receipt.json').read_text('utf-8'))
+        build = json.loads((builds / 'Applications/CinterForgeCraftMaster/Build' / target / 'receipt.json').read_text('utf-8'))
         if (owner_manifest.get('build_sha256') != build['sha256'] or
                 {k:v for k,v in expected.items() if k.startswith('data/')} != {'data/' + k:v for k,v in build['resources'].items()}):
             raise RuntimeError('CraftMaster owner Stage differs from current Build; run CraftMaster all ' + target)

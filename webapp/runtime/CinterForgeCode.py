@@ -17,6 +17,8 @@ when requested. The existing authenticated /host/code-workspace route remains
 in the main service. No Code-OSS editor fork or new path authorization exists.
 """
 from __future__ import annotations
+
+from runtime.CinterForgePaths import application_root
 import base64
 import json
 import os
@@ -72,7 +74,7 @@ class _RivePreview:
         self.reader = None
         self.timer = None
         self.responses = queue.Queue()
-        scratch = root / 'CinterForgeTerminal/CodeOSS'
+        scratch = root / 'Intermediates/CinterForgeTerminal/DialoguePreview'
         scratch.mkdir(parents=True, exist_ok=True)
         try:
             with tempfile.TemporaryDirectory(prefix='DialoguePreview-', dir=scratch) as folder:
@@ -147,7 +149,7 @@ class CinterForgeCodeWorkspace:
     Multi-root .code-workspace files expose each named folder below the virtual
     root, using the existing Code-OSS filesystem provider. Only explicit
     workspace selections can change the roots; file operations stay inside them.
-    State belongs to the developer Builds or installed TerminalState tree.
+    State belongs to the developer Builds or installed CinterForge root.
     """
 
     MAX_FILE_BYTES = 8 * 1024 * 1024
@@ -170,7 +172,7 @@ class CinterForgeCodeWorkspace:
         self.rive_previews = {}
         self.html_previews = {}
         self.rive_generation = 0
-        self.state_file = writable_root / 'CinterForgeTerminal/CodeOSS/workspace.json'
+        self.state_file = writable_root / 'Settings/Terminal/workspace.json'
         self.home = self._user_home()
         default = self.home / 'Source'
         if not default.is_dir():
@@ -190,7 +192,7 @@ class CinterForgeCodeWorkspace:
         self.kind = 'folder'
         self.theme = 'dark'
         self.roots = [(default.name or 'Home', default)]
-        # The Host attaches its existing Builds/Steam Logs directory after startup.
+        # The Host attaches its existing root Logs directory after startup.
         # Logs are readable/revealable without adding them to the editor workspace.
         self.host_log_roots = []
         self.revision = 0
@@ -1100,13 +1102,15 @@ class CinterForgeCodeWorkspace:
         # The authorized project path and installed compiler/cache storage are
         # independent. A selected Projects folder is not a Builds root.
         storage = self.writable_root
-        log_root = self.writable_root / 'Run/CinterForgeTerminal/IFBuild'
+        log_root = application_root() / 'Logs/CinterForgeTerminal/Stories'
         log_root.mkdir(parents=True, exist_ok=True)
         job = {'id': uuid.uuid4().hex, 'story': _if_project_command(project.name), 'state': 'running',
                'error': '', 'process': None, 'cancelled': False, 'project': project,
                'bound_world': self.world_bindings.get(str(project))}
-        job['log'] = log_root / (job['id'] + '.log')
-        job['log'].touch(exist_ok=False)
+        job['log'] = log_root / 'build.log'
+        if any(path.is_symlink() for path in (job['log'], *job['log'].parents)):
+            raise RuntimeError('Unsafe Story log path: ' + str(job['log']))
+        job['log'].write_text('', encoding='utf-8')
         self.build_job = job
 
         def run():
@@ -1167,12 +1171,14 @@ class CinterForgeCodeWorkspace:
             raise RuntimeError('A Story operation is already running')
         if not unpublish and not (project/'Site/site-manifest.json').is_file():
             raise ValueError('Build the Story before publishing')
-        log_root = self.writable_root / 'Run/CinterForgeTerminal/IFBuild'
+        log_root = application_root() / 'Logs/CinterForgeTerminal/Stories'
         log_root.mkdir(parents=True, exist_ok=True)
         job = {'id': uuid.uuid4().hex, 'story': project.name, 'state': 'running',
                'kind': 'unpublish' if unpublish else 'publish', 'error': '', 'process': None, 'cancelled': False, 'project': project}
-        job['log'] = log_root / (job['id'] + '.log')
-        job['log'].touch(exist_ok=False)
+        job['log'] = log_root / ('unpublish.log' if unpublish else 'publish.log')
+        if any(path.is_symlink() for path in (job['log'], *job['log'].parents)):
+            raise RuntimeError('Unsafe Story log path: ' + str(job['log']))
+        job['log'].write_text('', encoding='utf-8')
         self.build_job = job
 
         def run():

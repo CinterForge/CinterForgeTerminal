@@ -22,6 +22,8 @@ Microsoft WebView2 registry version is not present after installation.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import hashlib
 import json
 from pathlib import Path
@@ -50,7 +52,7 @@ def _hash(path: Path) -> str:
 
 
 def _install_archive(builds: Path) -> tuple[Path, str]:
-    stage = builds / 'Toolchains/WindowsCross/WebView2Runtime'
+    stage = application_root() / 'Toolchains/WindowsCross/WebView2Runtime'
     stage.mkdir(parents=True, exist_ok=True)
     installer = stage / 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
     manifest = stage / 'manifest.json'
@@ -102,7 +104,7 @@ def ensure(builds: Path, executor, log) -> dict:
     """Select verified fixed browser under Wine; the JS callback proves launch."""
     from host.windows.windows_fixed_runtime import verify, VERSION
     browser = verify(builds)
-    work = builds / 'Run/CinterForgeTerminal/WindowsCross/WebView2Setup'
+    work = builds / 'Servers/Run/CinterForgeTerminal/WindowsCross/WebView2Setup'
     work.mkdir(parents=True, exist_ok=True)
     convert = executor.execute(['winepath', '-w', executor.path(browser)],
                                cwd=work, timeout=90)

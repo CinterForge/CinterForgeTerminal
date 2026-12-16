@@ -1,5 +1,33 @@
 # Architecture
 
+**Plan checkpoint: December 16, 2026 (Drop 83 delivered; Drop 84 unfinished).** The target contracts below supersede conflicting older design text. They are not release certification. Current native evidence: Terminal compiled on macOS; Stories published; Plugins built, staged and tested before R2 publication failed; Assets sync conflict, UCReg separation, end-to-end Plugins publication and installed Terminal launch remain open. Do not publish or expose unfinished features as available.
+
+### Product ownership and packaging (current plan)
+
+Free CinterForge Terminal includes IF/retro games, Computer Museum, Collection, Cinter (built-in Pleias) and baseline Forge. Permanent Desktop workspaces: Terminal (default), Collection, Forge, Cinter and Registry where configured; dynamic native sessions remain. Registry discovery is distinct from Identifire recognition. Paid workspaces require installation and entitlement; paid unentitled commands hidden, entitled uninstalled and free uninstalled commands visible disabled, installed authorized commands enabled. Catalog lists every product, including Coming Soon. No fabricated purchases or entitlements. Commercial Installer Cards enable bundled software without a second payload Card.
+
+| SKU ID | Scope |
+|---|---|
+| `CinterForgeCode` | IDE with embedded Terminal |
+| `CinterForgeConverter` | Conversion Queue (landing), Asset Search, shared native conversion engine |
+| `CinterForgePublisher` | CraftMaster and CraftMaster commands |
+| `CinterForgeVoxel` | Assets Report (landing), Voxel editor, Blockify, all Assets commands, Terrain Atelier |
+| `CinterForgeDesignerBundle` | Named bundle; exact grants pending approval |
+| `CinterForgeDeveloperBundle` | Named bundle; exact grants pending approval |
+| `CinterForgeUltimate` | Named bundle; exact grants pending approval |
+
+Prices, bundle membership and release dates are not approved; the earlier $10 assumptions are financial-model placeholders only. Content Packs and paid Companion are separate. Stable CinterForge IDs, not Steam App IDs, determine product identity. Account/commerce comes after free Terminal acceptance. General-purpose conversion expansion follows Terminal and Companion.
+
+### Identity and installed storage (target)
+
+Native CinterForge root owns Projects, Assets, Cards, Catalog, PlugIns, Settings, Toolchains, Intermediates and Logs; the personal CinterForge Card is beside Projects. Immutable six-character CinterForge ID is the account key; Publisher Code is the active six-character code for new UCIs, initially equal to the ID. CinterForge Card profile editing is free. First custom Publisher Code free, subsequent new codes paid; switching owned codes free and historical attribution preserved. Progressive federated sign-in (Microsoft, Steam, Apple, Google, Discord); offline local startup permitted. Collection authority is user-selected local, personal CraftMaster server or personal R2. UCReg global discovery is separate from personal Collection and entitlements. Hosted account/Stripe fulfillment, signed webhooks, real SKU grants and linked identity acceptance remain unfinished; do not require them for free startup.
+
+### Integrated WebApp and Converter (target and current gap)
+
+`cinterforge_website` owns the combined Hugo lifecycle (`./Cinter setup/build/stage/test/all web` as separate commands), consuming CinterForgeWebApp. Converter owns Conversion Queue and Asset Search; the current frontend producer is `./CC build web` from Converter. The standard `./Cinter` Converter lifecycle and automatic WebApp consumption are planned, not delivered: current tests explicitly exclude the Converter vendor artifact and sibling build. Plugins invokes only Converter `setup-databases`, `databases`, `test-databases`; it does not build the frontend or native engine. Restore integration and acceptance before exposing the workspace. Target loopback Converter service: 20340, shared RuntimeEnv, native job/progress/cancel/error plumbing. Voxel owns Assets Report, Blockify, Assets commands and Terrain Atelier. Reuse local pinned Babylon, not CDN copies. Converter must consume independently installed provider indexes rather than bundle a unified search DB. Legacy CreativeSuite output paths and native packaging still need migration. No installed app writes into developer Builds.
+
+Current assigned ports: Terminal 20300, Linux desktop HTTP 20301, Windows desktop HTTP 20302, Terminal WS 20303, CraftMaster 20330, Converter target 20340, WebApp 20380. Older port lists are historical.
+
 CinterForge Terminal is **one native product with existing Session tabs**, typed game commands, a Code-OSS workbench, and a reusable cross-platform native Host. A game is launched from a normal shell Session by its registered name, without a separate Game-mode menu. Platform Bash and development work also have Code-OSS integrated terminals.
 
 ```mermaid
@@ -142,7 +170,7 @@ Interactive fiction runs in the staged JavaScript Z-machine with externally acqu
 
 When **CinterForgeTerminal** is the loaded folder/workspace, Code-OSS recognizes that repository through its verified root/manifest and exposes the repository's **real `./Cinter` lifecycle** in its integrated terminals: inspect/status, Setup, Build, Stage, Test, `all all`, explicit Publish, and fetch as supported. On a macOS producer, the lifecycle can produce all **three native targets** and the unified DevTools release. `./Cinter all all` never implicitly publishes. The editor, workspace and installed Terminal use the same staged Host/CLI contracts; they do not fork a second implementation of build operations.
 
-The `devtools install <path/to/source>` / `update|uninstall|version|help|report` command family is available in developer integrated terminals. The user-authorized install displays the determined workspace `Builds` folder, creates it if absent, and stages the unified SDK directly into canonical Builds toolchain paths. Runtime guest state remains disposable and separate from the SDK. It manages the optional verified **single unified three-platform** DevTools distribution. `report` produces a Markdown toolchain and version report under `Builds/Logs`, and can be opened in Code-OSS. General Bash/PowerShell, compilers, debuggers and `./Cinter` commands belong to the native Mac Bash Session or real Code-OSS integrated shells, not to JOSHUA's game input. Mac, Windows and Linux Launchers are closed by default and created on demand; one per platform, sharing a lightweight guest graphical session (Windows via Wine), not KDE. Each Launcher has one CinterForge Terminal icon and its own replaceable background PNG. The icon launches only the matching verified Steam Stage: macOS `.app` outside the WebView, Linux `Terminal.sh` inside the Linux guest, Windows `Terminal.cmd` under Wine inside the Windows guest. No additional app catalog or launcher mode badge is shown. Graphical applications launched from Code-OSS Bash or Debug use their platform Launcher display.
+The `devtools install <path/to/source>` / `update|uninstall|version|help|report` command family is available in developer integrated terminals. The user-authorized install displays the determined workspace `Builds` folder, creates it if absent, and stages the unified SDK directly into canonical Builds toolchain paths. Runtime guest state remains disposable and separate from the SDK. It manages the optional verified **single unified three-platform** DevTools distribution. `report` produces a Markdown toolchain and version report under `CinterForge/Logs`, and can be opened in Code-OSS. General Bash/PowerShell, compilers, debuggers and `./Cinter` commands belong to the native Mac Bash Session or real Code-OSS integrated shells, not to JOSHUA's game input. Mac, Windows and Linux Launchers are closed by default and created on demand; one per platform, sharing a lightweight guest graphical session (Windows via Wine), not KDE. Each Launcher has one CinterForge Terminal icon and its own replaceable background PNG. The icon launches only the matching verified installed Stage: macOS `.app` outside the WebView, Linux `Terminal.sh` inside the Linux guest, Windows `Terminal.cmd` under Wine inside the Windows guest. No additional app catalog or launcher mode badge is shown. Graphical applications launched from Code-OSS Bash or Debug use their platform Launcher display.
 
 ## Native application shell and reusable Host
 
@@ -162,7 +190,7 @@ Native WebView inspectors use the real browser-engine debugging support, with na
 
 Bedrock is a normal user-requested game service: the official Bedrock Dedicated Server is installed only after explicit EULA acceptance. On macOS, it runs in the existing signed LinuxKit/Rosetta runtime with an unprivileged host LAN relay forwarding supported game and discovery ports. This does not provide a bridged guest IP and does not require the restricted `com.apple.vm.networking` entitlement. `bedrock` inventories installed Bedrock saves and Java Minecraft saves through the bundled native CraftMaster CLI; a selected Java world is converted and installed only when necessary, and `bedrock <world>` opens a dedicated **Bedrock** Session tab that owns the server process and two-way PTY, leaving the requesting Session unchanged. The existing Bedrock manager still owns world selection, publication downloads, and server lifecycle; repeated run requests reselect the live Bedrock Session rather than starting a second VM. `minecraft` opens a separate client console for the same running server. Closing a Minecraft client console detaches; closing the server-owning Bedrock tab stops the server; closing the owning Terminal stops its managed Bedrock guest and helpers. User worlds and unrelated VMs are preserved.
 
-A macOS **producer Setup** uses **`c`** only for the LinuxKit ARM64 kernel and guest inputs (glibc/NetherNet); after preparing the Bedrock inputs it releases `c` and starts **`t`**, the dedicated QEMU x86-64 guest for the single shared Debian Linux/Windows build/runtime image, Bash sessions and both VNC desktops. The AMD64 Docker image must never be installed through `c` or ARM64 user-space translation. Mac Bootstrap provisions the tools, including a pinned prebuilt native macOS ARM64 QEMU `qemu-system-x86_64` and `qemu-img` closure, without starting a VM; LinuxKit Setup starts `c` only when needed. The managed VM-hosting Lima binary has an appropriately verified Apple Virtualization entitlement, and all VM disks, caches and logs stay in sibling `Builds/CFTVM`. Setup starts and stops only its owned VMs; it does not adopt CFOS's unrelated VM or require a consumer app to run developer Setup. The installed application's normal game VMs belong to its own runtime lifetime, not the producer lifecycle.
+A macOS **producer Setup** uses **`c`** only for the LinuxKit ARM64 kernel and guest inputs (glibc/NetherNet); after preparing the Bedrock inputs it releases `c` and starts **`t`**, the dedicated QEMU x86-64 guest for the single shared Debian Linux/Windows build/runtime image, Bash sessions and both VNC desktops. The AMD64 Docker image must never be installed through `c` or ARM64 user-space translation. Mac Bootstrap provisions the tools, including a pinned prebuilt native macOS ARM64 QEMU `qemu-system-x86_64` and `qemu-img` closure, without starting a VM; LinuxKit Setup starts `c` only when needed. The managed VM-hosting Lima binary has an appropriately verified Apple Virtualization entitlement, and all VM disks, caches and logs stay in sibling `CinterForge/CFTVM`. Setup starts and stops only its owned VMs; it does not adopt CFOS's unrelated VM or require a consumer app to run developer Setup. The installed application's normal game VMs belong to its own runtime lifetime, not the producer lifecycle.
 
 With a verified optional DevTools receipt, native Mac launch holds exactly one
 runtime `t` Colima VM, one Linux and one Windows/Wine guest container, **one
@@ -182,7 +210,7 @@ The custom LinuxKit VirtioFS kernel, guest image, signed virtualization launcher
 
 Authoritative Terminal source is in `CinterForgeTerminal`; other repositories retain their own products. The shared artifact boundary is sibling `<repo>/../Builds` with exact versions/hashes/target ABIs; installed assets and player data belong to the declared `steamapps` tree. No cross-repository source imports, hidden generated caches in authored repositories, or dependency on a previously warm machine are allowed.
 
-Build records **four unpacked outputs** under sibling `Builds`: Mac, Windows, Linux and unified DevTools. Stage copies and verifies the three native applications into Steam with no ZIP/UnZIP. The verified DevTools closure stays in the single shared `Builds/Toolchains`, never in a second Steam copy. Publish alone creates the Mac DMG, the Windows MSI-only ZIP, and the Linux/DevTools ZIPs; Setup alone downloads, verifies and unpacks published packages into their canonical `Builds` paths when required. Test validates staged products offline, and atomic reboot operations never recompile or package. See [Build and Release](Build%20and%20Release.md).
+Build records **four unpacked outputs** under sibling `Builds`: Mac, Windows, Linux and unified DevTools. Stage copies and verifies the three native applications into Steam with no ZIP/UnZIP. The verified DevTools closure stays in the single shared `CinterForge/Toolchains`, never in a second Steam copy. Publish alone creates the Mac DMG, the Windows MSI-only ZIP, and the Linux/DevTools ZIPs; Setup alone downloads, verifies and unpacks published packages into their canonical `Builds` paths when required. Test validates staged products offline, and atomic reboot operations never recompile or package. See [Build and Release](Build%20and%20Release.md).
 
 An optional Steam adapter and permissioned Creative Mesh can consume the Host interfaces without making Steamworks or untrusted inter-app commands core requirements. See [Integrating the Host](Integrating%20the%20Host.md).
 
@@ -194,7 +222,7 @@ and Publish are maintained by `host/` and do **not** import the application
 service. In particular, `CinterForgeLifecycleVM` and
 `CinterForgeLifecycleGuests` deliberately implement the same verified x86-64
 Colima and Bash/VNC behavior independently of `CinterForgeVM`; their state
-paths intentionally remain the existing developer `Builds/CFTVM/T` location.
+paths intentionally remain the existing developer `CinterForge/CFTVM/T` location.
 Code-OSS source acquisition/staging lives in `host/codeoss` while its authored
 browser extension remains in `webapp/codeoss/extension`. Future changes to
 VM locations can be made in either layer without runtime/lifecycle imports.
@@ -212,8 +240,8 @@ Games Report window. It never replaces the modern three-platform Terminal UI.
 
 `host/infinitemac/launcher_setup.py` owns the HFS image builder and Build/Stage
 integrity receipt; Build writes the raw `CinterForgeTerminal.68k.img` to
-`Builds/CinterForgeTerminal/Build/68k/`, and Stage puts the verified disk next
-to other apps in `Builds/CinterForgeTerminal/Distribution/`. The existing
+`Builds/Applications/CinterForgeTerminal/Build/68k/`, and Stage puts the verified disk next
+to other apps in `Builds/Applications/CinterForgeTerminal/Distribution/`. The existing
 application publisher uploads this raw disk (never an Assets pack or ZIP) to
 public beta, and the authorized
 Terminal runtime endpoint `/api/infinitemac/media` checks its HFS signature,
@@ -301,3 +329,6 @@ The authenticated native document uses the owner-built WebApp as its sole applic
 All three packaging paths consume the real Server Stage CinterEnv archive and current Server application sources. The private native initialization route starts the existing managed CinterCore child and uses its authenticated same-origin proxy. The installed site and Server resources are read-only; existing Steam content roots are preserved, standalone data uses Terminal's established mutable state root. No runtime dependency installation, public/LAN Card proxy or duplicate session owner. The remaining AI worker is not started in native Desktop. Discord federation remains required and is not implemented by this change.
 
 Production WebApp and CinterEnv artifacts and actual installed client acceptance are required before declaring this integrated application ready. The owner build must supply real Cards/Plugins; no sample fixture is installed.
+
+
+**Native host storage (December 15, 2026):** `Toolchains`, `CFTVM` (U and T), and all first-party `Logs` live directly under the native `CINTERFORGE_ROOT`, never under developer Builds. Builds remains the owner of produced application artifacts and disposable build intermediates. The pinned Endstone wheel cache is `Builds/Applications/CinterForgeCraftMaster/Endstone`; the public CDN object prefix is unchanged. CinterForgeOS remains out of scope.

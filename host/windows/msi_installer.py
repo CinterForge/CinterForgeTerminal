@@ -30,6 +30,8 @@ needed by MSI packaging. Other Windows guest testing still uses patched Wine.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import hashlib
 import json
 import os
@@ -61,7 +63,7 @@ def _builds(builds: Path) -> Path:
 
 
 def _stage(builds: Path) -> Path:
-    return builds / 'Toolchains/WindowsMSI'
+    return application_root() / 'Toolchains/WindowsMSI'
 
 
 def _sha(path: Path) -> str:
@@ -130,7 +132,7 @@ class _MacNativeMSITools:
     provider = 'host'
 
     def __init__(self, builds: Path):
-        self.bin = builds / 'Toolchains/mac/env/bin'
+        self.bin = application_root() / 'Toolchains/mac/env/bin'
 
     def path(self, path: Path) -> str:
         return str(path)
@@ -667,7 +669,7 @@ def setup(builds: Path) -> dict:
         raise RuntimeError('Setup missing pinned Windows MSI producer image')
     import platform
     if platform.system() == 'Darwin' and platform.machine() == 'arm64':
-        native = builds / 'Toolchains/mac/env/bin'
+        native = application_root() / 'Toolchains/mac/env/bin'
         for name in ('wixl', 'msiinfo', 'msiextract'):
             path = native / name
             if not path.is_file() or path.is_symlink():
@@ -686,7 +688,7 @@ def test(builds: Path) -> dict:
     builds = _builds(builds)
     stage = _stage(builds)
     stage.mkdir(parents=True, exist_ok=True)
-    log = builds / 'Logs/CinterForgeTerminal/windows-msi-preflight.json'
+    log = application_root() / 'Logs/CinterForgeTerminal/windows-msi-preflight.json'
     log.parent.mkdir(parents=True, exist_ok=True)
     receipt = stage / 'msi-preflight.json'
     report = {'schema': SCHEMA, 'status': 'failed',
@@ -805,7 +807,7 @@ def _input_fingerprint(release: str, entries: dict[str, dict]) -> str:
 
 def _reuse_installer(builds: Path, *, release: str, fingerprint: str) -> dict | None:
     """Use a prior MSI only when its recorded inputs and final bytes agree."""
-    root = builds / 'CinterForgeTerminal/Distribution'
+    root = builds / 'Applications/CinterForgeTerminal/Distribution'
     receipt_path = root / 'windows-msi.json'
     destination = root / 'CinterForgeTerminal-win.msi'
     if receipt_path.is_symlink() or destination.is_symlink() or not destination.is_file():
@@ -920,7 +922,7 @@ def _publish_with_backend(builds: Path, *, release: str,
                    row.get('FileSize') == str(sources[discovery].stat().st_size)]
         if len(matches) != 1:
             raise RuntimeError('Compiled Windows MSI is missing the runtime Bonjour-compatible Host DLL')
-        destination = builds / 'CinterForgeTerminal/Distribution/CinterForgeTerminal-win.msi'
+        destination = builds / 'Applications/CinterForgeTerminal/Distribution/CinterForgeTerminal-win.msi'
         destination.parent.mkdir(parents=True, exist_ok=True)
         fd, temp_name = tempfile.mkstemp(prefix='CinterForgeTerminal-win-',
                                          suffix='.msi.partial', dir=destination.parent)

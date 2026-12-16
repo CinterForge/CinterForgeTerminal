@@ -22,6 +22,8 @@ and JS binding code. Wine CLI testing is not native WebView2 acceptance.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import json
 import os
 from pathlib import Path
@@ -91,7 +93,7 @@ def build(builds: Path) -> dict:
     from host.lifecycle.webview import (provision as provision_webview,
                               provision_webview2, upstream_windows_toolchain)
     repo = Path(__file__).resolve().parents[2]
-    log = builds / 'Logs/CinterForgeTerminal/windows-cross-build.log'
+    log = application_root() / 'Logs/CinterForgeTerminal/windows-cross-build.log'
     log.parent.mkdir(parents=True, exist_ok=True)
     receipt = log.with_suffix('.json')
     report = {'schema': 'cinterforge.terminal.windows-cross-build.v1',
@@ -127,6 +129,7 @@ def build(builds: Path) -> dict:
                   '-DMSWebView2_ROOT=' + cross.path(sdk),
                   '-DCPH_ENABLE_ZEROCONF=ON', '-DCPH_BUILD_APPLICATION_SHELL=ON',
                   '-DCPH_WEBVIEW_SOURCE_DIR=' + cross.path(webview),
+                  '-DCPH_TOOLCHAINS_ROOT=' + cross.path(application_root() / 'Toolchains'),
                   '-DCPH_BUILDS_ROOT=' + cross.path(builds)], repo, transcript, cross)
             _run(['cmake', '--build', cross.path(out), '--target',
                   'cinter-bootstrap-sample', 'cinter-terminal',
@@ -167,8 +170,8 @@ def main() -> int:
         build(args.builds)
     except Exception as exc:
         # Failed provisioning is a real cross-build result, not an absent receipt.
-        # Keep the failure under the same Builds/Logs root as successful runs.
-        logs = args.builds.resolve() / 'Logs/CinterForgeTerminal'
+        # Keep the failure under the same CinterForge/Logs root as successful runs.
+        logs = application_root() / 'Logs/CinterForgeTerminal'
         logs.mkdir(parents=True, exist_ok=True)
         trace = traceback.format_exc()
         with (logs / 'windows-cross-build.log').open('a', encoding='utf-8') as transcript:

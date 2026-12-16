@@ -63,7 +63,7 @@ def _lagomorph_media_url(builds: Path) -> dict:
     local ISO remains staged in Builds, but is never uploaded automatically.
     """
     from runtime import CinterForgeSettings as _CinterForgeSettings
-    config = builds / 'CinterForgeTerminal/Input/Lagomorph/CDROM_URL.txt'
+    config = builds / 'Applications/CinterForgeTerminal/Input/Lagomorph/CDROM_URL.txt'
     value = os.environ.get('CINTER_LAGOMORPH_CDROM_URL', '').strip()
     if not value and config.is_file():
         if config.is_symlink() or config.stat().st_size > 2048:
@@ -150,19 +150,20 @@ def _if_project_dirs(storage: Path | None, workspace_roots=()) -> list[Path]:
         workspace = Path(workspace).resolve()
         if workspace.is_dir() and any(p.is_dir() for p in workspace.glob('STORY-*')) and workspace not in roots:
             roots.append(workspace)
-        for candidate in (workspace / 'Builds', workspace):
-            projects = candidate / 'InteractiveFiction/Projects'
+        for candidate in (workspace,):
+            projects = candidate / 'Projects'
             if (projects.is_dir() and not any(part.is_symlink() for part in
-                    (candidate, candidate / 'InteractiveFiction', projects)) and
+                    (candidate, projects)) and
                     projects.resolve().is_relative_to(workspace) and
                     projects.resolve() not in roots):
                 roots.append(projects.resolve())
-    if storage is not None:
-        projects = Path(storage) / 'InteractiveFiction/Projects'
-        if (projects.is_dir() and not any(part.is_symlink() for part in
-                (Path(storage), projects.parent, projects)) and
-                projects.resolve().is_relative_to(Path(storage).resolve()) and projects.resolve() not in roots):
-            roots.append(projects.resolve())
+    from runtime.CinterForgePaths import projects_root
+    if storage is None or Path(storage).name == 'Builds':
+        projects = projects_root()
+    else:
+        projects = projects_root(os.environ.get('CINTERFORGE_PROJECTS_ROOT') or Path(storage) / 'Projects')
+    if projects.is_dir() and projects.resolve() not in roots:
+        roots.append(projects.resolve())
     return roots
 
 
@@ -215,9 +216,9 @@ def _if_story(server, name: str) -> bytes:
     if item.get('project'):
         root = Path(item['project_root']) / 'Story'
     else:
-        if not server.bedrock or not server.bedrock.steamapps:
+        if not server.bedrock or not server.bedrock.install_root:
             raise FileNotFoundError('Steam library unavailable: '+name)
-        root = server.bedrock.steamapps / 'common/CinterForge/InteractiveFiction/Titles' / name
+        root = server.bedrock.install_root / 'InteractiveFiction/Titles' / name
     path = root / item['file']
     if root.is_symlink() or path.is_symlink() or not path.is_file() or path.stat().st_size > 32*1024*1024:
         raise FileNotFoundError('Install the game first: '+name+' install')
@@ -248,10 +249,10 @@ def _if_story(server, name: str) -> bytes:
 def _if_save_path(server, name: str, *, screen=None) -> Path:
     if name not in _if_server_catalog(server):
         raise ValueError('Unknown IF title')
-    steam = getattr(getattr(server, 'bedrock', None), 'steamapps', None)
+    steam = getattr(getattr(server, 'bedrock', None), 'install_root', None)
     if not steam:
         raise RuntimeError('IF saves require a resolved host Steam library')
-    root = steam / 'common/CinterForge/InteractiveFiction/Saves' / name
+    root = steam / 'InteractiveFiction/Saves' / name
     if root.is_symlink() or root.parent.is_symlink():
         raise ValueError('Unsafe IF save location')
     if screen is not None:

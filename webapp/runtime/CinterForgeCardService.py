@@ -84,17 +84,10 @@ class CinterForgeCardService:
         site = root / SITE
         if not (site / 'index.html').is_file():
             raise FileNotFoundError(f'Missing installed WebApp: {site}')
-        steam_root = next((parent for parent in (storage, *storage.parents)
-                           if parent.name == 'CinterForge' and parent.parent.name == 'common'
-                           and parent.parent.parent.name.lower() == 'steamapps'), None)
-        if steam_root is not None:
-            user_root = steam_root
-            product_root = steam_root / 'CinterForge'
-            product_root.mkdir(exist_ok=True)
-            env['CINTERFORGE_STEAM_APP_INSTALL_DIR'] = str(steam_root)
-        else:
-            user_root = storage
-            product_root = storage
+        from runtime.CinterForgePaths import application_root
+        user_root = application_root(create=True)
+        product_root = storage if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer' else user_root
+        env['CINTERFORGE_ROOT'] = str(user_root)
         env['CINTERFORGE_BUILD_MODE'] = 'Release'
         env['CINTERFORGE_STORAGE_ROOT'] = str(product_root)
         env['CINTERFORGE_INSTALL_STORAGE_ROOT'] = str(product_root)

@@ -33,6 +33,8 @@ missing runner or failing native acceptance is a hard failure in its own phase.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import hashlib
 import json
 import os
@@ -118,7 +120,7 @@ def _host_stage(builds: Path, system: str, arch: str) -> Path:
 
 
 def _powershell(builds: Path, system: str, arch: str) -> tuple[Path, Path]:
-    root = builds / 'Toolchains/PowerShell' / system / arch
+    root = application_root() / 'Toolchains/PowerShell' / system / arch
     exe = root / ('pwsh.exe' if system == 'win' else 'pwsh')
     if not exe.is_file():
         raise RuntimeError(f'Portable PowerShell missing: {exe}. Stage the complete pinned PowerShell archive under Builds.')
@@ -177,12 +179,12 @@ def _smoke_http(builds: Path, stage: Path, executable: Path) -> dict:
             raise RuntimeError('Required component missing: ' + str(component))
     if not executable.is_file():
         raise RuntimeError(f'Packaged Python executable missing: {executable}')
-    run_dir = builds / 'Run/CinterForgeTerminal/BootstrapHttp'
+    run_dir = builds / 'Servers/Run/CinterForgeTerminal/BootstrapHttp'
     run_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='http-', dir=run_dir) as scratch:
         scratch = Path(scratch)
         ready = scratch / 'ready.json'
-        log_path = builds / 'Logs/CinterForgeTerminal/setup-http.log'
+        log_path = application_root() / 'Logs/CinterForgeTerminal/setup-http.log'
         log_path.parent.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1',
                    HOME=str(scratch), TMPDIR=str(scratch), TMP=str(scratch),
@@ -255,7 +257,7 @@ def _smoke_powershell(executable: Path, root: Path, builds: Path) -> dict:
     code = (f'Write-Output "{marker}"; '
             '$PSVersionTable.PSVersion.ToString(); '
             'if ($PSVersionTable.PSVersion.Major -lt 7) { exit 23 }; exit 0')
-    runtime = builds / 'Run/CinterForgeTerminal/PowerShellSmoke'
+    runtime = builds / 'Servers/Run/CinterForgeTerminal/PowerShellSmoke'
     runtime.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, HOME=str(runtime), TMPDIR=str(runtime), TEMP=str(runtime),
                XDG_CACHE_HOME=str(runtime), DOTNET_CLI_HOME=str(runtime),
@@ -278,7 +280,7 @@ def _smoke_linuxkit_bedrock(builds: Path, arch: str) -> dict:
     """
     if arch != 'arm64':
         raise RuntimeError('Apple LinuxKit/Rosetta Bedrock appliance requires macOS arm64')
-    path = builds / 'Logs/CinterForgeTerminal/linuxkit-bedrock-acceptance.json'
+    path = application_root() / 'Logs/CinterForgeTerminal/linuxkit-bedrock-acceptance.json'
     if not path.is_file():
         raise RuntimeError(f'LinuxKit Bedrock execution receipt missing: {path}')
     data = json.loads(path.read_text(encoding='utf-8'))
@@ -286,7 +288,7 @@ def _smoke_linuxkit_bedrock(builds: Path, arch: str) -> dict:
             data.get('status') != 'passed' or
             data.get('test') != 'real-official-bedrock-rosetta-nethernet-console-stop'):
         raise RuntimeError(f'LinuxKit Bedrock execution receipt is not accepted: {path}')
-    guest = builds / 'CinterForgeServer/Dependencies/LinuxKit/mac' / arch
+    guest = builds / 'Applications/CinterForgeServer/Dependencies/LinuxKit/mac' / arch
     components = {'cinter-bds-kernel', 'cinter-bds-initrd.img',
                   'cinter-bds-cmdline', 'CinterBDSVM'}
     hashes = data.get('bootstrap_sha256')
@@ -338,12 +340,12 @@ def _smoke_webview(builds: Path, host: Path, system: str) -> dict:
     executable = host / 'bin' / ('CinterForgeTerminal.exe' if system == 'win' else 'CinterForgeTerminal')
     if not executable.is_file():
         raise RuntimeError(f'Native WebView Application Shell not staged: {executable}')
-    run_directory = builds / 'Run/CinterForgeTerminal'
+    run_directory = builds / 'Servers/Run/CinterForgeTerminal'
     run_directory.mkdir(parents=True, exist_ok=True)
     run = subprocess.run([str(executable), '--smoke-js'],
                          cwd=run_directory,
                          capture_output=True, text=True, timeout=25, check=False)
-    logs = builds / 'Logs/CinterForgeTerminal'
+    logs = application_root() / 'Logs/CinterForgeTerminal'
     logs.mkdir(parents=True, exist_ok=True)
     output = run.stdout + run.stderr
     (logs / f'webview-js-{system}.log').write_text(output, encoding='utf-8')
@@ -355,7 +357,7 @@ def _smoke_webview(builds: Path, host: Path, system: str) -> dict:
 
 
 def _receipt(builds: Path, system: str, arch: str) -> Path:
-    return builds / 'CinterForgeTerminal/Bootstrap/Receipts' / system / arch / RELEASE / 'receipt.json'
+    return builds / 'Applications/CinterForgeTerminal/Bootstrap/Receipts' / system / arch / RELEASE / 'receipt.json'
 
 
 def smoke_local(builds: Path) -> dict:
@@ -431,7 +433,7 @@ def _smoke_copied_runtime(builds: Path, candidate: Path, system: str, arch: str,
 
 
 def _find_arches(builds: Path, system: str) -> list[str]:
-    root = builds / 'CinterForgeTerminal/Bootstrap/Receipts' / system
+    root = builds / 'Applications/CinterForgeTerminal/Bootstrap/Receipts' / system
     return sorted({p.parent.parent.name for p in root.glob(f'*/{RELEASE}/receipt.json')})
 
 
@@ -467,7 +469,7 @@ def bundle_target(builds: Path, system: str, arch: str) -> Path:
     python_exec = _python_binary(environment, system)
     if data.get('http', {}).get('python_sha256') != _sha(python_exec):
         raise RuntimeError('Python executable differs from the smoke-tested runtime')
-    output = builds / 'CinterForgeTerminal/Bundles' / system / arch / RELEASE
+    output = builds / 'Applications/CinterForgeTerminal/Bundles' / system / arch / RELEASE
     output.parent.mkdir(parents=True, exist_ok=True)
     if _native() != (system, arch):
         # The target runner must assemble and smoke the relocated closure.
@@ -490,12 +492,12 @@ def bundle_target(builds: Path, system: str, arch: str) -> Path:
         source = _bootstrap_runner(builds).parent
         _stage_copy(source, candidate / 'Source')
         from host.lifecycle.webview import TAG as webview_tag
-        _stage_copy(builds / 'Toolchains/WebView' / webview_tag / 'source', candidate / 'WebViewSource')
+        _stage_copy(application_root() / 'Toolchains/WebView' / webview_tag / 'source', candidate / 'WebViewSource')
         # Windows native and Mac cross-builds require the same pinned upstream
         # WebView2 SDK headers, never an implicit NuGet request at rebuild time.
         if system in ('mac', 'win'):
             from host.lifecycle.webview import WEBVIEW2_VERSION
-            sdk = builds / 'Toolchains/WebView2' / WEBVIEW2_VERSION / 'source'
+            sdk = application_root() / 'Toolchains/WebView2' / WEBVIEW2_VERSION / 'source'
             _stage_copy(sdk, candidate / 'WebView2Headers')
         # The redistributable browser itself is mandatory: an offline
         # Evergreen installer still changes system-global state. Package the
@@ -510,8 +512,8 @@ def bundle_target(builds: Path, system: str, arch: str) -> Path:
         toolchain_roots = {'mac': ('mac', 'linux'),
                            'linux': ('linux',), 'win': ('win',)}[system]
         for target in toolchain_roots:
-            folder = (builds / 'Toolchains/Windows/MSYS2' if target == 'win' and system == 'win'
-                      else builds / 'Toolchains/Build' / target)
+            folder = (application_root() / 'Toolchains/Windows/MSYS2' if target == 'win' and system == 'win'
+                      else application_root() / 'Toolchains/Build' / target)
             _stage_copy(folder, candidate / 'BuildTools' / target)
         if system == 'mac' and data.get('toolchain', {}).get('cross_provider') == 'docker-linux-amd64-wine':
             # The actual cross-compiler/Wine image must travel with the Mac
@@ -525,7 +527,7 @@ def bundle_target(builds: Path, system: str, arch: str) -> Path:
             # CinterForgeTerminal's macOS Bedrock guest is deployed independently
             # from the licensed Bedrock server. Include the complete staged
             # LinuxKit guest closure, not a path back into CFOS source.
-            guest = builds / 'CinterForgeServer/Dependencies/LinuxKit/mac' / arch
+            guest = builds / 'Applications/CinterForgeServer/Dependencies/LinuxKit/mac' / arch
             _stage_copy(guest, candidate / 'LinuxKit')
         relocated = _smoke_copied_runtime(builds, candidate, system, arch, data)
         manifest = {'schema': SCHEMA, 'platform': system, 'arch': arch, 'release': RELEASE,
@@ -587,7 +589,7 @@ def _bootstrap_runner(builds: Path) -> Path:
     on Linux or Windows. Host release immutability applies to this closure too.
     """
     repo = Path(__file__).resolve().parents[2]
-    output = builds / 'CinterForgeTerminal/Bootstrap/Runner' / RELEASE
+    output = builds / 'Applications/CinterForgeTerminal/Bootstrap/Runner' / RELEASE
     names = ('CMakeLists.txt', 'Cinter', 'Cinter.cmd', 'host/lifecycle/test.py', 'webapp/data/powershell.packages.example.json')
     subtrees = ('host', 'app', 'webapp')
     sources = {name: repo / name for name in names}
@@ -681,7 +683,7 @@ def _registered_runners(builds: Path, native: str) -> tuple[dict[str, list[str]]
     not misrepresented as a general Linux Python/Windows execution environment.
     Missing transports are explicit target errors, not silently skipped.
     """
-    config_path = builds / 'CinterForgeTerminal/Input/setup-runners.json'
+    config_path = builds / 'Applications/CinterForgeTerminal/Input/setup-runners.json'
     if config_path.exists():
         config = json.loads(config_path.read_text(encoding='utf-8'))
         if config.get('schema') != RUNNERS_SCHEMA or not isinstance(config.get('runners'), dict):
@@ -699,20 +701,21 @@ def _registered_runners(builds: Path, native: str) -> tuple[dict[str, list[str]]
             # Target tool installers may stage the runner here as part of Setup.
             # This convention does not assume a LinuxKit Bedrock appliance can
             # execute arbitrary Python/PowerShell or Windows programs.
-            executable = (builds / 'Toolchains/TargetRunners' /
+            executable = (application_root() / 'Toolchains/TargetRunners' /
                           target / 'run')
             if executable.is_file():
                 command = [str(executable), '{bootstrap}', '--builds', '{builds}', '--setup-local']
         if (not isinstance(command, list) or not command or
                 not all(isinstance(item, str) and item for item in command)):
-            expected = (builds / 'Toolchains/TargetRunners' /
+            expected = (application_root() / 'Toolchains/TargetRunners' /
                         target / 'run')
             missing[target] = (f'No managed {target} target runner at {expected}. '
                 'A general-purpose Linux or Windows Bash/Python/WebView target runner '
                 'must be provisioned; the existing LinuxKit Bedrock guest is not one.')
             continue
         executable = Path(command[0]).resolve()
-        if not executable.is_file() or not executable.is_relative_to(builds.resolve()):
+        if not executable.is_file() or not (executable.is_relative_to(builds.resolve()) or
+                executable.is_relative_to(application_root() / 'Toolchains/TargetRunners')):
             missing[target] = f'{target} target runner is not a staged executable under Builds: {executable}'
             continue
         commands[target] = [str(executable), *command[1:]]
@@ -753,7 +756,7 @@ def run_target_phase(builds: Path, phase: str) -> dict:
     if phase not in ('build', 'stage'):
         raise ValueError('Only build and stage target routing is supported')
     builds = _require_builds(builds)
-    runner = builds / 'CinterForgeTerminal/Bootstrap/Runner' / RELEASE / 'bootstrap_runner.py'
+    runner = builds / 'Applications/CinterForgeTerminal/Bootstrap/Runner' / RELEASE / 'bootstrap_runner.py'
     if not runner.is_file() or runner.is_symlink():
         raise RuntimeError('Setup-created target runner missing: ' + str(runner))
     native, _ = _native()
@@ -781,7 +784,7 @@ def run_target_phase(builds: Path, phase: str) -> dict:
 def test_all(builds: Path) -> dict:
     """Execute actual native target smoke and seal bundles after Build/Stage."""
     builds = _require_builds(builds)
-    runner = builds / 'CinterForgeTerminal/Bootstrap/Runner' / RELEASE / 'bootstrap_runner.py'
+    runner = builds / 'Applications/CinterForgeTerminal/Bootstrap/Runner' / RELEASE / 'bootstrap_runner.py'
     if not runner.is_file() or runner.is_symlink():
         raise RuntimeError('Setup-created target runner missing in Test: ' + str(runner))
     system, arch = _native()
@@ -825,7 +828,7 @@ def provision_zmachine(builds: Path) -> Path:
     """
     builds = _require_builds(builds)
     version = '0.3.2'
-    dest = builds / 'CinterForgeTerminal/Dependencies/ZMachine' / version
+    dest = builds / 'Applications/CinterForgeTerminal/Dependencies/ZMachine' / version
     receipt = dest / 'source-receipt.json'
     if receipt.is_file() and (dest / 'dist/index.js').is_file():
         info = json.loads(receipt.read_text())
@@ -837,7 +840,7 @@ def provision_zmachine(builds: Path) -> Path:
                 raise RuntimeError('Damaged staged ZMachine file: ' + name)
         return dest
     source = 'https://github.com/daniellockard/zmachine.git'
-    tools = builds / 'Toolchains/mac/env/bin'
+    tools = application_root() / 'Toolchains/mac/env/bin'
     git = shutil.which('git')
     npm = str(tools / 'npm') if (tools / 'npm').is_file() else shutil.which('npm')
     node = str(tools / 'node') if (tools / 'node').is_file() else shutil.which('node')
@@ -852,7 +855,7 @@ def provision_zmachine(builds: Path) -> Path:
         package = json.loads((clone/'package.json').read_text())
         if package.get('version') != version or package.get('name') != 'zmachine':
             raise RuntimeError(f'Upstream ZMachine version differs from vetted {version}: {package.get("version")}')
-        env = dict(os.environ, npm_config_cache=str(builds/'Toolchains/NpmCache'),
+        env = dict(os.environ, npm_config_cache=str(application_root() / 'Toolchains/NpmCache'),
                    npm_config_update_notifier='false', HUSKY='0')
         subprocess.run([npm,'ci','--ignore-scripts','--no-audit','--no-fund'],cwd=clone,env=env,check=True)
         subprocess.run([npm,'run','build'],cwd=clone,env=env,check=True)

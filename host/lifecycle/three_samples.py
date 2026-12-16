@@ -26,6 +26,8 @@ WebView2 acceptance remains distinct from Wine compatibility.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import argparse
 import hashlib
 import json
@@ -147,6 +149,7 @@ def _container_exec(builds: Path, docker: str, image: str, command: list[str],
     return _exec([docker, 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none',
                   '--mount', f'type=bind,src={docker_bind_source(REPO)},dst=/source,readonly',
                   '--mount', f'type=bind,src={docker_bind_source(builds)},dst=/builds',
+                  '--mount', f'type=bind,src={docker_bind_source(application_root() / "Toolchains")},dst=/toolchains,readonly',
                   '--workdir', working, image, *command], cwd=REPO, logfile=logfile)
 
 
@@ -160,7 +163,7 @@ def run(builds: Path, *, docker: str | None = None) -> dict:
     from host.windows.win_cross import smoke as wine_console_smoke
     webview = provision(builds)
     webview2 = provision_webview2(builds)
-    logs = builds / 'Logs/CinterForgeTerminal'
+    logs = application_root() / 'Logs/CinterForgeTerminal'
     log = logs / 'three-platform-samples.log'
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text('CinterForgeTerminal three-platform sample acceptance\n')
@@ -173,6 +176,7 @@ def run(builds: Path, *, docker: str | None = None) -> dict:
         _exec(['cmake', '-S', str(REPO), '-B', str(mac_build), '-G', 'Ninja',
                '-DCMAKE_BUILD_TYPE=Release', '-DCPH_BUILD_APPLICATION_SHELL=ON',
                '-DCPH_WEBVIEW_SOURCE_DIR=' + str(webview),
+               '-DCPH_TOOLCHAINS_ROOT=' + str(application_root() / 'Toolchains'),
                '-DCPH_BUILDS_ROOT=' + str(builds)], cwd=REPO, logfile=log)
         _exec(['cmake', '--build', str(mac_build), '--target', 'cinter-bootstrap-sample'],
               cwd=REPO, logfile=log)
@@ -195,7 +199,8 @@ def run(builds: Path, *, docker: str | None = None) -> dict:
         _container_exec(builds, docker, linux_image, [
             'cmake', '-S', '/source', '-B', '/builds/Intermediates/CinterForgeTerminal/Samples/linux-x64',
             '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCPH_BUILD_APPLICATION_SHELL=ON',
-            '-DCPH_WEBVIEW_SOURCE_DIR=/builds/' + webview.relative_to(builds).as_posix(),
+            '-DCPH_WEBVIEW_SOURCE_DIR=/toolchains/' + webview.relative_to(application_root() / 'Toolchains').as_posix(),
+            '-DCPH_TOOLCHAINS_ROOT=/toolchains',
             '-DCPH_BUILDS_ROOT=/builds'], log)
         _container_exec(builds, docker, linux_image, ['cmake', '--build',
             '/builds/Intermediates/CinterForgeTerminal/Samples/linux-x64',
@@ -235,6 +240,7 @@ def run(builds: Path, *, docker: str | None = None) -> dict:
             '-DMSWebView2_ROOT=' + cross.path(webview2),
             '-DCPH_BUILD_APPLICATION_SHELL=ON',
             '-DCPH_WEBVIEW_SOURCE_DIR=' + cross.path(webview),
+            '-DCPH_TOOLCHAINS_ROOT=' + cross.path(application_root() / 'Toolchains'),
             '-DCPH_BUILDS_ROOT=' + cross.path(builds)]
         for command in (win_args, ['cmake', '--build', cross.path(win_build),
                                    '--target', 'cinter-bootstrap-sample']):

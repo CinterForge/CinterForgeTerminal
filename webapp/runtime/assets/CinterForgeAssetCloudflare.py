@@ -469,7 +469,7 @@ def setup(channel: str, assets_root: Path, *, transport=None) -> dict:
         if int(remote[rel]['size']) != entry['bytes']:
             raise RuntimeError('Assets indexed object has incorrect size: ' + rel)
     revision = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()[:20]
-    incoming = root.parent / 'Run/CinterForgeTerminal/AssetsIncoming' / channel / revision
+    incoming = root.parent / 'Servers/Run/CinterForgeTerminal/AssetsIncoming' / channel / revision
     if incoming.is_symlink():
         raise RuntimeError('Unsafe Assets restore workspace')
     incoming.mkdir(parents=True, exist_ok=True)

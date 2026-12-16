@@ -11,7 +11,7 @@ Responsibilities
 Locations
 ---------
 Developer Bedrock state:  <workspace>/Builds/Servers/Bedrock/
-Installed Bedrock state:  <steamapps>/common/CinterForge/Servers/Bedrock/
+Installed Bedrock state:  <CinterForge>/Servers/Bedrock/
 Java saves on macOS:     ~/Library/Application Support/minecraft/saves/
 
 The native Terminal runtime never invokes Setup. Guest dependencies belong to
@@ -19,6 +19,8 @@ Setup and installed VM transfer belongs to Stage, not to this module.
 """
 
 from __future__ import annotations
+
+from runtime.CinterForgePaths import application_root
 
 import base64
 import ctypes
@@ -60,6 +62,7 @@ if os.name != 'nt':
     import pty
     import termios
 
+from runtime.CinterForgePaths import owner_resources
 from runtime import CinterForgeSettings as _CinterForgeSettings
 from runtime.CinterForgeBedrockAccess import (BedrockServerAccess, install_world_status_bridge,
                                             install_selected_world_pack, extract_bedrock_archive, install_testgrounds_pack,
@@ -126,53 +129,9 @@ def _safe_extract(archive: Path, target: Path, *, max_uncompressed_bytes: int | 
         4 * _CinterForgeSettings.MAX_DOWNLOAD_BYTES if max_uncompressed_bytes is None else max_uncompressed_bytes))
 
 
-def _user_steamapps(builds: Path) -> Path:
-    """Find the real host Steam library, never the managed PTY's HOME.
-
-    The installed app's location wins over any inherited environment value.
-    An explicit library wins over discovery for development launches.  On
-    POSIX, the login account home comes from the OS user database because
-    HOME may deliberately point inside Builds/CFTVM during native acceptance.
-    """
-    from runtime import CinterForgeSessions as _CinterForgeSessions
-    builds = builds.resolve(strict=True)
-    chosen = _CinterForgeSessions._steam_library_for_installed_root(builds)
-    if chosen is not None:
-        return chosen
-    from_install = (builds, ASSET_LOCATION, *builds.parents, *ASSET_LOCATION.parents)
-    for location in from_install:
-        if location.name.lower() != 'steamapps':
-            continue
-        for candidate in (builds, ASSET_LOCATION):
-            relative = candidate.relative_to(location) if candidate.is_relative_to(location) else None
-            if relative and relative.parts[:3] == ('common', 'CinterForge', 'Applications'):
-                return location.resolve(strict=True)
-
-    configured = os.environ.get('CINTER_STEAMAPPS') or os.environ.get('CFOS_STEAMAPPS')
-    if configured:
-        candidates = [Path(configured).expanduser()]
-    elif sys.platform == 'darwin':
-        try:
-            import pwd
-            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        except (ImportError, KeyError, OSError):
-            home = Path.home()
-        candidates = [home / 'Library/Application Support/Steam/steamapps']
-    elif os.name == 'nt':
-        candidates = [Path(os.environ.get('PROGRAMFILES(X86)', 'C:/Program Files (x86)')) / 'Steam/steamapps']
-    else:
-        try:
-            import pwd
-            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        except (ImportError, KeyError, OSError):
-            home = Path.home()
-        candidates = [home / '.local/share/Steam/steamapps',
-                      home / '.steam/steam/steamapps']
-    for steam in candidates:
-        if steam.name.lower() == 'steamapps' and steam.is_dir():
-            return steam.resolve(strict=True)
-    raise RuntimeError('Host steamapps library not found; set CINTER_STEAMAPPS '
-                       'to an existing Steam library: ' + ', '.join(map(str, candidates)))
+def _user_install_root(builds: Path) -> Path:
+    from runtime.CinterForgePaths import application_root
+    return application_root(create=True)
 
 
 class CinterForgeBedrockManager:
@@ -185,13 +144,13 @@ class CinterForgeBedrockManager:
         if not _CinterForgeSettings.APP_PATTERN.fullmatch(self.app):
             raise ValueError('Invalid application instance identifier')
         self.user_install = user_install
-        self.steamapps = _user_steamapps(self.builds) if user_install else None
+        self.install_root = _user_install_root(self.builds) if user_install else None
         # One server data root per installation mode. Never place installed
         # worlds, logs or runtime state under the developer Builds directory.
-        installed_server_directory = 'common/CinterForge/Servers/Bedrock'
+        installed_server_directory = 'Servers/Bedrock'
         developer_server_directory = 'Servers/Bedrock'
         self.root = (
-            self.steamapps / installed_server_directory
+            self.install_root / installed_server_directory
             if user_install else self.builds / developer_server_directory
         )
         # Curated worlds are user-requested content, not developer Builds or a second Bedrock server.
@@ -199,10 +158,9 @@ class CinterForgeBedrockManager:
         self.package_dir = self.root / 'Packages' / self.target
         self.package = self.package_dir / 'current'
         self.run_root = (self.root / 'Run' / self.app if user_install
-                         else self.builds / 'Run' / 'Bedrock' / self.app)
+                         else self.builds / 'Servers' / 'Run' / 'Bedrock' / self.app)
         self.receipt = self.run_root / 'eula-acceptance.json'
-        self.logs_root = (self.steamapps / 'common/CinterForge/Logs/CinterForgeTerminal/Bedrock'
-                          if user_install else self.builds / 'Logs/CinterForgeTerminal/Bedrock')
+        self.logs_root = application_root() / 'Logs/CinterForgeTerminal/Bedrock'
         self.install_log = self.logs_root / 'bedrock-install.log'
         self._install_thread: threading.Thread | None = None
         self._install_progress = ''
@@ -418,8 +376,8 @@ class CinterForgeBedrockManager:
         try:
             if self.user_install:
                 # Recheck after service startup; never redirect user data to Builds.
-                if not self.steamapps.is_dir() or self.steamapps.name.lower() != 'steamapps':
-                    raise OSError('Host Steam library disappeared during session: ' + str(self.steamapps))
+                if not self.install_root.is_dir():
+                    raise OSError('CinterForge application root disappeared during session: ' + str(self.install_root))
                 if self.root.is_symlink() or self.install_log.is_symlink() or self.logs_root.is_symlink():
                     raise OSError('Refusing linked Bedrock installation/log directory')
             elif self.builds.name != 'Builds':
@@ -1936,7 +1894,7 @@ class CinterForgeBedrockManager:
             command = result.stdout.strip() if result.returncode == 0 else ''
             if 'run-mac-bds.sh' in command and str(self.run_root) in command:
                 return True
-            launcher = str(self.builds / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64/CinterBDSVM')
+            launcher = str(owner_resources(self.builds, 'CinterForgeServer') / 'Dependencies/LinuxKit/mac/arm64/CinterBDSVM')
             if launcher not in command:
                 return False
             # lsof is built into macOS. Verify process cwd rather than assuming
@@ -2090,7 +2048,7 @@ class CinterForgeBedrockManager:
                     'log_path': str(self.install_log), 'console_log_path': str(self._log_path()),
                     'log_error': self._log_error,
                     'event_cursor': self._event_id,
-                    'install_root': str(self.root), 'steamapps': str(self.steamapps) if self.steamapps else None}
+                    'install_root': str(self.root), 'application_root': str(self.install_root) if self.install_root else None}
 
     # --- Official EULA-gated Mojang server installation ----------------------
     def _ensure_server_for_launch(self) -> None:
@@ -2280,7 +2238,7 @@ class CinterForgeBedrockManager:
             # LinuxKit runs Bedrock under Rosetta using the same guest
             # runtime closure already staged by `./Cinter stage mac`.
             # Do not copy LinuxKit source or invent another guest installer.
-            guest = self.builds / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64'
+            guest = owner_resources(self.builds, 'CinterForgeServer') / 'Dependencies/LinuxKit/mac/arm64'
             tools = guest / 'GuestRuntime'
             for required in ('CinterBDSVM', 'cinter-bds-kernel',
                              'cinter-bds-initrd.img', 'cinter-bds-cmdline'):

@@ -23,7 +23,9 @@ if [[ ! -d "$BUILDS" ]]; then
 fi
 # Xcode does not inherit the interactive shell's PATH. Use the toolchain
 # installed by Setup for the native build and authored-resource refresh.
-export PATH="$BUILDS/Toolchains/mac/env/bin:$PATH"
+CINTERFORGE_ROOT="${CINTERFORGE_ROOT:-$HOME/Library/Application Support/CinterForge}"
+export CINTERFORGE_ROOT
+export PATH="$CINTERFORGE_ROOT/Toolchains/mac/env/bin:$PATH"
 # An ordinary Xcode Build or Run is ALWAYS the local source-edit loop. Xcode
 # uses ACTION=install for Archive, which is the only Xcode action that needs
 # the signed Release producer. Selecting Release manually for Run must not
@@ -47,7 +49,7 @@ else
 fi
 # Xcode Build & Run is a source-edit loop. Archive alone uses the release
 # producer; Setup is still responsible for provisioning changed dependencies.
-SOURCE="$BUILDS/CinterForgeTerminal/Applications/mac/arm64/Release/CinterForge Terminal.app"
+SOURCE="$BUILDS/Applications/CinterForgeTerminal/Applications/mac/arm64/Release/CinterForge Terminal.app"
 DEST="${TARGET_BUILD_DIR:?}/${WRAPPER_NAME:?}"
 if [[ "$XCODE_ARCHIVE" == 0 ]]; then
   # Compile current C/C++ and restage current Python, JS, HTML, and CSS.

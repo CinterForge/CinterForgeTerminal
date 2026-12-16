@@ -1100,7 +1100,7 @@ def upload_start(server, name: str, size: int) -> dict:
             or Path(name).suffix.lower() not in MODELS | {'.zip'}):
         raise ValueError('Invalid asset upload name or size')
     token = uuid.uuid4().hex
-    target = server.mutable_builds / 'Run/CinterForgeTerminal/AssetUploads'
+    target = server.mutable_builds / 'Servers/Run/CinterForgeTerminal/AssetUploads'
     target.mkdir(parents=True, exist_ok=True)
     if target.is_symlink():
         raise ValueError('Unsafe upload cache')

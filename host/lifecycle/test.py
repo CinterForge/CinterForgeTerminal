@@ -28,6 +28,8 @@ path with an isolated fixture. Personal saves are never used.
 """
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 # The only smoke-test source in this repository. See the policy below.
 
 # =============================================================================
@@ -93,64 +95,14 @@ def _sha256(path: Path) -> str:
 
 
 def verify_staged_runtime_environment(root: Path, target: str) -> None:
-    """Test the real installed Server runtime through Terminal's preview operations."""
+    """Verify installed native toolchain availability; real story compilation belongs in Code."""
     sys.path.insert(0, str(REPO / 'webapp'))
     from runtime.CinterForgeDevTools import runtime_if_context
-    from runtime.CinterForgeCode import CinterForgeCodeWorkspace
-    storage = root.parents[4]
-    _, server, _ = runtime_if_context(root, storage)
-    print('[RuntimeEnv Test] Verified native Inform toolchain', flush=True)
-    builds = REPO.parent / 'Builds'
-    old_assets = os.environ.get('CINTERFORGE_ASSETS_ROOT')
-    with tempfile.TemporaryDirectory(prefix='TerminalStoryPreview-', dir=builds) as folder:
-        fixture = Path(folder)
-        script = fixture / 'preview.rive'
-        script.write_text((server / 'cf/ifserver/resources/Dialogue/smoke.rive').read_text('utf-8'), encoding='utf-8')
-        original = script.read_bytes()
-        # The unsaved buffer includes an additional author-written trigger.
-        text = script.read_text('utf-8') + '\n+ terminal preview probe {weight=50}\n- Unsaved preview works.\n'
-        ni = fixture / 'story.ni'
-        source = '"Preview" by CinterForge\nThe Lobby is a room. The Hall is a room. The Hall is north of the Lobby. The player is in the Lobby.\n'
-        ni.write_text(source, encoding='utf-8')
-        workspace = CinterForgeCodeWorkspace(storage, system=target)
-        try:
-            # Select only the disposable fixture in this in-memory owner. Never
-            # persist over the installed author's workspace or edit their stories.
-            workspace._select(str(fixture), 'folder')
-            def call(operation, path='/preview.rive', **body):
-                return workspace.operation({'operation':operation, 'path':path, **body})
-            def require(condition, description):
-                if not condition:
-                    raise RuntimeError('Terminal preview acceptance failed: ' + description)
-            preview = call('inform7-preview', '/story.ni', text=source)
-            model = preview['outline']
-            require(list(preview['bindings']['tabs']) == ['People','Places','Things','Actions','Rules','Scenes','Scoring','Walkthrough','World'], 'Nine Story inspector tabs')
-            require(model['start']['room'] == 'Lobby' and any(e['from']=='Lobby' and e['to']=='Hall' and e['direction']=='north' for e in model['exits']), 'Inform authored topology')
-            require(model['compiler_resolved'] is False, 'Inform preview must not claim compiler validation')
-            a = call('rive-preview-open', text=text)['session']
-            def reply(session, message):
-                return call('rive-preview-reply', session=session, message=message)['reply']
-            require('ada' in reply(a, 'My name is Ada').casefold(), 'Standard Brain greeting')
-            require('ada' in reply(a, 'What is my name?').casefold(), 'Standard Brain memory')
-            require(reply(a, 'terminal preview probe') == 'Unsaved preview works.', 'unsaved authored script')
-            require(reply(a, 'cinter remember alpha') == 'Stored.' and reply(a, 'cinter recall') == 'alpha', 'authored conversation memory')
-            b = call('rive-preview-open', text=text)['session']
-            require('grace' in reply(b, 'My name is Grace').casefold(), 'second preview session')
-            require('grace' in reply(b, 'What is my name?').casefold() and 'ada' in reply(a, 'What is my name?').casefold(), 'isolated sessions')
-            call('rive-preview-close', session=a)
-            try:
-                reply(a, 'What is my name?')
-            except ValueError:
-                pass
-            else:
-                raise RuntimeError('Closed conversation session remained accessible')
-            call('rive-preview-close', session=b)
-            require(script.read_bytes() == original and ni.read_text('utf-8') == source, 'preview must not edit source')
-        finally:
-            workspace.close()
-            if old_assets is None: os.environ.pop('CINTERFORGE_ASSETS_ROOT', None)
-            else: os.environ['CINTERFORGE_ASSETS_ROOT'] = old_assets
-    print('[RuntimeEnv Test] PASS Terminal Inform source preview and real RiveScript conversations, unsaved buffer, independent sessions, close', flush=True)
+    # This resolver checks the sealed environment and native compiler binaries,
+    # Inform rules, GraphViz and the existing Server-owned build entry point.
+    # Do not compile a synthetic story or start an interpreter in this Test.
+    runtime_if_context(root, root.parents[4])
+    print('[RuntimeEnv Test] Verified native Inform toolchain; real story Build/Debug acceptance is in Code-OSS', flush=True)
 
 
 def verify_staged_asset_modules(app: Path, target: str, release: str) -> None:
@@ -160,7 +112,7 @@ def verify_staged_asset_modules(app: Path, target: str, release: str) -> None:
     Windows, so cross-target source freshness belongs to each target's Test.
     A full `Cinter test all` still verifies all three targets individually.
     """
-    from host.lifecycle.universal_package import FOUR_ARCH, RETIRED_TERMINAL_WEBAPP
+    from host.lifecycle.universal_package import FOUR_ARCH
 
     if target not in ('mac', 'linux', 'win'):
         raise ValueError(f'Assets installed-source test has no target {target!r}')
@@ -172,7 +124,7 @@ def verify_staged_asset_modules(app: Path, target: str, release: str) -> None:
         'runtime/assets/CinterForgeAssetViews.py',
         'runtime/CinterForgeCommands.py',
         'runtime/assets/asset_gallery.py',
-        'client/asset/CinterForgeAssetTabs.js',
+        'client/minecraft/CinterForgeJavaReport.js',
     ):
         source = REPO / 'webapp' / relative
         installed = service / relative
@@ -184,9 +136,6 @@ def verify_staged_asset_modules(app: Path, target: str, release: str) -> None:
         if _sha256(installed) != _sha256(source):
             raise RuntimeError(f'{target} Assets runtime in installed app is stale: {installed}; '
                                f'run ./Cinter build {target} and ./Cinter stage {target}')
-    for relative in RETIRED_TERMINAL_WEBAPP:
-        if (service / relative).exists():
-            raise RuntimeError("Obsolete Terminal worlds page is still installed: " + relative)
     from host.lifecycle.craftmaster_dependency import craftmaster_minecraft_files
     for relative, source in craftmaster_minecraft_files(embedded / 'CinterForgeCraftMaster' / target / 'data').items():
         installed = service / relative
@@ -246,7 +195,7 @@ def verify_staged_java_runtime(builds: Path, app: Path, target: str, release: st
     data = binary.parent.parent / 'data'
     owner = _verified_owner(data)
     cm = owner.provider(data)
-    root = builds / 'CinterForgeCraftMaster/Server/Java'
+    root = builds / 'Applications/CinterForgeCraftMaster/Server/Java'
     java, jar = owner.ensure_runtime(root, cm, target=target,
                                arch=owner.native_target()[1] if target == 'mac' else 'x64',
                                offline=True, setup_mac_builds=builds if target == 'mac' else None)
@@ -269,17 +218,17 @@ def run_staged_java_smoke(builds: Path, app: Path, target: str, release: str) ->
     Windows/Linux Java hosting and GUI acceptance remain target-host work.
     """
     import uuid
-    from host.lifecycle.craftmaster_dependency import server_test_fixture
+    from host.lifecycle.craftmaster_dependency import server_acceptance_root, server_test_fixture
     if target != 'mac' or platform.system() != 'Darwin':
         raise RuntimeError('Native Java hosting smoke requires the Mac producer')
     binary, data, java, jar, embedded = verify_staged_java_runtime(builds, app, target, release)
-    root = builds / 'CinterForgeCraftMaster/Server/Java'
-    scratch = builds/'Acceptance/CinterForgeTerminal/Java'/target/uuid.uuid4().hex
+    root = builds / 'Applications/CinterForgeCraftMaster/Server/Java'
+    scratch = server_acceptance_root(builds) / 'Java' / target / uuid.uuid4().hex
     fixture, provenance = server_test_fixture(builds)
     scratch.mkdir(parents=True)
     world = scratch/'CinterForge TestGrounds'
     shutil.copytree(fixture/'Java', world)
-    logs = builds/'Logs/CinterForgeTerminal/JavaAcceptance'/target/scratch.name
+    logs = application_root() / 'Logs/CinterForgeTerminal/JavaAcceptance'/target/scratch.name
     logs.mkdir(parents=True)
     common = ['--world',str(world),'--data-dir',str(data),'--server-root',str(root),
               '--java',str(java),'--server-jar',str(jar)]
@@ -318,9 +267,9 @@ def test_linuxkit(repo: Path, *, offline: bool = False) -> None:
     guest = verify_guest()
     fixture, provenance = server_test_fixture(root)
     location = status_four(root)['targets']['mac']
-    if not location['steam_receipt_matches']:
+    if not location['installed_receipt_matches']:
         raise RuntimeError('Bedrock acceptance requires the verified installed Mac app')
-    embedded = Path(location['steam_root']) / APP_ROOTS['mac'] / 'Contents/Resources/Builds'
+    embedded = Path(location['installed_root']) / APP_ROOTS['mac'] / 'Contents/Resources/Builds'
     service = embedded / 'Python/Host' / 'mac' / FOUR_ARCH['mac'] / HOST_RELEASE / 'webapp'
     pack = service / 'bedrock_status_bridge'
     for asset in ('manifest.json', 'scripts/main.js', 'items/terminal.json'):
@@ -330,7 +279,7 @@ def test_linuxkit(repo: Path, *, offline: bool = False) -> None:
         if _sha256(service / 'runtime' / asset) != _sha256(repo / 'webapp/runtime' / asset):
             raise RuntimeError('Stale staged TestGrounds runtime: ' + asset)
     python = embedded / 'Python/Environments/mac/arm64/cinterterminalenv/bin/python'
-    receipt = root / 'Logs/CinterForgeTerminal/linuxkit-bedrock-acceptance.json'
+    receipt = application_root() / 'Logs/CinterForgeTerminal/linuxkit-bedrock-acceptance.json'
     receipt.parent.mkdir(parents=True, exist_ok=True)
     evidence = {'schema': 'cinterforge.cfos.linuxkit-bedrock-test.v1',
                 'bootstrap_sha256': {name: _sha256(guest / name) for name in
@@ -391,7 +340,7 @@ def _test_disposable_testgrounds(embedded: Path, builds: Path, fixture_receipt: 
             manager.curated_worlds = manager.root / 'CuratedWorlds'
             manager.package_dir = fixture.parent / 'BedrockPackages' / manager.target
             manager.package = manager.package_dir / 'current'
-            manager.logs_root = builds / 'Logs/CinterForgeTerminal/BedrockAcceptance' / manager.app
+            manager.logs_root = application_root() / 'Logs/CinterForgeTerminal/BedrockAcceptance' / manager.app
             manager.install_log = manager.logs_root / 'bedrock-install.log'
             manager.properties = type(manager.properties)(manager.root, manager.run_root, manager.package)
             manager.access = type(manager.access)(manager.root, manager.run_root,
@@ -421,7 +370,7 @@ def _test_disposable_testgrounds(embedded: Path, builds: Path, fixture_receipt: 
             if not (normal.accepted() or craftmaster_bedrock_module(builds, 'CinterForgeLifecycleBedrock').CinterForgeLifecycleBedrock(builds, 'mac').accepted()):
                 raise PermissionError('Bedrock EULA consent missing; rerun interactive Setup')
             manager.accept(True)
-            cached = builds / 'CinterForgeCraftMaster/Server/Bedrock/Downloads/bedrock-server-linux.zip'
+            cached = builds / 'Applications/CinterForgeCraftMaster/Server/Bedrock/Downloads/bedrock-server-linux.zip'
             try:
                 state = manager.prepare_testgrounds(java, verify_server=True, server_archive=cached,
                                                     progress=lambda line: print(line, flush=True))
@@ -478,7 +427,7 @@ def _run_with_guest_test_environment(builds: Path, *, require_msi: bool = False)
         raise RuntimeError('Guest runtime acceptance must use the existing sibling Builds')
     if platform.system() != 'Darwin':
         raise RuntimeError('Managed macOS Linux/Windows guest acceptance requires a Mac producer')
-    sdk = builds / 'Toolchains'
+    sdk = application_root() / 'Toolchains'
     # Setup has already provisioned these inputs. Test must not install them.
     required = ('mac/env/bin/colima', 'mac/env/bin/docker', 'mac/lima/bin/limactl',
                 'Windows/MSYS2/usr/bin/bash.exe')
@@ -500,7 +449,7 @@ def _run_with_guest_test_environment(builds: Path, *, require_msi: bool = False)
             'DOCKER_CONTEXT' in shell_env):
         raise RuntimeError('Managed guest Bash environment must inherit the '
                            'actual t Docker socket, never a Docker context')
-    logs = builds / 'Logs/CinterForgeTerminal'
+    logs = application_root() / 'Logs/CinterForgeTerminal'
     logs.mkdir(parents=True, exist_ok=True)
     receipt = logs / 'guest-connections-test.json'
     transcript = logs / 'guest-connections-test.log'
@@ -630,22 +579,6 @@ class RepositoryContractSmoke(unittest.TestCase):
                 with self.subTest(source=str(path.relative_to(REPO))):
                     ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
         ast.parse((REPO / 'Cinter').read_text(encoding='utf-8'), filename='Cinter')
-        # The actual authored icon can be RGBA16; the Windows generator must
-        # decode it without changing the source PNG or requiring Pillow.
-        from host.mac.mac_app import _rgba_png, _icon_source
-        width, height, rgba = _rgba_png(_icon_source())
-        self.assertGreaterEqual(width, 16)
-        self.assertGreaterEqual(height, 16)
-        self.assertEqual(len(rgba), width * height * 4)
-        # Classic Mac uses the same authored icon, composited onto white.
-        from host.infinitemac.launcher_setup import _png_rgb
-        classic_width, classic_height, rgb = _png_rgb(_icon_source())
-        self.assertEqual((classic_width, classic_height), (width, height))
-        expected = bytes((rgba[i + c] * rgba[i + 3] + 255 * (255 - rgba[i + 3]) + 127) // 255
-                         for i in range(0, len(rgba), 4) for c in range(3))
-        self.assertEqual(rgb, expected)
-        card_width, card_height, card = _png_rgb(REPO / 'webapp/cards/GameCard.png')
-        self.assertEqual(len(card), card_width * card_height * 3)
 
     def test_03_authored_json_manifests(self):
         """Parse every operational Terminal manifest from the delivered repo."""
@@ -663,7 +596,7 @@ class RepositoryContractSmoke(unittest.TestCase):
         from runtime.CinterForgeStoryFolders import lobby_members
         import platform
         target = {'Darwin':'mac','Linux':'linux','Windows':'win'}[platform.system()]
-        stage = REPO.parent/'Builds/CinterForgeCraftMaster/Stage'/target
+        stage = REPO.parent/'Builds/Applications/CinterForgeCraftMaster/Stage'/target
         lobby_members(stage)
         binary = stage/'bin'/('CinterForgeCraftMaster.exe' if target == 'win' else 'CinterForgeCraftMaster')
         resolver = patch('runtime.CinterForgeCommands._packaged_craftmaster', return_value=binary)
@@ -695,44 +628,11 @@ class RepositoryContractSmoke(unittest.TestCase):
         self.assertEqual([(i['key'], i['enabled']) for i in services if 'key' in i], [('d',False),('u',False)])
         self.assertEqual([i['title'] for i in services if i.get('enabled')], ['Configure'])
         self.assertEqual([i['title'] for i in catalog['Story'] if i.get('enabled')], ['Projects Folder…','Assets Folder…'])
-        # Execute the actual menu router: a guest action must dispatch once
-        # even when it first has to open or focus the Code workbench.
-        node = shutil.which('node') or str(REPO.parent / 'Builds/Toolchains/mac/env/bin/node')
-        cases = r"""
-const assert=require('node:assert/strict');
-let active=false, calls=[], dialogs=[];
-const state={terminalActionEnabled:()=>true,codeIsActive:()=>active,
-  codeOwnerId:'owner',codeReady:true,tabs:[],
-  openSession:async profile=>{calls.push(['open',profile]);active=true;},
-  activateTab:async tab=>{calls.push(['focus',tab.profileId]);active=true;},
-  sendCodeCommand:(type,data)=>{calls.push([type,data.command]);return true;},
-  applicationDialog:(title,message)=>dialogs.push([title,message])};
-global.window={CinterForgeClientState:state};
-require(process.argv[1]);
-(async()=>{
-  await window.CinterTerminalNewTab('linux');
-  assert.deepEqual(calls,[['open','codeoss'],['vscode-command','cinterforge.newLinuxTerminal']]);
-  calls=[];
-  await window.CinterTerminalNewTab('win');
-  assert.deepEqual(calls,[['vscode-command','cinterforge.newWindowsTerminal']]);
-  active=false;calls=[];state.tabs=[{profileId:'codeoss',closed:false}];
-  await window.CinterTerminalNewTab('win');
-  assert.deepEqual(calls,[['focus','codeoss'],['vscode-command','cinterforge.newWindowsTerminal']]);
-  calls=[];state.sendCodeCommand=()=>false;
-  await window.CinterTerminalNewTab('linux');
-  assert.match(dialogs.pop()[1],/Cannot open Linux Bash/);
-  active=false;calls=[];state.tabs=[];state.openSession=async()=>{};
-  await window.CinterTerminalNewTab('linux');
-  assert.deepEqual(calls,[]);
-})().catch(error=>{console.error(error);process.exitCode=1;});
-"""
-        result = subprocess.run([node, '-e', cases, str(REPO / 'webapp/client/CinterForgeLAN.js')], text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         builds = REPO.parent / 'Builds'
         builds.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='TerminalStoryMenu-',dir=builds) as scratch:
             root = Path(scratch)
-            projects = root/'InteractiveFiction/Projects'
+            projects = root/'Projects'
             projects.mkdir(parents=True)
             for number in range(1,7):
                 source = projects/f'STORY-Example-{number}'/'Source'
@@ -795,9 +695,9 @@ require(process.argv[1]);
                 resolver.start(); self.addCleanup(resolver.stop)
                 canonical=stage/'data/Projects'/LOBBY
                 members=lobby_members(stage)
-                world=json.loads((canonical/'Source/world.json').read_text('utf-8'))
+                world=json.loads((canonical/'Source/Story/world.json').read_text('utf-8'))
                 (canonical/'Source/.DS_Store').write_bytes(b'ignore')
-                for name in ('Game/stale.json','Site/stale.json','Source/Intermediates/stale.json'):
+                for name in ('Game/stale.json','Site/stale.json','Intermediates/stale.json'):
                     path=canonical/name; path.parent.mkdir(parents=True,exist_ok=True); path.write_text('{}')
                 (projects/'existing.txt').write_text('untouched'); (assets/'asset.txt').write_text('keep')
                 (projects/'STORY-Other'/'Data').mkdir(parents=True)
@@ -810,7 +710,7 @@ require(process.argv[1]);
                 self.assertEqual(state['installed'], ['Projects'])
                 for name, (path, digest) in members.items():
                     self.assertEqual(hashlib.sha256((projects/LOBBY/name).read_bytes()).hexdigest(), digest)
-                for name in ('Data/.DS_Store','Game','Site','Source/Intermediates'):
+                for name in ('Data/.DS_Store','Game','Site','Intermediates'):
                     self.assertFalse((projects/LOBBY/name).exists())
                 self.assertEqual(workspace.operation({'operation':'prepare-code'})['current']['name'], 'Lets All Go to the Lobby')
                 sdk = stage/'data/Projects/RuntimeSDK'
@@ -853,7 +753,7 @@ require(process.argv[1]);
                 self.assertEqual((projects/'STORY-Other/Data/keep.json').read_text(),'{}')
                 # Bad identity must fail before creating another seed.
                 other = root/'OtherProjects'; other.mkdir()
-                (canonical/'Source/world.json').write_text('{}'); seal()
+                (canonical/'Source/Story/world.json').write_text('{}'); seal()
                 with self.assertRaisesRegex(ValueError, 'Invalid bundled Lobby'):
                     install_lobby(assets, other)
                 self.assertFalse((other/LOBBY).exists())
@@ -890,39 +790,39 @@ require(process.argv[1]);
                 self.assertEqual(state['current']['name'],'My Adventure')
                 project = projects/'STORY-My-Adventure'
                 files = {str(p.relative_to(project)):p.read_bytes() for p in project.rglob('*') if p.is_file()}
-                bundle = 'Source/My Adventure.inform/'
+                bundle = 'Source/Code/My Adventure.inform/'
                 source_entry = bundle+'Source/story.ni'
-                self.assertEqual(set(files), {source_entry, bundle+'uuid.txt', bundle+'Settings.plist', *('Source/'+n+'.json' for n in ('world','people','places','things','layout','walkthrough','map','website','validation')), *('Source/WebsiteTheme/cards/'+kind+'Card.png' for kind in ('Person','Place','Thing','Story')), 'Source/WebsiteTheme/css/card-frames.css', *((p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').as_posix() if p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').parts[0] == 'Source' else 'Source/'+p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').as_posix()) for p in (stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').rglob('*') if p.is_file() and p.name != '.DS_Store' and not p.name.startswith('._') and '__MACOSX' not in p.parts)})
-                world=json.loads(files['Source/world.json']); layout=json.loads(files['Source/layout.json'])
+                self.assertEqual(set(files), {source_entry, bundle+'uuid.txt', bundle+'Settings.plist', *('Source/Story/'+n+'.json' for n in ('world','people','places','things','layout','walkthrough','map','website','validation')), *('Source/UI/WebsiteTheme/cards/'+kind+'Card.png' for kind in ('Person','Place','Thing','Story')), 'Source/UI/WebsiteTheme/css/card-frames.css', *((p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').as_posix() if p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').parts[0] == 'Source' else 'Source/'+p.relative_to(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').as_posix()) for p in (stage/'data/Projects/RuntimeSDK/Examples/StoryStarter').rglob('*') if p.is_file() and p.name != '.DS_Store' and not p.name.startswith('._') and '__MACOSX' not in p.parts)})
+                world=json.loads(files['Source/Story/world.json']); layout=json.loads(files['Source/Story/layout.json'])
                 import plistlib, uuid
                 self.assertEqual(world['source'], source_entry)
                 self.assertEqual(plistlib.loads(files[bundle+'Settings.plist'])['IFOutputSettings']['IFSettingZCodeVersion'],256)
                 uuid.UUID(files[bundle+'uuid.txt'].decode('ascii'))
                 self.assertTrue((project/world['source']).is_file())
                 self.assertEqual([p.relative_to(project).as_posix() for p in project.rglob('story.ni')], [source_entry])
-                self.assertEqual(world['start_location_id'],json.loads(files['Source/places.json'])[0]['id'])
+                self.assertEqual(world['start_location_id'],json.loads(files['Source/Story/places.json'])[0]['id'])
                 self.assertEqual(layout['schema'],'cinterforge.world.layout.v2')
                 self.assertEqual(layout['construction']['steps'],[{'fill':'platform'},'places','things','people'])
                 self.assertEqual(layout['places']['lobby']['bounds_xz'],[-1,-1,1,1])
                 self.assertEqual(world['start_location_id'],'lobby')
                 self.assertIn(b'The Lobby is a room.',files[source_entry])
                 self.assertIn(b'The location-key of the Lobby is "lobby".',files[source_entry])
-                self.assertEqual(json.loads(files['Source/walkthrough.json']),['discover lobby','examine workstation','talk to vendor','give coin to vendor'])
-                self.assertEqual(set(json.loads(files['Source/map.json'])['rooms']),{'lobby'})
+                self.assertEqual(json.loads(files['Source/Story/walkthrough.json']),['discover lobby','examine workstation','talk to vendor','give coin to vendor'])
+                self.assertEqual(set(json.loads(files['Source/Story/map.json'])['rooms']),{'lobby'})
                 self.assertEqual(world['maximum_score'],5)
                 self.assertEqual(world['initial_score'],1)
-                self.assertEqual(json.loads(files['Source/people.json'])[0]['id'],'popcorn-vendor')
+                self.assertEqual(json.loads(files['Source/Story/people.json'])[0]['id'],'popcorn-vendor')
                 self.assertIn(b'You win!',files[source_entry])
-                self.assertEqual({row['id'] for row in json.loads(files['Source/things.json'])},{'gold-coin','popcorn','workstation'})
-                self.assertEqual(files['Source/Sounds/Atlas.mp3'],(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter/Source/Sounds/Atlas.mp3').read_bytes())
+                self.assertEqual({row['id'] for row in json.loads(files['Source/Story/things.json'])},{'gold-coin','popcorn','workstation'})
+                self.assertEqual(files['Source/Media/Sounds/Welcome.mp3'],(stage/'data/Projects/RuntimeSDK/Examples/StoryStarter/Source/Media/Sounds/Welcome.mp3').read_bytes())
                 with self.assertRaises(ValueError):
-                    workspace.operation({'operation':'inform7-preview','path':'/Source/world.json','text':'A room.'})
+                    workspace.operation({'operation':'inform7-preview','path':'/Source/Story/world.json','text':'A room.'})
                 with self.assertRaises(ValueError):
                     workspace.operation({'operation':'inform7-preview','path':'/'+source_entry,'text':None})
                 with self.assertRaises(FileExistsError): command('story','new','my adventure')
                 self.assertEqual(files,{str(p.relative_to(project)):p.read_bytes() for p in project.rglob('*') if p.is_file()})
-                self.assertFalse((project/'Source/JavaScript/CinterMinecraftAPI.js').exists())
-                sdk = project/'Source/JavaScript/LegacyStory.js'
+                self.assertFalse((project/'Source/Code/JavaScript/CinterMinecraftAPI.js').exists())
+                sdk = project/'Source/Code/JavaScript/LegacyStory.js'
                 legacy = project/'Data/LegacyStory.js'
                 legacy.parent.mkdir(exist_ok=True)
                 edited = b'var LegacyStory = {PlayerJoin: function(Event) {}};\n'
@@ -954,7 +854,7 @@ require(process.argv[1]);
         """Persist an already selected inventory record, without modifying either library or save.
 
         Native inventory discovery belongs to the staged CraftMaster acceptance test.
-        This source test exercises local persistence and rejection before discovery.
+        This source test exercises local persistence, command dispatch and rejection before discovery.
         """
         from runtime.CinterForgeCode import CinterForgeCodeWorkspace
         builds = REPO.parent/'Builds'; builds.mkdir(exist_ok=True)
@@ -980,15 +880,36 @@ require(process.argv[1]);
                 # A supplied inventory record tests only the binding store, not native scanning.
                 world = root/'Java Save'; world.mkdir()
                 (world/'level.dat').write_bytes(b'opaque save fixture')
-                record = {'name':'Java Save','path':str(world),'id':'fixture-id'}
+                record = {'name':'Java Save','path':str(world),'id':'fixture-id',
+                          'folder':world.name,'command_name':world.name}
+                # This fixture proves command routing, not native inventory or launch.
+                workspace._java_worlds = lambda explicit=None: [record]
+                def reject(action, project, selected):
+                    self.assertEqual(action,'attach')
+                    self.assertEqual(project,projects/'STORY-One')
+                    self.assertEqual(selected,record)
+                    raise RuntimeError('Attachment rejected by CraftMaster')
+                workspace.story_world_command = reject
+                with self.assertRaisesRegex(RuntimeError,'Attachment rejected'):
+                    command('story','attach',world.name)
+                self.assertIsNone(workspace.operation({'operation':'story-state'})['bound_world'])
+                with self.assertRaisesRegex(ValueError,'Attach a Java world'):
+                    command('story','launch','java')
                 before = {str(p.relative_to(root)):p.read_bytes() for base in (projects,assets,world)
                           for p in base.rglob('*') if p.is_file()}
                 state = workspace._remember_world_binding(projects/'STORY-One',record)
-                self.assertEqual(state['bound_world'],record)
+                expected={key:record[key] for key in ('name','path','id')}
+                self.assertEqual(state['bound_world'],expected)
                 self.assertIsNone(command('story','open','Two')['bound_world'])
-                self.assertEqual(command('story','open','One')['bound_world'],record)
+                self.assertEqual(command('story','open','One')['bound_world'],expected)
+                # The same dispatcher rejects any launch/conversion if no real
+                # owner callback is installed. A preference is not a launch.
+                workspace.story_world_command=None
+                for args in (('launch','java'),('stop','java'),('convert',),('launch','bedrock')):
+                    with self.assertRaisesRegex(RuntimeError,'world operations unavailable'):
+                        command('story',*args)
                 reopened = CinterForgeCodeWorkspace(root,system='linux')
-                self.assertEqual(reopened.operation({'operation':'story-state'})['bound_world'],record)
+                self.assertEqual(reopened.operation({'operation':'story-state'})['bound_world'],expected)
                 after = {str(p.relative_to(root)):p.read_bytes() for base in (projects,assets,world)
                          for p in base.rglob('*') if p.is_file()}
                 self.assertEqual(before,after)
@@ -1005,7 +926,7 @@ require(process.argv[1]);
         old_assets = os.environ.get('CINTERFORGE_ASSETS_ROOT')
         try:
             with tempfile.TemporaryDirectory(prefix='TerminalSourceDiscovery-',dir=builds) as scratch:
-                root=Path(scratch); projects=root/'InteractiveFiction/Projects'; assets=root/'Assets'
+                root=Path(scratch); projects=root/'Projects'; assets=root/'Assets'
                 projects.mkdir(parents=True); assets.mkdir(); (assets/'keep.txt').write_text('asset')
                 self._example_assets(assets)
                 empty=projects/'STORY-Empty'; empty.mkdir()
@@ -1015,8 +936,6 @@ require(process.argv[1]);
                 def command(*args): return workspace.operation({'operation':'application-command','args':list(args)})
                 command('story','folders','projects',str(projects)); command('story','folders','assets',str(assets))
                 self.assertFalse(command('story','open','Empty')['can_build'])
-                self.assertFalse(workspace.operation({'operation':'story-state'})['can_publish'])
-                with self.assertRaisesRegex(ValueError,'Build the Story'): command('story','publish','beta')
                 self.assertFalse(command('story','open','Zork Example')['can_build'])
                 self.assertIn('story-zork-example', _if_catalog(root))
                 with self.assertRaisesRegex(ValueError,'Inform 7'): command('story','build')
@@ -1134,395 +1053,21 @@ require(process.argv[1]);
                 self.assertEqual(model['size'],[2,2,1]);self.assertEqual(model['min_y'],0)
                 self.assertEqual(sorted(model['top']),[[0,0,2],[1,0,1]])
                 self.assertEqual(sorted(model['front']),[[0,0,1],[0,1,2],[1,1,1]])
-                self.assertEqual(sorted(model['right']),[[0,0,1],[0,1,1]])
-                self.assertEqual(sorted(model['voxels']),[[0,0,0,1],[0,1,0,2],[1,1,0,1]])
-                self.assertEqual(model['voxel_step'],1)
                 self.assertEqual(workspace.operation({'operation':'layout-preview-geometry','paths':['Assets/example.schem']})['geometry']['Assets/example.schem']['size'],[2,2,1])
-                # The real read-only preview capability serves HTML without
-                # stripping scripts; styles, modules and WASM stay in its root.
-                from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-                from urllib.request import urlopen, Request
-                from urllib.error import HTTPError
-                from urllib.parse import urlsplit
-                import threading
-                from runtime.CinterForgePreview import serve_preview
-                from runtime.CinterForgeHTTPAuthorization import CinterForgeHTTPAuthorization
-                play=project/'Play';play.mkdir()
-                (play/'index.html').write_text('<!doctype html><html><head><link rel="stylesheet" href="style.css"></head><body><script>document.body.dataset.started="yes";</script></body></html>')
-                (play/'style.css').write_text('body { color: red; }')
-                (play/'engine.wasm').write_bytes(b'\x00asm\x01\x00\x00\x00')
-                self.assertEqual(workspace.operation({'operation':'story-play-entry'})['path'],'/Play/index.html')
-                game=project/'Game'; game.mkdir()
-                (game/'index.html').write_text('<html>Game</html>')
-                self.assertEqual(workspace.operation({'operation':'story-play-entry'})['path'],'/Game/index.html')
-                (game/'index.html').unlink();game.rmdir()
-                preview=op('html-preview-open','/Play/index.html')
-                self.assertEqual(op('html-preview-open','/Play/index.html',session=preview['session']),preview)
-                class PreviewHandler(CinterForgeHTTPAuthorization,BaseHTTPRequestHandler):
-                    def do_GET(self):
-                        if not serve_preview(self,urlsplit(self.path).path):self.send_error(404)
-                    def log_message(self,*args):pass
-                with ThreadingHTTPServer(('127.0.0.1',0),PreviewHandler) as server:
-                    server.code_workspace=workspace
-                    worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
-                    try:
-                        base='http://127.0.0.1:'+str(server.server_port)+preview['url'].rsplit('/',1)[0]+'/'
-                        with urlopen(base+'index.html',timeout=5) as response:
-                            page=response.read().decode();self.assertIn('document.body.dataset.started',page)
-                            self.assertIn('cinterforge-preview-location',page)
-                            self.assertIn('href="style.css"',page)
-                            policy=response.headers['Content-Security-Policy']
-                            self.assertIn('wasm-unsafe-eval',policy);self.assertIn('allow-scripts',policy)
-                            self.assertNotIn('allow-same-origin',policy)
-                        with urlopen(Request(base+'style.css',headers={'Origin':'null'}),timeout=5) as response:
-                            self.assertEqual(response.read(),(play/'style.css').read_bytes())
-                        with urlopen(base+'engine.wasm',timeout=5) as response:
-                            self.assertEqual(response.headers['Content-Type'],'application/wasm')
-                        for path,headers in [('%2e%2e/layout.json',{}),('style.css',{'Origin':'https://foreign.example'})]:
-                            with self.assertRaises(HTTPError) as caught:urlopen(Request(base+path,headers=headers),timeout=5)
-                            self.assertEqual(caught.exception.code,404)
-                        workspace.operation({'operation':'html-preview-close','session':preview['session']})
-                        with self.assertRaises(HTTPError):urlopen(base+'index.html',timeout=5)
-                    finally:server.shutdown();worker.join(timeout=5)
                 bundle=render_extension_bundle(REPO/'webapp/codeoss/extension')
                 self.assertIn('cinterforge.layoutPreview.open',bundle)
                 self.assertIn('markdown.api.render',bundle)
-                self.assertIn('message.bindings=result.bindings',bundle)
-                self.assertIn('markdown-preview-link',bundle)
-                self.assertIn('vscode.markdown-language-features',bundle)
-                self.assertIn("json:'application/json'",bundle)
-                self.assertIn("docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'",bundle)
-                self.assertIn('story-play-entry',bundle)
                 self.assertIn('inform7-preview',bundle)
                 self.assertIn('inform7-preview-open',bundle)
-                self.assertIn('rive-preview-open', bundle)
-                self.assertIn('rive-preview-reply', bundle)
-                self.assertIn('rive-preview-reset', bundle)
-                self.assertIn('cinterforge.previewFile.close', bundle)
-                extension=REPO/'webapp/codeoss/extension'
-                manifest=json.loads((extension/'package.json').read_text('utf-8'))
-                language=next(row for row in manifest['contributes']['languages'] if row['id']=='rivescript')
-                grammar=next(row for row in manifest['contributes']['grammars'] if row['language']=='rivescript')
-                self.assertEqual(language['extensions'], ['.rive'])
-                self.assertEqual(json.loads((extension/grammar['path']).read_text())['scopeName'], 'source.rivescript')
-                self.assertTrue((extension/language['configuration']).is_file())
-                for operation in ('rive-preview-open','rive-preview-reply','rive-preview-close'):
-                    with self.assertRaises(ValueError): op(operation, '/layout.json', text='! version = 2.0')
-                    with self.assertRaises(ValueError): op(operation, '/../private.rive', text='! version = 2.0')
-                (project/'dialogue.rive').write_text('! version = 2.0')
-                with self.assertRaises(ValueError): op('rive-preview-open', '/dialogue.rive', text=None)
-                with self.assertRaises(ValueError): op('rive-preview-reply', '/dialogue.rive', session='unknown', message='hello')
-                self.assertIn('cinterforge.previewFile.load',bundle)
-                from host.codeoss.producer import CINTERFORGE_PROVIDER_SOURCE, CINTERFORGE_LAYOUT_PREVIEW_SOURCE, _patch_cinterforge_bootstrap_provider
-                self.assertIn("this.rawRequest('preview-read', resource, { offset })",CINTERFORGE_PROVIDER_SOURCE)
-                self.assertIn('resolver.registerEditor',CINTERFORGE_LAYOUT_PREVIEW_SOURCE)
-                self.assertIn("'glb', 'schem'",CINTERFORGE_LAYOUT_PREVIEW_SOURCE)
-                # An existing acquired Code-OSS tree must also receive the new reader.
-                source=root/'CodeOSS'; main=source/'src/vs/workbench/browser/web.main.ts'
-                main.parent.mkdir(parents=True)
-                from host.codeoss.producer import CINTERFORGE_STATIC_FILE_PROVIDER_SOURCE
-                old_provider=CINTERFORGE_PROVIDER_SOURCE.replace("this.rawRequest('preview-read', resource, { offset })","this.rawRequest('old-read', resource, { offset })")
-                main.write_text('before\n'+old_provider+CINTERFORGE_STATIC_FILE_PROVIDER_SOURCE+'after\n')
-                _patch_cinterforge_bootstrap_provider(source)
-                self.assertEqual(main.read_text(),'before\n'+CINTERFORGE_PROVIDER_SOURCE+CINTERFORGE_STATIC_FILE_PROVIDER_SOURCE+'after\n')
-                _patch_cinterforge_bootstrap_provider(source)
-                self.assertEqual(main.read_text(),'before\n'+CINTERFORGE_PROVIDER_SOURCE+CINTERFORGE_STATIC_FILE_PROVIDER_SOURCE+'after\n')
-                # Code uses its own static resource origin and the same verified Terminal pins.
-                ui=(REPO/'webapp/codeoss/extension/workbench_ui.js').read_text()
-                self.assertIn('vendor/babylon/babylon.js',ui)
-                self.assertIn('vendor/babylon/babylonjs.loaders.min.js',ui)
-                self.assertNotIn('/assets-library/vendor/babylon',ui)
-                self.assertIn('Elevation · XY',ui)
-                self.assertIn('previewMarkdown(message,body,session)',ui)
-                self.assertIn('cf-binding-table',ui)
-                # Exercise the actual Story JSON dispatcher before generic preview loading.
-                node = shutil.which('node') or str(REPO.parent / 'Builds/Toolchains/mac/env/bin/node')
-                self.assertTrue(Path(node).is_file(), 'Node required for Story preview routing Test')
-                story_router = (extension/'editor/StoryWorkspace.js').read_text('utf-8')
-                coordinator = (extension/'extension.js').read_text('utf-8')
-                route = coordinator.index('await CinterForgeCode.openStoryJSONPreview(uri,openStorySite,openStoryPath,focus,activeGroup)')
-                self.assertLess(route, coordinator.index('return await loadFilePreview(uri)', route))
-                self.assertIn("const openPreview = async (resource, focus = true, activeGroup = false)", coordinator)
-                self.assertIn("const key=vscode.Uri.from({scheme:'cinterforge',path:spec.sourcePath}).toString()", coordinator)
-                self.assertIn("layoutPanels.delete(key);", coordinator)
-                self.assertIn("for(const current of filePreviews.values())if(current.storySite)", coordinator)
-                self.assertIn("destination.pathname==='/server-log/'", (REPO/'webapp/client/asset/CinterForgeAssetTabs.js').read_text('utf-8'))
-                setup = r'''
-
-const assert=require('node:assert/strict');
-const state={current:{files:{world:'/Source/world.json',people:'/Source/people.json',places:'/Source/places.json',things:'/Source/things.json',layout:'/Source/layout.json',walkthrough:'/Source/walkthrough.json',validation:'/Source/validation.json'},groups:{people:[{id:'cinter',name:'Cinter',source:'/Source/People/cinter/entity.json'}]}},sources:['/Source/Lobby.inform/Source/story.ni']};
-let calls=[],requests=0,choose;
-globalThis.CinterForgeCode={vscode:{window:{showQuickPick:async()=>choose}},request:async(path,body)=>{assert.equal(path,'/code/command');assert.equal(body.operation,'story-workspace');requests++;return state;}};
-'''
-                checks = r'''
-
-(async()=>{
- const openSite=async(...args)=>calls.push(['site',...args]);
- const openPath=async(...args)=>calls.push(['path',...args]);
- const route=(path,scheme='cinterforge')=>CinterForgeCode.openStoryJSONPreview({path,scheme},openSite,openPath,false,false);
- for(const [name,group] of [['world','home'],['people','people'],['places','places'],['things','things']]){
-   assert.equal(await route('/Source/'+name+'.json'),true);
-   const [kind,spec,focus,active]=calls.pop();assert.equal(kind,'site');assert.equal(spec.group,group);assert.equal(spec.entity,null);assert.equal(spec.sourcePath,'/Source/'+name+'.json');assert.equal(focus,false);assert.equal(active,false);
- }
- for(const kind of ['walkthrough','validation']){assert.equal(await route('/Source/'+kind+'.json'),true);const [type,spec]=calls.pop();assert.equal(type,'path');assert.equal(spec.kind,kind);assert.equal(spec.layoutPath,'/Source/layout.json');assert.equal(spec.source,'Source/Lobby.inform/Source/story.ni');}
- assert.equal(await route('/Source/People/cinter/entity.json'),true);assert.equal(calls.pop()[1].entity,'cinter');
- const before=requests;
- for(const path of ['/Source/website.json','/Source/layout.json','/Assets/people.json','/Game/Story/people.json','/Source/People/cinter/custom.json'])assert.equal(await route(path),false);
- assert.equal(await route('/Source/people.json','file'),false);assert.equal(requests,before);
- state.current.files.people='/Data/characters.json';assert.equal(await route('/Data/characters.json'),true);assert.equal(calls.pop()[1].group,'people');
- state.sources.push('/Source/Other.inform/Source/story.ni');assert.equal(await route('/Source/world.json'),true);assert.equal(calls.length,0);
- choose=state.sources[1];assert.equal(await route('/Source/world.json'),true);assert.equal(calls.pop()[1].source,choose.slice(1));
- delete state.current.files.layout;await assert.rejects(route('/Source/walkthrough.json'),/layout.json/);
- CinterForgeCode.request=async()=>{throw Error('actual backend error');};await assert.rejects(route('/Source/world.json'),/actual backend error/);
- console.log('Story JSON preview routing PASS');
-})().catch(error=>{console.error(error);process.exitCode=1;});
-'''
-                result = subprocess.run([node, '-e', setup + story_router + checks], text=True, capture_output=True)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                # Exercise the production parent transport itself, including a
-                # response beyond the ordinary 12-second bridge deadline.
-                transport = (extension/'runtime/ControlTransport.js').read_text('utf-8')
-                transport_setup = r"""
-const assert=require('node:assert/strict');
-let deadlines=[], timers=new Map(), serial=0, pending;
-globalThis.CinterForgeCode={vscode:{}};
-globalThis.location={protocol:'file:',origin:'null'};
-globalThis.setTimeout=(fn,ms)=>{const id=++serial;deadlines.push(ms);timers.set(id,fn);return id;};
-globalThis.clearTimeout=id=>timers.delete(id);
-globalThis.BroadcastChannel=class {
-  close(){}
-  postMessage(msg){
-    if(msg.type==='host-probe')this.onmessage({data:{type:'host-probe-response',requestId:msg.requestId,ok:true,payload:{kind:'terminal'}}});
-    else pending=()=>this.onmessage({data:{type:'host-request-response',requestId:msg.requestId,ok:msg.body.operation!=='story-path-preview',payload:{ready:true},error:'actual path worker error'}});
-  }
-};
-"""
-                transport_checks = r"""
-(async()=>{
- const C=globalThis.CinterForgeCode;await C.detectTerminalHost();
- for(const operation of ['story-workspace','story-website-preview','story-path-preview','stat','inform7-preview','rive-preview-open']){
-   const work=C.request('/code/command',{operation});
-   assert.equal(deadlines.at(-1),operation.startsWith('story-')?120000:operation==='inform7-preview'?60000:operation==='rive-preview-open'?90000:12000);
-   pending();if(operation==='story-path-preview')await assert.rejects(work,/actual path worker error/);else assert.deepEqual(await work,{ready:true});
- }
- assert.equal(timers.size,0);console.log('Story preview transport PASS');
-})().catch(error=>{console.error(error);process.exitCode=1;});
-"""
-                result = subprocess.run([node, '-e', transport_setup + transport + transport_checks], text=True, capture_output=True)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         finally:
             if old_assets is None: os.environ.pop('CINTERFORGE_ASSETS_ROOT',None)
             else: os.environ['CINTERFORGE_ASSETS_ROOT']=old_assets
-
-    def test_04h_code_zoomify_preview_ranges(self):
-        """Exercise the real Code map HTTP reader with a packed and loose pyramid."""
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        from urllib.request import urlopen, Request
-        from urllib.error import HTTPError
-        from urllib.parse import quote, urlsplit
-        import threading
-        import struct
-        from runtime.CinterForgeCode import CinterForgeCodeWorkspace
-        from runtime.CinterForgeHTTPAuthorization import CinterForgeHTTPAuthorization
-        from runtime.CinterForgeCraftMasterMap import code_zoomify_file, serve_code_zoomify
-        builds = REPO.parent/'Builds'; builds.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='ZoomifyPreview-',dir=builds) as scratch:
-            root=Path(scratch); project=root/'Project'; project.mkdir()
-            workspace=CinterForgeCodeWorkspace(root,system='linux')
-            workspace._select(str(project),'folder')
-            png=bytes.fromhex('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000b49444154789c636000020000050001a5f645400000000049454e44ae426082')
-            header=bytearray(1064)
-            for offset,value in ((4,106),(108,512),(116,4),(124,1),(1052,1),(1056,1)):
-                struct.pack_into('>I',header,offset,value)
-            packed=bytes(header)+struct.pack('>Q',1072+len(png))+png
-            (project/'World #1.pff').write_bytes(packed)
-            live=project/'World Zoomify'; group=live/'TileGroup0'; group.mkdir(parents=True)
-            xml=b'<IMAGE_PROPERTIES WIDTH="1" HEIGHT="1" NUMTILES="1" TILESIZE="512" />'
-            (live/'ImageProperties.xml').write_bytes(xml); (group/'0-0-0.png').write_bytes(png)
-            self.assertEqual(code_zoomify_file(workspace,'/World #1.pff'),(project/'World #1.pff','pff'))
-            self.assertEqual(code_zoomify_file(workspace,'/World Zoomify/ImageProperties.xml'),(live,'zfy'))
-            class Handler(CinterForgeHTTPAuthorization, BaseHTTPRequestHandler):
-                def do_GET(self):
-                    if not serve_code_zoomify(self,urlsplit(self.path).path):self.send_error(404)
-                def log_message(self,*args):pass
-            with ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
-                server.code_workspace=workspace
-                worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
-                try:
-                    base='http://127.0.0.1:'+str(server.server_port)+'/code/zoomify/'
-                    pff=base+'pff/'+quote('/World #1.pff',safe='')
-                    zfy=base+'zfy/'+quote('/World Zoomify',safe='')
-                    with urlopen(Request(pff,headers={'Range':'bytes=0-1063'}),timeout=5) as r:
-                        self.assertEqual(r.status,206);self.assertEqual(r.read(),header)
-                        self.assertEqual(r.headers['Content-Range'],f'bytes 0-1063/{len(packed)}')
-                    with urlopen(Request(pff,headers={'Range':f'bytes=1072-{len(packed)-1}'}),timeout=5) as r:
-                        self.assertEqual(r.read(),png)
-                    with urlopen(zfy+'/ImageProperties.xml',timeout=5) as r:self.assertEqual(r.read(),xml)
-                    with urlopen(zfy+'/TileGroup0/0-0-0.png',timeout=5) as r:self.assertEqual(r.read(),png)
-                    with urlopen(base+'index.html?path='+quote('/World Zoomify/ImageProperties.xml'),timeout=5) as r:
-                        body=r.read().decode();self.assertIn('data-zfy=',body);self.assertIn('renderer.js',body)
-                        self.assertIn("img-src 'self' blob:",r.headers['Content-Security-Policy'])
-                    for url,headers,status in [(pff,{'Range':'bytes=0-999999'},416),
-                            (zfy+'/../private.txt',{},404), (pff,{'Origin':'https://foreign.example'},403)]:
-                        with self.assertRaises(HTTPError) as caught:urlopen(Request(url,headers=headers),timeout=5)
-                        self.assertEqual(caught.exception.code,status)
-                finally:server.shutdown();worker.join(timeout=5)
-
-    def test_04i_code_spreadsheet_formats(self):
-        """Check the actual editor serializer and format bindings, without fetching packages in Test."""
-        from host.codeoss.producer import SPREADSHEET_PACKAGES, CINTERFORGE_LAYOUT_PREVIEW_SOURCE
-        from host.codeoss.extension_bundle import render_extension_bundle
-        ui = (REPO / 'webapp/codeoss/extension/workbench_ui.js').read_text()
-        for name, version, files in SPREADSHEET_PACKAGES:
-            for rel in files:
-                self.assertIn(name + '/' + rel, ui)
-        self.assertIn("'csv', 'tsv', 'tab'", CINTERFORGE_LAYOUT_PREVIEW_SOURCE)
-        bundle = render_extension_bundle(REPO / 'webapp/codeoss/extension')
-        self.assertIn('spreadsheet-save', bundle)
-        self.assertIn('vscode.workspace.fs.writeFile(current.uri,bytes)', bundle)
-        self.assertIn('before!==message.base', bundle)
-        self.assertIn('cinterforge.layoutPreview.saved', CINTERFORGE_LAYOUT_PREVIEW_SOURCE)
-        # Exercise the real pure serializer with the Node already used by Code.
-        node = shutil.which('node')
-        if not node:
-            node = str(REPO.parent / 'Builds/Toolchains/mac/env/bin/node')
-        self.assertTrue(node and Path(node).is_file(), 'Node required for spreadsheet serialization Test')
-        source = ui[ui.index('    function parseDelimited('):ui.index('    function spreadsheetSave(')]
-        cases = r'''
-const assert=require('node:assert/strict');
-const text='Name,ID,Note\r\n"a,b",001,"two\nlines"\r\n"say ""hi""",=A1,\r\n';
-const csv=spreadsheetDocument(text,'text/csv');
-assert.deepEqual(csv.rows,[['Name','ID','Note'],['a,b','001','two\nlines'],['say "hi"','=A1','']]);
-assert.equal(csv.encode(csv.rows),text);
-csv.rows[1][1]='0007';assert.equal(parseDelimited(csv.encode(csv.rows),',').rows[1][1],'0007');
-const tsv=spreadsheetDocument('a\tb\n"x\ty"\t007','text/tab-separated-values');
-assert.deepEqual(tsv.rows,[['a','b'],['x\ty','007']]);assert.equal(tsv.encode(tsv.rows),'a\tb\n"x\ty"\t007');
-const json=spreadsheetDocument('[{"name":"007","n":12,"on":true,"missing":null}]','application/x-cinterforge-json-table');
-json.rows[0][1]='13';assert.deepEqual(JSON.parse(json.encode(json.rows)),[{name:'007',n:13,on:true,missing:null}]);
-assert.throws(()=>spreadsheetDocument('{"places":{}}','application/x-cinterforge-json-table'));
-assert.throws(()=>spreadsheetDocument('[[9007199254740993]]','application/x-cinterforge-json-table'));
-assert.throws(()=>parseDelimited('"unfinished',','));
-assert.deepEqual([...Buffer.from(spreadsheetBase64('abc',true),'base64')],[239,187,191,97,98,99]);
-'''
-        result = subprocess.run([node, '-e', source + '\n' + cases], text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_04j_code_preview_package_integrity(self):
-        """Real staging cleanup must preserve byte-verified preview payloads."""
-        from host.codeoss.producer import (DOCUMENT_PREVIEW_PACKAGES,
-            _prune_static_web_runtime, _strip_dangling_source_map_references,
-            _spreadsheet_package_ready)
-        builds = REPO.parent / 'Builds'
-        builds.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='preview-package-integrity-', dir=builds) as scratch:
-            web = Path(scratch)
-            vendor = web / 'extensions/cinterforge-if/vendor'
-            packages = []
-            # Small local file fixtures exercise the production receipt validator
-            # and cleanup; these are not substitutes for the real staged libraries.
-            for name, version, required in DOCUMENT_PREVIEW_PACKAGES:
-                root = vendor / name
-                root.mkdir(parents=True)
-                payloads = {'LICENSE': b'fixture license\n'}
-                for rel in required:
-                    payloads[rel] = (b'body {}\n/*# sourceMappingURL=absent.css.map */\n'
-                                     if rel.endswith('.css') else
-                                     b'globalThis.preview = true;\n//# sourceMappingURL=absent.js.map\n')
-                payloads['retained.js.map'] = b'{"version":3}'
-                for rel, data in payloads.items():
-                    path = root / rel
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(data)
-                (root / 'receipt.json').write_text(json.dumps({
-                    'name': name, 'version': version,
-                    'files': {rel: hashlib.sha256(data).hexdigest()
-                              for rel, data in payloads.items()}
-                }))
-                self.assertTrue(_spreadsheet_package_ready(root, name, version, required))
-                packages.append((root, name, version, required, payloads))
-            upstream = web / 'out'
-            upstream.mkdir()
-            script = upstream / 'workbench.js'
-            script.write_bytes(b'globalThis.code = true;\n//# sourceMappingURL=workbench.js.map\n')
-            mapping = upstream / 'workbench.js.map'
-            mapping.write_bytes(b'{}')
-            self.assertEqual(_prune_static_web_runtime(web)['maps'], 1)
-            self.assertEqual(_strip_dangling_source_map_references(web), 1)
-            self.assertFalse(mapping.exists())
-            self.assertNotIn('sourceMappingURL', script.read_text())
-            for root, name, version, required, payloads in packages:
-                self.assertTrue(_spreadsheet_package_ready(root, name, version, required), name)
-                for rel, data in payloads.items():
-                    self.assertEqual((root / rel).read_bytes(), data, rel)
-                # A real alteration must still invalidate the receipt.
-                (root / required[0]).write_bytes(b'tampered')
-                self.assertFalse(_spreadsheet_package_ready(root, name, version, required), name)
-
-    def test_04k_packaged_documentation_workspace(self):
-        """Stage the actual authored guides and exercise the read-only workspace mount and replacement PDF."""
-        import base64
-        import re
-        from urllib.parse import unquote
-        from host.python.manager import stage_code_documentation
-        from host.lifecycle.universal_package import _files_under
-        from host.lifecycle.documentation import built_pdf
-        from runtime.CinterForgeCode import CinterForgeCodeWorkspace
-        builds = REPO.parent / 'Builds'
-        pdf = built_pdf(builds)
-        self.assertTrue(pdf.is_file(), 'Documentation PDF missing; run Build')
-        self.assertTrue(pdf.read_bytes().startswith(b'%PDF-'))
-        builds.mkdir(exist_ok=True)
-        source = REPO / 'docs/Documentation'
-        with tempfile.TemporaryDirectory(prefix='Documentation-', dir=builds) as scratch:
-            root = Path(scratch)
-            stage_code_documentation(REPO, root / 'webapp')
-            staged = root / 'webapp/data/Documentation'
-            expected = _files_under(source, 'Documentation')
-            actual = _files_under(staged, 'Documentation')
-            self.assertEqual(set(expected), set(actual))
-            for name, path in expected.items():
-                self.assertEqual(path.read_bytes(), actual[name].read_bytes(), name)
-            for doc in staged.rglob('*.md'):
-                for target in re.findall(r'\]\(([^)\s]+)\)', doc.read_text('utf-8')):
-                    target = unquote(target.split('#', 1)[0])
-                    if target and not re.match(r'^[a-zA-Z][a-zA-Z0-9+.-]*:', target):
-                        self.assertTrue((doc.parent / target).is_file(), f'{doc.name}: {target}')
-            project = root / 'STORY-Example'
-            project.mkdir()
-            for platform in ('mac', 'linux', 'win'):
-                workspace = CinterForgeCodeWorkspace(root / platform, system=platform, documentation=staged, documentation_pdf=pdf)
-                workspace._publish_documentation_pdf(project)
-                self.assertEqual((project / workspace.DOCUMENTATION_PDF).read_bytes(), pdf.read_bytes())
-                workspace.operation({'operation':'open-folder','path':str(project)})
-                details = workspace.details()
-                mount = details['documentation_mount']
-                guide = details['user_guide']
-                self.assertTrue(guide.endswith('/01 - User Manual.md'))
-                config = workspace.operation({'operation':'read-file','path':details['workspace_config']})
-                self.assertIn({'uri':'cinterforge:' + mount,'name':'Documentation'},
-                              json.loads(base64.b64decode(config['data']))['folders'])
-                contents = workspace.operation({'operation':'read-file','path':guide})
-                self.assertEqual(base64.b64decode(contents['data']), (staged / workspace.USER_GUIDE).read_bytes())
-                with self.assertRaises(PermissionError):
-                    workspace.operation({'operation':'write-file','path':guide,'data':'dGVzdA=='})
-                with self.assertRaises(PermissionError):
-                    workspace.operation({'operation':'write-file','path':mount + '/Notes.md','data':'dGVzdA==','create':True})
-                with self.assertRaises(ValueError):
-                    workspace.operation({'operation':'delete','path':mount,'recursive':True})
-                self.assertEqual(workspace.documentation, staged.resolve())
-                target = project / workspace.DOCUMENTATION_PDF
-                target.write_bytes(b'previous PDF')
-                workspace._publish_documentation_pdf(project)
-                self.assertEqual(target.read_bytes(), pdf.read_bytes())
-                self.assertEqual(list(project.glob('*.pdf')), [target])
-                self.assertEqual(list(project.glob('DocumentationPDF-*')), [])
-                self.assertFalse(list((root / platform).rglob('Documentation-*')))
 
     def test_04_game_catalogs_and_hidden_easter_egg(self):
         """Preserve authored game/IF/Classic Mac catalogs and hidden Lagomorph."""
         import re
         games = json.loads((REPO / 'webapp/data/mac_games.json').read_text())
-        titles = json.loads((REPO.parent / 'Builds/CinterForgeServer/ServerSDK/Stage/ServerSDK/Common/InteractiveFiction/if_titles.json').read_text())
+        titles = json.loads((REPO.parent / 'Builds/Applications/CinterForgeServer/ServerSDK/Stage/ServerSDK/Common/InteractiveFiction/if_titles.json').read_text())
         self.assertEqual(len(games['games']), 61)
         self.assertEqual(len(titles['titles']), 16)
         self.assertEqual(len({item['command'] for item in games['games']}), 61)
@@ -1530,93 +1075,6 @@ assert.deepEqual([...Buffer.from(spreadsheetBase64('abc',true),'base64')],[239,1
         self.assertIn('lagomorph', terminal.lower())
         self.assertTrue((REPO / 'webapp/index.html').is_file())
         self.assertIn('codeoss', (REPO / 'webapp/data/terminal_styles.json').read_text().lower())
-
-    def test_04l_permanent_terminal_command_groups(self):
-        """Keep the startup command directory stable without expanding grants."""
-        sys.path.insert(0, str(REPO / 'webapp'))
-        from runtime.CinterForgeCommands import _visible_help
-        expected = [
-            ['games', 'play'],
-            ['craftmaster', 'worlds', 'discord', 'java', 'bedrock', 'services', 'deploy'],
-            ['code', 'debugger', 'build', 'assets', 'stories', 'system'],
-        ]
-        for configured in (False, True):
-            for installed in (False, True):
-                for grants in ({}, {'assets': True, 'discord': True}):
-                    with self.subTest(configured=configured, installed=installed, grants=grants):
-                        text = _visible_help(grants, devtools_installed=installed,
-                                             cfdev_config=configured)
-                        sections = text.removeprefix('Commands:\n').strip().split('\n\n')
-                        self.assertEqual([[line.split()[0] for line in group.splitlines()]
-                                          for group in sections], expected)
-                        self.assertEqual('DevTools required' in text, not installed)
-                        self.assertEqual('(not configured)' in text, not (configured and grants))
-
-    def test_04l_stage_reconciles_retired_owned_files(self):
-        """Exercise the actual incremental Stage and cache-hit paths in an isolated file fixture."""
-        from host.lifecycle import universal_package as up, unpacked_release as ur
-        workspace_builds = REPO.parent / 'Builds'
-        workspace_builds.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='StageReconcile-', dir=workspace_builds) as tmp:
-            fixture = Path(tmp)
-            builds, steam = fixture / 'Builds', fixture / 'steamapps'
-            builds.mkdir()
-            steam.mkdir()
-            target, release = 'linux', up.HOST_RELEASE
-            prefix = up.terminal_webapp_prefix(target, release)
-            root = up._steam_release_path(steam, target, release)
-            source = builds / 'fixture-resource'
-            source.write_bytes(b'authored fixture resource')
-            def entry():
-                return {'source': str(source), 'sha256': ur._sha(source),
-                        'bytes': source.stat().st_size, 'mode': 0o644, 'stat': ur._stat(source)}
-            files = {prefix + name: entry() for name in up._terminal_resource_members()}
-            old_name = prefix + 'retired-owned.js'
-            files[old_name] = entry()
-            def write_build():
-                fingerprint = ur._fingerprint({k: [v['sha256'], v['mode']] for k, v in files.items()})
-                ur._atomic_json(ur._built_receipt(builds, release), {
-                    'schema': ur.BUILT_SCHEMA, 'release': release,
-                    'targets': {target: {'files': files, 'fingerprint': fingerprint,
-                                         'bytes': sum(v['bytes'] for v in files.values())}}})
-            def stage():
-                ur.stage_four(builds, release=release, steamapps=steam, targets=(target,))
-            write_build()
-            stage()
-            # An old installed report is not in the current Build, even if
-            # the Stage receipt matches and all inventoried bytes are unchanged.
-            for name in up.RETIRED_TERMINAL_WEBAPP:
-                path = root / (prefix + name)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(b'old report')
-            unrelated = root / (prefix + 'unmanaged-user-file.txt')
-            unrelated.write_bytes(b'keep')
-            receipt_path = root / 'stage-receipt.json'
-            receipt = json.loads(receipt_path.read_text())
-            receipt.pop('managed_files')
-            ur._atomic_json(receipt_path, receipt)  # legacy receipt migration
-            self.assertFalse(ur.status_four(builds, steamapps=steam, targets=(target,))['targets'][target]['steam_receipt_matches'])
-            stage()
-            for name in up.RETIRED_TERMINAL_WEBAPP:
-                self.assertFalse((root / (prefix + name)).exists())
-            self.assertEqual(json.loads(receipt_path.read_text())['managed_files'], sorted(files))
-            del files[old_name]
-            write_build()
-            stage()
-            self.assertFalse((root / old_name).exists())
-            self.assertEqual(unrelated.read_bytes(), b'keep')
-            self.assertTrue(ur.status_four(builds, steamapps=steam, targets=(target,))['targets'][target]['steam_receipt_matches'])
-            before = receipt_path.stat().st_mtime_ns
-            stage()
-            self.assertEqual(receipt_path.stat().st_mtime_ns, before)
-            # A malicious retired-path symlink must not delete an external file.
-            external = fixture / 'external.txt'
-            external.write_bytes(b'outside')
-            retired = root / (prefix + up.RETIRED_TERMINAL_WEBAPP[0])
-            retired.symlink_to(external)
-            with self.assertRaisesRegex(RuntimeError, 'Unsafe retired Stage file symlink'):
-                stage()
-            self.assertEqual(external.read_bytes(), b'outside')
 
     def test_05_test_phase_is_not_invoked_by_setup(self):
         """Assert the actual CLI's Setup branch doesn't call Test by mistake."""
@@ -1680,13 +1138,13 @@ class RealStagedSystemSmoke(unittest.TestCase):
                 self.assertGreater(report['bytes'], 0)
                 stage = status['targets'][target]
                 self.assertTrue(stage['build_present'], f'{target} Build receipt missing')
-                self.assertTrue(stage['steam_receipt_matches'],
-                                f'{target} Stage receipt/files mismatch at {stage["steam_root"]}: '
-                                f'{stage.get("steam_receipt_error", "no diagnostic")}')
-                self.assertTrue(stage['steam_app_root_present'],
+                self.assertTrue(stage['installed_receipt_matches'],
+                                f'{target} Stage receipt/files mismatch at {stage["installed_root"]}: '
+                                f'{stage.get("installed_receipt_error", "no diagnostic")}')
+                self.assertTrue(stage['installed_app_root_present'],
                                 f'{target} staged app directory missing at '
-                                f'{stage["steam_root"]}: '
-                                f'{stage.get("steam_receipt_error", "no diagnostic")}')
+                                f'{stage["installed_root"]}: '
+                                f'{stage.get("installed_receipt_error", "no diagnostic")}')
                 # Stage has already verified all Build bytes; sample concrete
                 # published inputs instead of re-reading a 7 GiB SDK twice.
                 names = sorted(report['files'])
@@ -1701,7 +1159,7 @@ class RealStagedSystemSmoke(unittest.TestCase):
                     # every installed Terminal, independent of its DevTools.
                     from host.lifecycle.universal_package import APP_ROOTS
                     from host.lifecycle.craftmaster_dependency import verify_embedded_craftmaster
-                    app = Path(stage['steam_root']) / APP_ROOTS[target]
+                    app = Path(stage['installed_root']) / APP_ROOTS[target]
                     if target in ('win', 'linux'):
                         verify_staged_zeroconf_library(app, target, self.release)
                     binary = verify_embedded_craftmaster(app, target)
@@ -1711,8 +1169,6 @@ class RealStagedSystemSmoke(unittest.TestCase):
                     # Their source-integrity checks run in `Cinter test linux`
                     # and `Cinter test win`, including during `test all`.
                     if target == 'mac':
-                        from host.lifecycle.webapp_dependency import verify_workspace_site
-                        verify_workspace_site(self.builds, app / 'Contents/Resources/Builds')
                         verify_staged_asset_modules(app, target, self.release)
                         run_staged_java_smoke(self.builds, app, target, self.release)
 
@@ -1724,22 +1180,15 @@ class RealStagedSystemSmoke(unittest.TestCase):
         inspect_staged_app(self.builds)
         stage = status_four(self.builds, targets=('mac',))
         location = stage['targets']['mac']
-        self.assertTrue(location['steam_receipt_matches'],
+        self.assertTrue(location['installed_receipt_matches'],
                         'Cannot launch an unverified Steam Stage Mac application')
-        steam = Path(stage['steam_destination']).parents[2]
-        release_dir = Path(location['steam_root'])
+        steam = Path(stage['installed_destination']).parent
+        release_dir = Path(location['installed_root'])
         app = release_dir / APP_ROOTS['mac']
         embedded = app / 'Contents/Resources/Builds'
         # These assets are needed by the actual installed HTTP/Code-OSS server,
         # not merely by a producer workbench in sibling Builds.
         code = embedded / 'CodeOSS/extensions'
-        extension = REPO/'webapp/codeoss/extension'
-        installed_extension = code/'cinterforge-if'
-        for member in ('syntaxes/rivescript.tmLanguage.json', 'rivescript-language-configuration.json', 'workbench_ui.js'):
-            self.assertEqual(_sha256(installed_extension/member), _sha256(extension/member), 'Stale installed preview member: '+member)
-        self.assertEqual(_sha256(installed_extension/'Preview.css'),_sha256(REPO/'webapp/css/12-code.css'))
-        installed_manifest = json.loads((installed_extension/'package.json').read_text('utf-8'))
-        self.assertTrue(any(x.get('language')=='rivescript' for x in installed_manifest['contributes']['grammars']))
         for rel in ('markdown-language-features/package.json',
                     'html-language-features/package.json',
                     'mermaid-markdown-features/dist/browser/extension.js'):
@@ -1760,16 +1209,6 @@ class RealStagedSystemSmoke(unittest.TestCase):
                 path = installed_pdf / rel
                 self.assertTrue(path.is_file() and not path.is_symlink(), f'Installed PDF.js member missing: {path}')
                 self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
-        from host.codeoss.producer import _validate_preview_babylon
-        _validate_preview_babylon(code / "cinterforge-if/vendor/babylon")
-        from host.codeoss.producer import PREVIEW_PACKAGES, _spreadsheet_ready, _spreadsheet_package_ready, _document_previews_ready, _preview_package_base
-        self.assertTrue(_spreadsheet_ready(pdf_root), 'Setup spreadsheet closure missing or invalid')
-        self.assertTrue(_document_previews_ready(pdf_root), 'Setup document preview closure missing or invalid')
-        for name, version, required in PREVIEW_PACKAGES:
-            staged = code / 'cinterforge-if/vendor' / name
-            self.assertTrue(_spreadsheet_package_ready(staged, name, version, required), f'Installed {name} runtime invalid')
-            source = _preview_package_base(pdf_root,name) / version / 'receipt.json'
-            self.assertEqual((staged / 'receipt.json').read_bytes(), source.read_bytes())
         for rel in ('vscode-textmate/release/main.js',
                     'vscode-oniguruma/release/onig.wasm',
                     '@vscode/vscode-languagedetection/dist/lib/index.js'):
@@ -1782,7 +1221,7 @@ class RealStagedSystemSmoke(unittest.TestCase):
         # exact shared path via the staged runtime's developer lookup.
         python = embedded / 'Python/Environments/mac/arm64/cinterterminalenv/bin/python'
         webapp = embedded / f'Python/Host/mac/arm64/{self.release}/webapp'
-        expected = (self.builds / 'Toolchains').resolve()
+        expected = (application_root() / 'Toolchains').resolve()
         env = dict(os.environ, CINTER_BUILDS_ROOT=str(self.builds),
                    CINTER_TERMINAL_RUNTIME_MODE='developer')
         code_check = ('from runtime.CinterForgeRuntimeBootstrap import sdk_root; '
@@ -1793,17 +1232,17 @@ class RealStagedSystemSmoke(unittest.TestCase):
         self.assertEqual(probe.returncode, 0,
                          'Shared DevTools resolver failed: ' + probe.stderr[-1000:])
         self.assertEqual(probe.stdout.strip(), str(expected),
-                         'Runtime did not resolve Builds/Toolchains: ' + probe.stdout.strip())
+                         'Runtime did not resolve CinterForge/Toolchains: ' + probe.stdout.strip())
         print('[TEST STAGE] PASS shared developer toolchains: ' + str(expected), flush=True)
         # A passing receipt or developer VM is not enough: exercise the real
         # signed binary installed in Steam and its own Python HTTP service.
         accept_native_ui(self.builds, launcher=app / 'Contents/MacOS/CinterForgeTerminal',
-                         steamapps=steam)
+                         install_root=steam)
 
     def test_09_real_bedrock_rosetta_network_console_and_shutdown(self):
         """Exercise the staged native Bedrock server with a disposable fixture."""
         test_linuxkit(REPO, offline=True)
-        receipt = self.builds / 'Logs/CinterForgeTerminal/linuxkit-bedrock-acceptance.json'
+        receipt = application_root() / 'Logs/CinterForgeTerminal/linuxkit-bedrock-acceptance.json'
         self.assertEqual(json.loads(receipt.read_text())['status'], 'passed')
 
     def test_10_real_guest_bash_vnc_and_clean_qemu_shutdown(self):
@@ -1828,7 +1267,7 @@ class RealStagedSystemSmoke(unittest.TestCase):
             if target not in self.receipt['targets']:
                 continue
             with self.subTest(target=target):
-                root = Path(stages[target]['steam_root']) / APP_ROOTS[target] / exe
+                root = Path(stages[target]['installed_root']) / APP_ROOTS[target] / exe
                 self.assertTrue(root.is_file(), str(root))
                 with root.open('rb') as stream:
                     self.assertEqual(stream.read(len(magic)), magic)

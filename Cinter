@@ -8,7 +8,7 @@
 # CALLERS: Preserve existing APIs, filenames, CLI flags and data formats.
 # KEY CLASSES / METHODS:
 #   _archive_cmake_diagnostics: Copy CMake's own error/configuration traces to the Terminal log root.
-#   _run_with_persistent_lifecycle_log: Stream all child output to both console and a persistent, dated log.
+#   _run_with_persistent_lifecycle_log: Stream all child output to both console and a persistent current log.
 #   invoke: Implement invoke for this module.
 #   _run_automated_regression_tests: Execute the single real staged-system smoke suite in the Test phase only.
 #   _temporary_build_services: Lifecycle phase owns only its Colima helpers, including crash cleanup.
@@ -47,13 +47,15 @@ DIRECTORY OWNERSHIP
     ``build/`` is authored source (bootstrap/resource inputs).
     ``webapp/`` is authored browser and Python application source.
     The *sibling* ``Builds/`` is the sole generated-artifact/cache directory,
-    unless a documented runtime belongs in the designated steamapps tree.
+    unless a documented runtime belongs in the designated install_root tree.
 
 Internal helpers are below the public dispatcher and grouped by purpose.
 Source-management code was moved here from ``build/fork.py``; it never resets
 an existing checkout. A separate ``CPH`` user-facing script is not required.
 """
 from __future__ import annotations
+
+from webapp.runtime.CinterForgePaths import application_root
 
 import argparse
 from datetime import datetime, timezone
@@ -83,7 +85,7 @@ SOURCE_REPOSITORIES_CSV = REPO / 'host/lifecycle/source_repositories.csv'
 SOURCE_WORKSPACE_ROOT = REPO.parent
 # The local build log is authoritative even when the console scrolls away.
 # One complete log and one machine-readable JSON result are written per command.
-LIFECYCLE_LOG_DIRECTORY = BUILDS / 'Logs' / 'CinterForgeTerminal' / 'Lifecycle'
+LIFECYCLE_LOG_DIRECTORY = application_root() / 'Logs' / 'CinterForgeTerminal' / 'Lifecycle'
 # Status is deliberately omitted: ./Cinter status all remains read-only.
 LOGGED_LIFECYCLE_ACTIONS = frozenset({
     'setup', 'build', 'stage', 'test', 'all', 'publish', 'verify', 'reboot',
@@ -107,7 +109,7 @@ def _archive_cmake_diagnostics() -> None:
     source_root = BUILDS / 'Intermediates'
     if not source_root.is_dir() or source_root.is_symlink():
         return
-    destination_root = BUILDS / 'Logs/CinterForgeTerminal/CMake'
+    destination_root = application_root() / 'Logs/CinterForgeTerminal/CMake'
     saved = 0
     for current, dirs, files in os.walk(source_root, followlinks=False):
         dirs[:] = [name for name in dirs if name not in ('.git', 'node_modules') and
@@ -133,7 +135,7 @@ def _archive_cmake_diagnostics() -> None:
 
 
 def _run_with_persistent_lifecycle_log(arguments: list[str]) -> int:
-    """Stream all child output to both console and a persistent, dated log.
+    """Stream all child output to both console and a persistent current log.
 
     The same ``Cinter`` implementation executes in a worker subprocess; it
     still owns VM startup, cleanup and interrupt handling. Nested lifecycle
@@ -144,9 +146,8 @@ def _run_with_persistent_lifecycle_log(arguments: list[str]) -> int:
     started_at = datetime.now(timezone.utc)
     label = '-'.join(re.sub(r'[^a-zA-Z0-9]+', '-', part).strip('-') for part in arguments)
     label = label[:80] or 'unknown'
-    unique_name = f'{started_at.strftime("%Y%m%d-%H%M%S-%f")}-{os.getpid()}-{label}'
-    log_path = LIFECYCLE_LOG_DIRECTORY / f'{unique_name}.log'
-    result_path = LIFECYCLE_LOG_DIRECTORY / f'{unique_name}.json'
+    log_path = LIFECYCLE_LOG_DIRECTORY / f'{label}.log'
+    result_path = LIFECYCLE_LOG_DIRECTORY / f'{label}.json'
     worker_environment = dict(os.environ)
     worker_environment[LOGGED_WORKER_MARKER] = json.dumps(arguments)
     worker_environment['PYTHONDONTWRITEBYTECODE'] = '1'
@@ -223,8 +224,6 @@ def _run_with_persistent_lifecycle_log(arguments: list[str]) -> int:
         # The JSON sidecar is the durable PASS/FAIL result; the .log preserves
         # full console context. Neither is stored under the source checkout.
         result_path.write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
-        latest = LIFECYCLE_LOG_DIRECTORY / f'latest-{label}.json'
-        latest.write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
         print(f'[CinterForgeTerminal] {result}: {" ".join(summary["command"])} '
               f'(exit {exit_code}, {summary["duration_seconds"]}s)', flush=True)
         print(f'[CinterForgeTerminal] Full log: {log_path}', flush=True)
@@ -246,7 +245,7 @@ def _run_automated_regression_tests() -> None:
     """
     print('[Cinter test] Running root host/lifecycle/test.py (real staged smoke checks)', flush=True)
     invoke(sys.executable, '-B', '-m', 'host.lifecycle.test', '-q')
-    node_executable = BUILDS / 'Toolchains/mac/env/bin/node'
+    node_executable = application_root() / 'Toolchains/mac/env/bin/node'
     if (not node_executable.is_file() or node_executable.is_symlink() or
             not os.access(node_executable, os.X_OK)):
         raise RuntimeError('Managed Node.js unavailable in Test; run ./Cinter setup all')
@@ -257,8 +256,13 @@ def _run_automated_regression_tests() -> None:
 @contextmanager
 def _temporary_build_services(argv: list[str]):
     """Lifecycle phase owns only its Colima helpers, including crash cleanup."""
-    world_only = len(argv) >= 2 and argv[:2] in (['setup', 'worlds'], ['setup', 'testgrounds'], ['publish', 'world'])
-    owner = (bool(argv) and not world_only and argv[0] in ('setup', 'build', 'test', 'publish') and
+    content_only = len(argv) >= 2 and argv[:2] in (
+        ['setup', 'worlds'], ['setup', 'testgrounds'], ['publish', 'world'],
+        ['setup', 'assets'], ['setup', 'stories'],
+        ['publish', 'assets'], ['publish', 'stories'],
+        ['setup', 'content'], ['publish', 'content'],
+    )
+    owner = (bool(argv) and not content_only and argv[0] in ('setup', 'build', 'test', 'publish') and
              not os.environ.get('CINTER_LIFECYCLE_PARENT') and
              platform.system() == 'Darwin')
     if not owner:
@@ -266,7 +270,7 @@ def _temporary_build_services(argv: list[str]):
         return
     previous = os.environ.get('CINTER_LIFECYCLE_PARENT')
     os.environ['CINTER_LIFECYCLE_PARENT'] = '1'
-    logfile = BUILDS / 'Logs/CinterForgeTerminal/colima-cleanup.log'
+    logfile = application_root() / 'Logs/CinterForgeTerminal/colima-cleanup.log'
     logfile.parent.mkdir(parents=True, exist_ok=True)
     with logfile.open('ab') as stream:
         watcher = subprocess.Popen(
@@ -314,7 +318,10 @@ def _reboot_running_terminal(component: str) -> int:
     from host.lifecycle.CinterForgeNativeOwner import existing_native_owner, LAN_HTTP_PORT
     if component not in ('server', 'docker', 'colima', 'app'):
         raise ValueError('Usage: ./Cinter reboot server|docker|colima|app')
-    owner = existing_native_owner(BUILDS)
+    from host.lifecycle.universal_package import application_root_path
+    owner_root = (BUILDS if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer'
+                  else application_root_path())
+    owner = existing_native_owner(owner_root)
     if owner is None:
         raise RuntimeError('No verified running CinterForge Terminal native app to reboot')
     origin = f'http://127.0.0.1:{LAN_HTTP_PORT}'
@@ -343,7 +350,7 @@ def _reboot_running_terminal(component: str) -> int:
     print('[Cinter reboot] ' + component + ' restart accepted; awaiting native readiness', flush=True)
     for _ in range(120):
         time.sleep(1)
-        next_owner = existing_native_owner(BUILDS)
+        next_owner = existing_native_owner(owner_root)
         if next_owner is not None and next_owner.get('instance') != owner.get('instance'):
             print('[Cinter reboot] ' + component + ' PASS: new Terminal listener ready', flush=True)
             return 0
@@ -372,8 +379,8 @@ def _runtime_environment_for_apps(phase: str, targets: tuple[str, ...]) -> None:
     from runtime.CinterForgeDevTools import (prepare_runtime_environment,
         build_runtime_environment, stage_runtime_environment)
     if phase in ('stage', 'test'):
-        from host.lifecycle.universal_package import steamapps_root
-        state = steamapps_root() / 'common/CinterForge/Applications/TerminalState'
+        from host.lifecycle.universal_package import application_root_path
+        state = application_root_path()
     for target in targets:
         if phase == 'setup':
             prepare_runtime_environment(BUILDS, target)
@@ -398,6 +405,9 @@ def main(argv: list[str]) -> int:
     its application/channel rather than inferring targets or publishing in
     response to a general Setup/Build/Stage action.
     """
+    if len(argv) >= 2 and argv[0] in ('report', 'setup', 'publish') and argv[1] in ('assets', 'stories', 'content'):
+        from host.lifecycle.library_sync import command
+        return command(BUILDS, argv)
     if argv == ['build', 'documentation']:
         _runtime_environment_for_apps('build', ({'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}[platform.system()],))
         return 0
@@ -583,8 +593,8 @@ def main(argv: list[str]) -> int:
             _ensure_buildx_plugin(BUILDS, os.environ)
             if 'mac' in craft_targets:
                 setup_craftmaster(BUILDS, targets=('mac',))
-        # Asset technology is owned by Terminal; Setup downloads and verifies
-        # browser engines once. Converter/WebApp do not need to be built.
+        # Terminal owns the asset engine; Setup verifies Server-owned Babylon.
+        # Converter/WebApp do not need to be built.
         from host.lifecycle.assets_dependency import provision_asset_dependencies
         provision_asset_dependencies(BUILDS)
         from host.lifecycle.assets_dependency import provision_voxel_browser
@@ -688,7 +698,7 @@ def main(argv: list[str]) -> int:
             invoke(sys.executable, '-B', '-m', 'host.lifecycle.cross_build', '--builds', str(BUILDS))
             from host.linux.linux_runner import build_terminal
             build_terminal(BUILDS, docker=docker,
-                           logfile=BUILDS / 'Logs/CinterForgeTerminal/linux-native-build.log')
+                           logfile=application_root() / 'Logs/CinterForgeTerminal/linux-native-build.log')
             from host.infinitemac.launcher_setup import build as build_infinitemac_hd
             build_infinitemac_hd(BUILDS)
         from host.lifecycle.universal_package import build_four
@@ -777,9 +787,9 @@ def main(argv: list[str]) -> int:
                 # Native Mac acceptance only. Full-release guest acceptance is
                 # enabled by the existing test all orchestrator. No provisioning.
                 _runtime_environment_for_apps('test', ('mac',))
-                from host.lifecycle.universal_package import _steam_release_path, steamapps_root, APP_ROOTS, HOST_RELEASE
+                from host.lifecycle.universal_package import _installed_release_path, application_root_path, APP_ROOTS, HOST_RELEASE
                 from host.lifecycle.craftmaster_dependency import (verify_embedded_craftmaster, verify_current_embedded_dependencies)
-                app = _steam_release_path(steamapps_root(), 'mac', HOST_RELEASE) / APP_ROOTS['mac']
+                app = _installed_release_path(application_root_path(), 'mac', HOST_RELEASE) / APP_ROOTS['mac']
                 verify_embedded_craftmaster(app, 'mac')
                 verify_current_embedded_dependencies(BUILDS, app, 'mac')
                 _run_automated_regression_tests()
@@ -835,7 +845,7 @@ def main(argv: list[str]) -> int:
                 from host.lifecycle.craftmaster_dependency import build_craftmaster
                 build_craftmaster(BUILDS, targets=('linux',), docker=docker)
                 build_terminal(BUILDS, docker=docker,
-                               logfile=BUILDS / 'Logs/CinterForgeTerminal/linux-native-build.log')
+                               logfile=application_root() / 'Logs/CinterForgeTerminal/linux-native-build.log')
         elif target == native:
             from host.codeoss.producer import ensure_codeoss
             ensure_codeoss(REPO)
@@ -889,14 +899,19 @@ def main(argv: list[str]) -> int:
                '--builds', str(BUILDS),
                *(['--require-cross'] if platform.system() == 'Darwin' else []))
         return 0
-    if argv == ['install', 'devtools']:
-        # The same self-contained command is bundled into each native app.
-        # It retrieves the optional shared SDK from the published public URLs
-        # ONLY after showing size/path and receiving explicit confirmation.
-        # Explicit app command runs as its own process, not as a Host import.
-        invoke(sys.executable, '-B', str(REPO / 'webapp/CinterForgeTerminal.py'),
-               '--terminal-cli', 'install', 'devtools')
-        return 0
+    if argv[:2] == ['install', 'devtools']:
+        from webapp.runtime.CinterForgePaths import DEVTOOLS_COMPONENTS
+        component = argv[2] if len(argv) == 3 else 'all'
+        if len(argv) > 3 or component not in (*DEVTOOLS_COMPONENTS, 'all'):
+            raise ValueError('Usage: ./Cinter install devtools [component|all]')
+        sys.path.insert(0, str(REPO / 'webapp'))
+        try:
+            from runtime.CinterForgeDevTools import _install_devtools_components
+            return _install_devtools_components(BUILDS, component=component,
+                distribution=os.environ.get('CINTER_DEVTOOLS_DISTRIBUTION',
+                    'https://cinterforge.ucreg.io/CinterForgeTerminal/Distribution/beta'))
+        finally:
+            sys.path.pop(0)
     if argv in (['verify', 'public'], ['verify', 'release'], ['verify', 'beta']):
         from host.lifecycle.universal_package import verify_public_four, update_readme_public_downloads
         selected = 'beta' if argv[1] == 'beta' else 'public'
@@ -922,6 +937,18 @@ def main(argv: list[str]) -> int:
     if argv in (['pull', 'lagomorph'], ['pull', 'lagomorph', 'internal']):
         from host.lagomorph.lagomorph_cloudflare import pull_lagomorph
         pull_lagomorph(BUILDS)
+        return 0
+    if argv[:2] == ['publish', 'devtools']:
+        from webapp.runtime.CinterForgePaths import DEVTOOLS_COMPONENTS
+        from host.lifecycle.target_publish import publish_devtools
+        options = argv[2:]
+        component = options.pop(0) if options and options[0] in (*DEVTOOLS_COMPONENTS, 'all') else 'all'
+        if len(options) > 1:
+            raise ValueError('Usage: ./Cinter publish devtools [component|all] [channel]')
+        channel = {'public': 'release'}.get(options[0], options[0]) if options else 'dryrun'
+        if channel not in ('dryrun', 'internal', 'beta', 'release'):
+            raise ValueError('Invalid DevTools publication channel: ' + channel)
+        publish_devtools(BUILDS, component=component, channel=channel)
         return 0
     if argv and argv[0] == 'publish':
         # No destination is a safe dry run, never a public upload. The app
@@ -995,7 +1022,7 @@ def main(argv: list[str]) -> int:
     if argv in (['test', 'win'], ['test', 'linux']):
         import json as _json
         from host.lifecycle.unpacked_release import _load, _installed_state
-        from host.lifecycle.universal_package import _steam_release_path, steamapps_root, APP_ROOTS
+        from host.lifecycle.universal_package import _installed_release_path, application_root_path, APP_ROOTS
         target = argv[1]
         from host.linux.guest_inputs import official_bedrock_archive
         archive = official_bedrock_archive(REPO, target)
@@ -1004,7 +1031,7 @@ def main(argv: list[str]) -> int:
         info = record.get('targets', {}).get(target)
         if not info:
             raise RuntimeError(f'Missing {target} Build receipt; Build this target first')
-        root = _steam_release_path(steamapps_root(), target, record['release'])
+        root = _installed_release_path(application_root_path(), target, record['release'])
         staged = _json.loads((root / 'stage-receipt.json').read_text('utf-8'))
         if staged.get('build_fingerprint') != info['fingerprint'] or staged.get('installed_state') != _installed_state(root, info['files']):
             raise RuntimeError(f'{target} Stage receipt does not match Build')
@@ -1065,19 +1092,19 @@ def main(argv: list[str]) -> int:
         invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'test', 'win')
         invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'test', '68k')
         from host.lifecycle.unpacked_release import status_four
-        from host.lifecycle.universal_package import _steam_release_path, steamapps_root, APP_ROOTS, HOST_RELEASE
+        from host.lifecycle.universal_package import _installed_release_path, application_root_path, APP_ROOTS, HOST_RELEASE
         from host.lifecycle.craftmaster_dependency import verify_embedded_craftmaster
-        steam = steamapps_root()
+        steam = application_root_path()
         for target in ('mac', 'linux', 'win'):
             verify_embedded_craftmaster(
-                _steam_release_path(steam, target,
+                _installed_release_path(steam, target,
                     HOST_RELEASE) / APP_ROOTS[target], target)
         result = status_four(BUILDS)
         if not result['complete_build_receipt'] or not result['complete_stage_receipt']:
             raise RuntimeError('Automated Test requires three built and staged native releases; '
                                'run ./Cinter all all. Stage state: ' +
-                               str(result['steam_destination']))
-        if not all(item['build_present'] and item['steam_app_root_present']
+                               str(result['installed_destination']))
+        if not all(item['build_present'] and item['installed_app_root_present']
                    for item in result['targets'].values()):
             raise RuntimeError('Automated Test found missing unpacked native builds or staged apps')
         print('[Cinter test] PASS Mac native UI/hosting, shared guest sessions, three verified '
@@ -1088,13 +1115,14 @@ def main(argv: list[str]) -> int:
                      '       ./Cinter setup|build|stage|test devtools\n'
                      '       ./Cinter setup all\n'
                      '       ./Cinter setup testgrounds # refresh only the beta server fixture\n'
+                     '       ./Cinter report|setup|publish assets|stories|content internal [--select RESOURCE] [--replace]\n'
                      '       ./Cinter setup worlds [internal|beta|release]\n'
                      '       ./Cinter worlds [internal|beta|release]\n'
                      '       ./Cinter publish world ["<worldname>" <internal|beta|release|all>]\n'
                      '       ./Cinter toolchain check\n'
                      '       ./Cinter build cfterminal all # 3 native apps, unpacked; DevTools independent\n'
                      '       ./Cinter reboot server|docker|colima|app # restart only, no build\n'
-                     '       ./Cinter stage all  # copy unpacked Builds into Steam steamapps\n'
+                     '       ./Cinter stage all  # copy unpacked Builds into Steam install_root\n'
                      '       ./Cinter status all # unpacked Build/Stage receipts (read-only)\n'
                      '       ./Cinter all mac    # setup, build/stage/test Mac only; no publish\n'
                      '       ./Cinter all all    # setup, build, stage, native Mac test; no publish\n'
@@ -1111,7 +1139,7 @@ def main(argv: list[str]) -> int:
                      '       ./Cinter pull lagomorph    # private source + public HFS media into Builds\n'
                      '       ./Cinter fetch all       # fetch published ZIPs into Builds (Setup only)\n'
                      '       ./Cinter fetch public    # production R2 -> Builds Distribution\n'
-                     '       ./Cinter install devtools # confirm optional public SDK install to Steam\n'
+                     '       ./Cinter install devtools [mac|win|linux|vm-mac|vm-guests|68k|shared|all]\n'
                      '       ./Cinter launch cinterforge-os linuxkit Release --server <directory>')
 
 

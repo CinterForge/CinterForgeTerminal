@@ -31,11 +31,14 @@ Docker Desktop and Homebrew are not prerequisites. Never tell a user to run brew
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import json
 import base64
 import hashlib
 import os
 import plistlib
+import re
 import shlex
 from pathlib import Path
 import platform
@@ -153,7 +156,7 @@ def ensure_qemu(builds: Path) -> dict[str, str]:
     Do not install Homebrew, build QEMU, start a VM, or modify system paths.
     The entire portable bin/lib/share closure is retained for unified DevTools.
     """
-    root = builds / 'Toolchains/mac'
+    root = application_root() / 'Toolchains/mac'
     stage = root / 'qemu'
     receipt = stage / 'cinter-qemu-receipt.json'
     expected_receipt = {'package': QEMU_PACKAGE, 'version': QEMU_VERSION,
@@ -220,7 +223,7 @@ def ensure_qemu(builds: Path) -> dict[str, str]:
 
 
 def _mamba(builds: Path) -> Path:
-    toolchain = builds / 'Toolchains/mac'
+    toolchain = application_root() / 'Toolchains/mac'
     executable = toolchain / 'mamba/bin/micromamba'
     if executable.is_file():
         return executable
@@ -241,12 +244,60 @@ def _mamba(builds: Path) -> Path:
     return executable
 
 
+def _quote_pkg_config_wrapper(prefix: Path) -> None:
+    """Make the Conda pkg-config wrapper safe in the native macOS data root.
+
+    Conda's pkg-config 0.29.2 shell wrapper fails when its prefix contains
+    spaces. Preserve its native executable, package lookup and flags; only
+    correct shell quoting. Replace rather than edit in place because Conda
+    may hard-link the installed file to the package cache.
+    """
+    wrapper = prefix / 'bin/pkg-config'
+    if not wrapper.is_file():
+        raise RuntimeError(f'Managed pkg-config missing: {wrapper}')
+    source = wrapper.read_bytes()
+    if not source.startswith(b'#!'):
+        # A future package may supply a native executable directly. The
+        # required version and library probes below still execute it.
+        return
+    text = source.decode('utf-8')
+    fixed = text.replace(
+        'echo $(dirname $(dirname ${_GUESS_FILE}))',
+        'dirname "$(dirname "${_GUESS_FILE}")"',
+    )
+    fixed = fixed.replace(
+        '$(${PC_PREFIX}/bin/pkg-config.bin ',
+        '$("${PC_PREFIX}/bin/pkg-config.bin" ',
+    )
+    fixed = re.sub(
+        r'^(\s*)\$\{PC_PREFIX\}/bin/pkg-config\.bin(?= )',
+        r'\1"${PC_PREFIX}/bin/pkg-config.bin"',
+        fixed,
+        flags=re.MULTILINE,
+    )
+    if fixed == text:
+        return  # Already quoted, or a different wrapper; probe the actual tool.
+    if not (prefix / 'bin/pkg-config.bin').is_file():
+        raise RuntimeError(f'Conda pkg-config native executable missing: {prefix / "bin/pkg-config.bin"}')
+    mode = wrapper.stat().st_mode & 0o777
+    fd, name = tempfile.mkstemp(prefix='pkg-config-', dir=wrapper.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(fixed)
+        temporary.chmod(mode)
+        temporary.replace(wrapper)
+    finally:
+        temporary.unlink(missing_ok=True)
+    print('[MAC BOOTSTRAP] corrected pkg-config shell quoting for native prefix', flush=True)
+
+
 def ensure_macos_tools(builds: Path) -> dict[str, str]:
     if platform.system() != 'Darwin':
         raise RuntimeError('Mac bootstrapper is macOS-only')
     if not shutil.which('xcrun'):
         raise RuntimeError('Full Xcode/Command Line Tools required before setup')
-    tools = builds / 'Toolchains/mac'
+    tools = application_root() / 'Toolchains/mac'
     prefix = tools / 'env'
     mamba = _mamba(builds)
     from host.devtools.assimp_library import assimp_ready, prebuilt_assimp
@@ -272,6 +323,7 @@ def ensure_macos_tools(builds: Path) -> dict[str, str]:
             command = ['create', '--yes', '--prefix', str(prefix)]
         _run([str(mamba), *command, '--channel', 'conda-forge', *PACKAGES],
              env=dict(os.environ, MAMBA_ROOT_PREFIX=str(tools / 'mamba-cache')))
+    _quote_pkg_config_wrapper(prefix)
     for name, path in expected.items():
         if not path.is_file():
             raise RuntimeError(f'Clean-Mac tool provisioning incomplete: {name} absent at {path}')
@@ -279,6 +331,7 @@ def ensure_macos_tools(builds: Path) -> dict[str, str]:
         _run([str(path), 'version' if name in ('go', 'buildx') else
               '-version' if name in ('ffmpeg', 'ffprobe', 'magick') else
               '--help' if name in ('msiinfo', 'msiextract') else '--version'])
+    _run([str(expected['pkg-config']), '--modversion', 'cairo'])
     if not any((prefix / 'bin' / name).is_file() for name in ('7zz', '7z')):
         # Some 7zip builds use 7zz and others use 7z. Both can expand CAB.
         _run([str(mamba), 'install', '--yes', '--prefix', str(prefix),
@@ -322,12 +375,12 @@ def managed_state_root(builds: Path) -> Path:
     builds = builds.resolve()
     if builds.name != 'Builds' or not builds.is_dir():
         raise RuntimeError(f'Expected existing sibling Builds: {builds}')
-    state = builds / VM_STATE_FOLDER
+    state = application_root() / VM_STATE_FOLDER
     socket = state / 'l' / ('colima-' + COLIMA_PROFILE) / 'ssh.sock.1234567890123456'
     if len(os.fsencode(socket)) >= SOCKET_PATH_LIMIT:
         raise RuntimeError(f'Managed Lima socket would be {len(os.fsencode(socket))} bytes '
                            f'(limit {SOCKET_PATH_LIMIT}): {socket}')
-    for part in (builds / 'CFTVM', state, state / 'l', state / 'c',
+    for part in (application_root() / 'CFTVM', state, state / 'l', state / 'c',
                  state / 'docker'):
         if part.is_symlink() or (part.exists() and not part.is_dir()):
             raise RuntimeError(f'Managed VM state must be a real directory: {part}')
@@ -349,7 +402,7 @@ def managed_environment(builds: Path) -> dict[str, str]:
             Path(env['COLIMA_HOME']) != state / 'c' or
             Path(env['DOCKER_CONFIG']) != state / 'docker'):
         raise RuntimeError('LinuxKit c backend does not match the supplied sibling Builds root')
-    tools = builds.resolve() / 'Toolchains/mac'
+    tools = application_root() / 'Toolchains/mac'
     env['PATH'] = os.pathsep.join((str(tools / 'qemu/bin'),
                                   str(tools / 'linuxkit/bin'),
                                   str(tools / 'lima/bin'), str(tools / 'env/bin'),
@@ -359,7 +412,7 @@ def managed_environment(builds: Path) -> dict[str, str]:
 
 def _stage_lima(builds: Path) -> Path:
     """Install official SHA-256 pinned Lima + guest agents entirely in Builds."""
-    root = builds / 'Toolchains/mac'
+    root = application_root() / 'Toolchains/mac'
     stage = root / 'lima'
     binpath = stage / 'bin/limactl'
     sources = ((LIMA_URL, LIMA_SHA256, 'lima'),
@@ -451,11 +504,11 @@ def _ensure_buildx_plugin(builds: Path, env: dict[str, str]) -> Path:
     A retry replaces an outdated managed plugin atomically without removing
     the Conda-managed executable or any cached VM state.
     """
-    source = builds.resolve() / 'Toolchains/mac/env/bin/docker-buildx'
+    source = application_root() / 'Toolchains/mac/env/bin/docker-buildx'
     if not source.is_file() or source.is_symlink():
         raise RuntimeError(f'Mac Setup missing pinned docker-buildx executable: {source}')
     config = Path(env['DOCKER_CONFIG'])
-    if not config.is_relative_to(builds.resolve()):
+    if not config.is_relative_to(application_root() / "CFTVM"):
         raise RuntimeError(f'Managed Docker configuration escaped Builds: {config}')
     plugins = config / 'cli-plugins'
     if plugins.is_symlink() or (plugins.exists() and not plugins.is_dir()):
@@ -476,7 +529,7 @@ def _ensure_buildx_plugin(builds: Path, env: dict[str, str]) -> Path:
             temporary.replace(target)
         finally:
             temporary.unlink(missing_ok=True)
-    docker = builds.resolve() / 'Toolchains/mac/env/bin/docker'
+    docker = application_root() / 'Toolchains/mac/env/bin/docker'
     probe = _probe([str(docker), 'buildx', 'version'], env=env)
     if probe.returncode or 'buildx' not in probe.stdout.lower():
         raise RuntimeError('Managed Docker Buildx plugin is not operational: ' + probe.stdout[-800:])
@@ -522,7 +575,7 @@ def ensure_docker(builds: Path) -> str:
                            + health.stdout[-1200:])
     state = managed_state_root(builds)
     state.mkdir(parents=True, exist_ok=True)
-    root = builds / 'Toolchains/mac'
+    root = application_root() / 'Toolchains/mac'
     manifest = state / 'backend.json'
     paths = ('lima/bin/limactl', 'env/bin/colima', 'env/bin/docker',
              'env/bin/docker-buildx')
@@ -556,7 +609,7 @@ def stop_linuxkit_build_backend(builds: Path) -> None:
     profile_home = Path(env['COLIMA_HOME']) / profile
     if not instance.exists() and not profile_home.exists():
         return
-    root = builds / 'Toolchains/mac'
+    root = application_root() / 'Toolchains/mac'
     colima = root / 'env/bin/colima'
     if not colima.is_file():
         raise RuntimeError('LinuxKit managed VM exists but Colima executable is missing')
@@ -589,11 +642,11 @@ def cleanup_watchdog(builds: Path) -> int:
             # The owner may have been killed after Bedrock and while the
             # single x86-64 t image was building. Recover that VM as well;
             # never stop a live native-app owner's session or foreign guests.
-            state = builds / 'CFTVM/T'
+            state = application_root() / 'CFTVM/T'
             if state.is_dir() and (state / 'c/t/colima.yaml').is_file():
                 from host.lifecycle.CinterForgeLifecycleVM import CinterForgeLifecycleVM
                 vm = CinterForgeLifecycleVM(builds)
-                sdk = builds / 'Toolchains'
+                sdk = application_root() / 'Toolchains'
                 env = vm.environment(sdk)
                 if not vm.native_owner_active(env):
                     print('[MAC BOOTSTRAP] Recovering interrupted x86-64 t Setup VM',
@@ -610,7 +663,7 @@ def ensure_linuxkit_cli(builds: Path) -> Path:
     LinuxKit's root v1.3.0 Go module does NOT contain src/cmd/linuxkit.
     Work only under sibling Builds; no Homebrew/global installs.
     """
-    root = builds / 'Toolchains/mac'
+    root = application_root() / 'Toolchains/mac'
     executable = root / 'linuxkit/bin/linuxkit'
     if executable.is_file():
         _run([str(executable), 'version'])

@@ -17,6 +17,8 @@ exit codes, mount evidence, and missing assertions for failed smoke tests.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import json
 from pathlib import Path
 import shlex
@@ -65,7 +67,7 @@ int main(void) {
     return 0;
 }
 ''', encoding='utf-8')
-    logs = builds / 'Logs/CinterForgeTerminal'
+    logs = application_root() / 'Logs/CinterForgeTerminal'
     logs.mkdir(parents=True, exist_ok=True)
     transcript = logs / 'windows-wine-smoke.log'
     receipt = logs / 'windows-wine-smoke.json'

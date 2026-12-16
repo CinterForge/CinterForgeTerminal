@@ -23,6 +23,8 @@ unpacks it inside Builds. Rebuild/launch uses only the verified local files.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import hashlib
 import json
 import os
@@ -63,7 +65,7 @@ def _files(root: Path) -> dict[str, str]:
 
 
 def verify(builds: Path) -> Path:
-    root = builds / 'Toolchains/WebView2/FixedRuntime/x64' / VERSION
+    root = application_root() / 'Toolchains/WebView2/FixedRuntime/x64' / VERSION
     manifest = root / 'manifest.json'
     if not manifest.is_file():
         raise RuntimeError('Required fixed WebView2 browser runtime is not installed: ' + str(root))
@@ -99,7 +101,7 @@ def ensure(builds: Path, *, executor=None) -> Path:
     builds = builds.resolve()
     if builds.name != 'Builds':
         raise RuntimeError('WebView2 fixed browser must be provisioned into sibling Builds')
-    root = builds / 'Toolchains/WebView2/FixedRuntime/x64' / VERSION
+    root = application_root() / 'Toolchains/WebView2/FixedRuntime/x64' / VERSION
     if root.exists():
         return verify(builds)
     cache = builds / 'Intermediates/CinterForgeTerminal/WebView2'
@@ -136,7 +138,7 @@ def ensure(builds: Path, *, executor=None) -> Path:
             result = subprocess.run(command, text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, timeout=1200)
         elif platform.system() == 'Darwin':
-            bins = builds / 'Toolchains/mac/env/bin'
+            bins = application_root() / 'Toolchains/mac/env/bin'
             seven = next((bins / n for n in ('7zz', '7z') if (bins / n).is_file()), None)
             if not seven:
                 raise RuntimeError('Mac Setup must install 7zip into Builds to unpack WebView2 CAB')

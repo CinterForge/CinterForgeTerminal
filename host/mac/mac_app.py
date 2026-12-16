@@ -26,6 +26,8 @@ Cloudflare distribution packaging is a separate release lifecycle.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import argparse
 import filecmp
 import hashlib
@@ -205,11 +207,11 @@ def _stage_complete_resources(builds: Path, app: Path) -> None:
         (builds / 'InteractiveFiction/CodeOSS/Web', payload / 'CodeOSS'),
         (builds / 'Applications/CinterForgeCode/Emulators/Quadra650/Lagomorph',
          payload / 'Applications/CinterForgeCode/Emulators/Quadra650/Lagomorph'),
-        (builds / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64',
+        (builds / 'Applications/CinterForgeServer/Dependencies/LinuxKit/mac/arm64',
          payload / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64'),
-        (builds / 'CinterForgeServer/Dependencies/BedrockDisplay/linux',
+        (builds / 'Applications/CinterForgeServer/Dependencies/BedrockDisplay/linux',
          payload / 'CinterForgeServer/Dependencies/BedrockDisplay/linux'),
-        (builds / 'CinterForgeTerminal/Dependencies/ZMachine/0.3.2',
+        (builds / 'Applications/CinterForgeTerminal/Dependencies/ZMachine/0.3.2',
          payload / 'CinterForgeTerminal/Dependencies/ZMachine/0.3.2'),
     )
     # CinterForgeTerminal owns all authored shell files in its repository.
@@ -277,7 +279,7 @@ def _stage_complete_resources(builds: Path, app: Path) -> None:
     _stage_cinterforge_extension(payload / 'CodeOSS',
                                 dependency_root=builds / 'InteractiveFiction/CodeOSS')
     # A Build consumer must never repair Setup outputs. Reject absent browser
-    # tokenizer/extension files in the final app before codesign and Steam Stage.
+    # tokenizer/extension files in the final app before codesign and installed Stage.
     validate_codeoss_web(payload / 'CodeOSS')
     embedded_host = payload / 'Python/Host/mac/arm64' / HOST_RELEASE
     embedded = embedded_host / 'webapp'
@@ -572,7 +574,7 @@ def _verify_signature(app: Path) -> None:
 
 
 def application(builds: Path) -> Path:
-    return builds / 'CinterForgeTerminal/Applications/mac/arm64/Release/CinterForge Terminal.app'
+    return builds / 'Applications/CinterForgeTerminal/Applications/mac/arm64/Release/CinterForge Terminal.app'
 
 
 def stage(builds: Path) -> Path:
@@ -638,10 +640,10 @@ def launch(builds: Path, *, verify: bool = False) -> Path:
     if not launcher.is_file():
         raise RuntimeError('Mac app not staged; run ./Cinter stage mac')
     _verify_signature(app)
-    logs = builds / 'Logs/CinterForgeTerminal'
+    logs = application_root() / 'Logs/CinterForgeTerminal'
     logs.mkdir(parents=True, exist_ok=True)
     log = logs / 'mac-app.log'
-    working = builds / 'Run/CinterForgeTerminal/mac'
+    working = builds / 'Servers/Run/CinterForgeTerminal/mac'
     working.mkdir(parents=True, exist_ok=True)
     with log.open('w', encoding='utf-8') as output:
         process = subprocess.Popen([str(launcher)], cwd=working,
@@ -675,7 +677,7 @@ def launch(builds: Path, *, verify: bool = False) -> Path:
 
 
 def accept_native_ui(builds: Path, *, launcher: Path | None = None,
-                     steamapps: Path | None = None) -> None:
+                     install_root: Path | None = None) -> None:
     """Run real JS/native acceptance using the installed signed app, when supplied.
 
     Do not use the Build-tree executable as a substitute for the one actually
@@ -685,19 +687,19 @@ def accept_native_ui(builds: Path, *, launcher: Path | None = None,
     launcher = launcher.resolve(strict=True)
     app = launcher.parent.parent.parent
     _verify_signature(app)
-    logs = builds / 'Logs/CinterForgeTerminal'
+    logs = application_root() / 'Logs/CinterForgeTerminal'
     logs.mkdir(parents=True, exist_ok=True)
-    working = builds / 'Run/CinterForgeTerminal/mac'
+    working = builds / 'Servers/Run/CinterForgeTerminal/mac'
     working.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
-    if steamapps is not None:
+    if install_root is not None:
         # Never accidentally execute the signed staged app in Xcode developer
         # mode when Test was invoked from a developer shell.
         env.pop('CINTER_BUILDS_ROOT', None)
         env['CINTER_TERMINAL_RUNTIME_MODE'] = 'installed'
-        env['CINTER_STEAMAPPS'] = str(steamapps.resolve(strict=True))
-    evidence = logs / ('mac-installed-ui-acceptance.log' if steamapps else 'mac-ui-acceptance.log')
-    if steamapps is not None:
+        env['CINTERFORGE_ROOT'] = str(install_root.resolve(strict=True))
+    evidence = logs / ('mac-installed-ui-acceptance.log' if install_root else 'mac-ui-acceptance.log')
+    if install_root is not None:
         # Never attach to a developer/foreign HTTP service and accidentally
         # report its working WebView as evidence for this staged installation.
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -707,7 +709,7 @@ def accept_native_ui(builds: Path, *, launcher: Path | None = None,
                                    'quit the existing Terminal first (no process killed)')
     # The normal lifecycle streams subprocess output in real time. Native UI
     # acceptance does the same instead of hiding minutes of startup/cleanup
-    # inside capture_output; the full transcript also remains in Builds/Logs.
+    # inside capture_output; the full transcript also remains in CinterForge/Logs.
     with evidence.open('w', encoding='utf-8') as transcript:
         process = subprocess.Popen([str(launcher), '--accept-ui'], cwd=working,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

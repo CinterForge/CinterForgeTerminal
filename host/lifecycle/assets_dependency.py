@@ -1,10 +1,12 @@
 """CinterForgeTerminal-owned versioned Asset Engine and pinned browser runtime.
 
-Setup provisions Babylon; Build assembles immutable assets under sibling Builds;
-Stage installs ONLY receipt-verified Build outputs. Converter, WebApp and Server
-consume this Terminal-produced bundle, never the opposite direction.
+Setup verifies Server-owned pinned Babylon libraries; Build assembles immutable
+assets under sibling Builds. Stage installs ONLY receipt-verified Build outputs.
+Terminal owns Blockify and its asset engine, not a second Babylon distribution.
 """
 from __future__ import annotations
+
+from webapp.runtime.CinterForgePaths import application_root
 
 import hashlib
 import json
@@ -15,7 +17,6 @@ import sys
 import subprocess
 import tempfile
 import time
-import urllib.request
 
 from host.lifecycle.universal_package import _python_cache_member
 from host.lifecycle.craftmaster_dependency import dependency_remote, dependency_source, _local_source_fingerprint
@@ -51,7 +52,7 @@ def source_root() -> Path:
 
 
 def release_root(builds: Path) -> Path:
-    return Path(builds) / 'Shared/CinterForgeTerminal/Assets' / VERSION
+    return Path(builds) / 'Applications/CinterForgeTerminal/Assets' / VERSION
 
 
 def digest(path: Path) -> str:
@@ -75,13 +76,20 @@ def _pins() -> dict:
     return record
 
 
+def babylon_source(builds: Path) -> Path:
+    """One authoring-time browser library source, owned by Server."""
+    server = dependency_source(builds, 'CinterForgeServer')
+    return (server / 'cf/ifserver/resources/Code/IFPlayer/Runtime/Libs/vendor/babylon'
+            / _pins()['version'])
+
+
 def asset_dependencies_ready(builds: Path) -> bool:
-    """Read-only Setup-cache gate: refuse stale/missing browser dependencies."""
-    pins = _pins()
-    root = Path(builds) / 'Dependencies/Babylon' / pins['version']
-    return all((root / name).is_file() and not (root / name).is_symlink()
-               and digest(root / name) == pins['assets'][name]['sha256']
-               for name in PIN_FILES)
+    """Read-only Setup gate for the shared, pinned browser library inputs."""
+    try:
+        provision_asset_dependencies(builds)
+    except (RuntimeError, OSError):
+        return False
+    return True
 
 
 _VOXEL_SCHEMA = 'cinterforge.terminal.voxel-browser.v2'
@@ -91,7 +99,7 @@ _VOXEL_PRODUCER = 'cf/ifserver/maintenance/install/blockbench_install.py'
 
 def voxel_root(builds: Path) -> Path:
     """Keep this product's generated browser editor out of WebApp's outputs."""
-    return Path(builds) / 'CinterForgeTerminal/Dependencies/Voxel'
+    return Path(builds) / 'Applications/CinterForgeTerminal/Dependencies/Voxel'
 
 
 def _git_read(*args: str, cwd: Path) -> str:
@@ -300,7 +308,7 @@ def _voxel_setup_inputs(builds: Path, source: Path, server: Path) -> dict:
     for name in ('node', 'npm'):
         # Setup's dirty gate runs before managed PATH is activated. Use the
         # existing shared native DevTools installation on the Mac producer.
-        executable = (builds / 'Toolchains/mac/env/bin' / name if platform.system() == 'Darwin'
+        executable = (application_root() / 'Toolchains/mac/env/bin' / name if platform.system() == 'Darwin'
                       else Path(shutil.which(name) or ''))
         if not executable.is_file():
             raise RuntimeError('Voxel Setup requires provisioned ' + name)
@@ -439,14 +447,14 @@ def media_toolchains_ready(builds: Path) -> bool:
     """Read-only check so a pre-asset Setup receipt cannot hide missing tools."""
     import platform
     if platform.system() == 'Darwin':
-        mac = Path(builds) / 'Toolchains/mac/env/bin'
+        mac = application_root() / 'Toolchains/mac/env/bin'
         if not all((mac / name).is_file() for name in ('ffmpeg', 'ffprobe', 'magick')):
             return False
         from host.devtools.assimp_library import assimp_ready
         if not assimp_ready(mac.parent):
             return False
     from host.windows.windows_install import REQUIRED
-    root = Path(builds) / 'Toolchains/Windows/MSYS2'
+    root = application_root() / 'Toolchains/Windows/MSYS2'
     if not all((root / name).is_file() for name in REQUIRED):
         return False
     from host.windows.windows_environment import WindowsCrossEnvironment
@@ -459,41 +467,16 @@ def media_toolchains_ready(builds: Path) -> bool:
 
 
 def provision_asset_dependencies(builds: Path) -> Path:
-    """Setup-only: acquire the pinned browser JS, verify all bytes, reuse valid cache."""
+    """Verify Server's existing bytes; never download or create a second cache."""
     pins = _pins()
-    target = Path(builds) / 'Dependencies/Babylon' / pins['version']
-    target.mkdir(parents=True, exist_ok=True)
+    root = babylon_source(builds)
     for name in PIN_FILES:
-        destination = target / name
-        expected = pins['assets'][name]['sha256']
-        if destination.is_symlink():
-            raise RuntimeError('Refusing symlinked Babylon dependency: ' + str(destination))
-        if destination.is_file():
-            if digest(destination) != expected:
-                raise RuntimeError('Modified pinned Babylon dependency: ' + str(destination))
-            continue
-        partial = destination.with_name(name + '.partial')
-        if partial.exists() or partial.is_symlink():
-            raise RuntimeError('Incomplete Babylon download requires recovery: ' + str(partial))
-        print('[TERMINAL ASSETS SETUP] Downloading ' + name, flush=True)
-        try:
-            request = urllib.request.Request(pins['assets'][name]['url'], headers={
-                'User-Agent': 'CinterForgeTerminal/2026'})
-            with urllib.request.urlopen(request, timeout=60) as response, partial.open('wb') as out:
-                size = 0
-                checkpoint = time.monotonic()
-                while part := response.read(1024 * 1024):
-                    out.write(part)
-                    size += len(part)
-                    if time.monotonic() - checkpoint >= 5:
-                        print(f'[TERMINAL ASSETS SETUP] {name}: {size / 1048576:.1f} MiB', flush=True)
-                        checkpoint = time.monotonic()
-            if digest(partial) != expected:
-                raise RuntimeError('Pinned Babylon upstream SHA-256 mismatch: ' + name)
-            os.replace(partial, destination)
-        finally:
-            partial.unlink(missing_ok=True)
-    return target
+        source = root / name
+        if source.is_symlink() or not source.is_file():
+            raise FileNotFoundError('Missing Server-owned Babylon library: ' + str(source))
+        if digest(source) != pins['assets'][name]['sha256']:
+            raise RuntimeError('Server-owned Babylon SHA-256 mismatch: ' + str(source))
+    return root
 
 
 def _voxel_web_files(builds: Path) -> dict[str, Path]:
@@ -556,14 +539,9 @@ def build_asset_engine(builds: Path) -> Path:
     """Build-only: package original unmodified algorithms, viewer and assembler."""
     src = source_root()
     target = release_root(builds)
-    pins = _pins()
+    browser = provision_asset_dependencies(builds)
     build_voxel_browser(builds)
     voxel_files = _voxel_web_files(builds)
-    browser = Path(builds) / 'Dependencies/Babylon' / pins['version']
-    for name in PIN_FILES:
-        file = browser / name
-        if file.is_symlink() or not file.is_file() or digest(file) != pins['assets'][name]['sha256']:
-            raise FileNotFoundError('Setup-provisioned pinned Babylon missing/mismatched: ' + str(file))
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='cinter-terminal-assets-', dir=target.parent) as temp:
         candidate = Path(temp) / VERSION

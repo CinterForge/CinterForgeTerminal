@@ -12,7 +12,7 @@ METHODS
 BOUNDARY
     This duplicates the narrowly scoped runtime protocol; only the local HTTP
     API and existing receipt on disk couple the two independently owned layers.
-    The default developer receipt remains under Builds/CinterForgeTerminal/Config.
+    The default developer receipt remains under Builds/Settings/Terminal.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ LAN_HTTP_PORT = 20300
 
 
 def existing_native_owner(builds: Path) -> dict | None:
-    path = Path(builds) / 'CinterForgeTerminal/Config/http-owner.json'
+    path = Path(builds) / 'Settings/Terminal/http-owner.json'
     try:
         if (path.parent.is_symlink() or path.is_symlink() or not path.is_file() or
                 path.stat().st_size > 2048 or

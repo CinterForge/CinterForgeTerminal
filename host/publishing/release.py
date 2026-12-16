@@ -107,7 +107,7 @@ def _test_receipt(builds: Path, platform: str, arch: str, release: str, stage_sh
 def _stage_entries(builds: Path, release: str, channel: str, product: str) -> list[dict]:
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', release):
         raise ValueError('Unsafe release identifier')
-    root = (builds / ('CinterForgeTerminal/Staged' if product == 'terminal' else 'Python/Host')).resolve()
+    root = (builds / ('Applications/CinterForgeTerminal/Staged' if product == 'terminal' else 'Python/Host')).resolve()
     entries = []
     for platform in TARGETS:
         platform_dir = root / platform
@@ -177,7 +177,7 @@ def prepare(builds: Path, release: str, channel: str, *, product: str = 'termina
                            for x in entries]}
     build_id = hashlib.sha256(_canonical(identity)).hexdigest()[:20]
     prefix = f'{OBJECT_ROOTS[product]}/releases/{release}/{build_id}'
-    outbox = builds / 'CinterForgeTerminal/Publish/Outbox' / product / channel / release / build_id
+    outbox = builds / 'Applications/CinterForgeTerminal/Publish/Outbox' / product / channel / release / build_id
     outbox.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='candidate-', dir=outbox.parent) as td:
         temp = Path(td)

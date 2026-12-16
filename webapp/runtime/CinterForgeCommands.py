@@ -85,10 +85,10 @@ CRAFTMASTER_HELP = '''craftmaster [command|world]
   craftmaster                   Open the CraftMaster Admin Console (Worlds)
   craftmaster report            Open the same Admin Console
   craftmaster <world>           Convert a Java world and open its live map
-  craftmaster setup content local|interserver|beta|release
-                                Verify and install published University content
-  craftmaster publish content local|interserver|beta|release
-                                Build and distribute authored University content
+  craftmaster setup sdk local|interserver|beta|release
+                                Verify and install published RuntimeSDK and University content
+  craftmaster publish sdk local|interserver|beta|release
+                                Build and distribute RuntimeSDK and University content
   craftmaster help              Show these commands
   java help                     Java server commands
   bedrock help                  Bedrock server commands
@@ -132,7 +132,7 @@ JAVA_HELP = '''java [command]
 
 DEVTOOLS_HELP = '''devtools [install|update|uninstall|version|list|report|help]
     devtools                          Ask to start installed DevTools or install them
-    devtools install <path/to/source>  Install cross-platform DevTools
+    devtools install <path/to/source> [component]  Install selected DevTools (default all)
     devtools update                    Update cross-platform DevTools
     devtools uninstall                 Remove verified managed DevTools files
     devtools version                   Show installed DevTools version
@@ -204,7 +204,7 @@ def _visible_help(capabilities: dict[str, bool], *, devtools_installed: bool,
 
 def _assets_root_for_session() -> Path:
     """One mutable root selected by the already-running Terminal owner."""
-    root = os.environ.get('CINTER_TERMINAL_STATE_ROOT', '')
+    root = os.environ.get('CINTER_TERMINAL_WRITABLE_ROOT', '')
     if not root or not Path(root).is_absolute() or Path(root).is_symlink():
         raise RuntimeError('assets requires an active trusted Terminal session')
     from runtime.assets import CinterForgeAssetViews
@@ -256,7 +256,7 @@ def _cli_if_catalog():
             raise RuntimeError('Duplicate short IF command: ' + command)
         result[command] = entry
     from runtime.CinterForgeState import _if_catalog
-    state = os.environ.get('CINTER_TERMINAL_STATE_ROOT')
+    state = os.environ.get('CINTER_TERMINAL_WRITABLE_ROOT')
     if state:
         if os.environ.get('CINTER_TERMINAL_URL') and os.environ.get('CINTER_TERMINAL_TOKEN'):
             local = _api('/code/command', body={'operation': 'story-catalog'})['stories']
@@ -314,27 +314,16 @@ def _mac_launch(command, entry):
 
 
 def _if_root():
-    from pathlib import Path
-    import platform
-    configured = os.environ.get('CINTER_STEAMAPPS') or os.environ.get('CFOS_STEAMAPPS')
-    if configured:
-        steam = Path(configured).expanduser()
-    elif platform.system() == 'Darwin':
-        steam = Path.home() / 'Library/Application Support/Steam/steamapps'
-    elif platform.system() == 'Linux':
-        steam = Path.home() / '.local/share/Steam/steamapps'
-    else:
-        steam = Path(os.environ.get('PROGRAMFILES(X86)', 'C:/Program Files (x86)')) / 'Steam/steamapps'
-    if steam.name.lower() != 'steamapps' or not steam.is_dir():
-        raise RuntimeError('Configure the actual installed Steam library with CINTER_STEAMAPPS: ' + str(steam))
-    # Resolve real libraries (including intentionally linked default Steam locations).
-    return steam.resolve() / 'common/CinterForge/InteractiveFiction/Titles'
+    from runtime.CinterForgePaths import application_root
+    return application_root() / 'InteractiveFiction/Titles'
 
 
 def _if_path(name, entry):
     # The short public command must never rename installed story files or saves.
     if entry.get('project'):
-        return Path(os.environ['CINTER_TERMINAL_STATE_ROOT']) / 'InteractiveFiction/Projects' / entry['project'] / 'Story' / entry['file']
+        from runtime.CinterForgePaths import projects_root
+        project = Path(entry['project_root']) if entry.get('project_root') else projects_root() / entry['project']
+        return project / 'Story' / entry['file']
     return _if_root() / Path(entry['file']).stem / entry['file']
 
 
@@ -622,8 +611,8 @@ def _craftmaster_content_command(action, target):
         from runtime.assets import CinterForgeAssetCloudflare as cloudflare
         config=cloudflare._config_path()
         if config.is_file(): env['CINTERFORGE_CLOUDFLARE_CONFIG']=str(config)
-        return subprocess.call([sys.executable,'-B',str(launcher),action,'content',target],cwd=str(repo),env=env)
-    state=Path(os.environ.get('CINTER_TERMINAL_STATE_ROOT',''))
+        return subprocess.call([sys.executable,'-B',str(launcher),action,'sdk',target],cwd=str(repo),env=env)
+    state=Path(os.environ.get('CINTER_TERMINAL_WRITABLE_ROOT',''))
     if not state.is_absolute() or state.resolve()!=state or not state.is_dir():
         raise RuntimeError('Missing trusted Terminal state root')
     engine=_packaged_craftmaster().parent.parent/'data'
@@ -634,11 +623,7 @@ def _craftmaster_content_command(action, target):
             raise RuntimeError('Packaged content installer integrity failure: '+name)
     local_directory=''; url=''
     if target=='local':
-        # Prefer the local copy in Terminal state; otherwise read an explicitly selected Assets library.
-        directory=state/'Assets/CraftUContent'
-        if not (directory/'catalog.json').is_file():
-            try: directory=_assets_root_for_session()/'CraftUContent'
-            except RuntimeError: pass
+        directory=devtools._devtools_builds_root()/'Applications/CinterForgeCraftMaster/RuntimeSDK/Distribution'
         local_directory=str(directory)
     elif target not in ('beta','release'):
         url=os.environ.get('CINTER_CRAFTMASTER_INTERSERVER_URL','')
@@ -648,7 +633,7 @@ def _craftmaster_content_command(action, target):
             entry=json.loads(config.read_text('utf-8')).get('deployments',{}).get(target,{}) if config.is_file() else {}
             host=entry.get('publicHost') or entry.get('host')
             if isinstance(host,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,252}',host): url='https://'+host
-    return subprocess.call([sys.executable,'-B',str(engine/'minecraft_data.py'),'setup-content',str(state),target,local_directory,url])
+    return subprocess.call([sys.executable,'-B',str(engine/'minecraft_data.py'),'setup-sdk',str(state),target,local_directory,url])
 
 
 def _bedrock_request_with_progress(world_name: str, path: str, body: dict) -> dict:
@@ -894,8 +879,8 @@ def execute(args: list[str]) -> int:
                 raise RuntimeError(response.get('error') or 'DevTools failed to start')
             print('DevTools guest startup requested; progress is in Server Log.', flush=True)
             return 0
-        if operation == 'install' and len(args) == 3:
-            return _CinterForgeDevTools.install_devtools(args[2])
+        if operation == 'install' and len(args) in (3, 4):
+            return _CinterForgeDevTools.install_devtools(args[2], component=args[3] if len(args) == 4 else 'all')
         if operation == 'update' and len(args) == 2:
             return _CinterForgeDevTools.install_devtools(update=True)
         if operation == 'uninstall' and len(args) == 2:
@@ -918,9 +903,9 @@ def execute(args: list[str]) -> int:
         if args[1:] in (['help'], ['--help'], ['-h']):
             print(CRAFTMASTER_HELP)
             return 0
-        if len(args)>=3 and args[1] in ('setup','publish') and args[2]=='content':
+        if len(args)>=3 and args[1] in ('setup','publish') and args[2]=='sdk':
             if len(args)!=4:
-                print('Usage: craftmaster setup|publish content local|interserver|beta|release',file=sys.stderr)
+                print('Usage: craftmaster setup|publish sdk local|interserver|beta|release',file=sys.stderr)
                 return 2
             return _craftmaster_content_command(args[1],args[3])
         # A world name opens the native incremental conversion and its live

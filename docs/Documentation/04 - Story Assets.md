@@ -1,5 +1,17 @@
 # 04 - Story Assets
 
+**Plan checkpoint: December 16, 2026 (Drop 83 delivered; Drop 84 unfinished).** The target contracts below supersede conflicting older design text. They are not release certification. Current native evidence: Terminal compiled on macOS; Stories published; Plugins built, staged and tested before R2 publication failed; Assets sync conflict, UCReg separation, end-to-end Plugins publication and installed Terminal launch remain open. Do not publish or expose unfinished features as available.
+
+### Prepared indexes, models and Installer Cards
+
+Plugins drives Converter's nine provider index producers (PD12M, Objaverse, Polyhaven, Openclipart, Heroicons, Lucide, Kenney, Incompetech, Mixamo) and their tests. Publish the prepared SQLite files independently, with verified version, size and hash records, subject to rights review. A single Installer Card identifies each provider and its prepared index; no second Card or embedded index. Mixamo indexes repository metadata only, with pinned asset references; never publish or bulk-acquire FBX/GLB assets for indexing. Selected source assets are acquired directly on demand. Cinter ships its existing Pleias Q4 brain for immediate offline use. Forge's AI Control Plugin manages catalog-driven creative models (Mitsua Diffusion One, Depth Anything V2, RealESRGAN, RemBG and future models) using shared install/uninstall/update/verify infrastructure and direct anonymous source acquisition. Do not distribute Forge weights through Cloudflare. No standalone Mitsua installer artwork required. Maintain local model acquisition acceptance; no interactive sign-in or fabricated products. Prepared-index publication is implemented in delivered Drops 81–82 but live acceptance and end-user installer dispatch remain open.
+
+### Private library synchronization (target, not yet accepted)
+
+Stories and Assets use the native CinterForge Projects and Assets roots. `content internal` synchronizes only sibling Builds `Templates`, `SharedCode`, `Lagomorph`, `Research` and `RAG`. Exclude the **entire Registry tree** from inventory, transfer, and deletion scope, including old manifests; never remove existing local Registry data during migration. Exclude operational logs, Finder debris and generated application/toolchain output. The independent UCReg lifecycle belongs to Plugins, not CraftMaster or Terminal.
+
+For private Stories, Assets and Content, identical SHA-256 hashes skip. Where bytes differ, compare original source modification timestamps preserved across staging and transfers: newer replaces older in either direction on Setup or Publish. Do not require `--replace` or create conflict copies when order is known. Equal or unavailable trustworthy timestamps with different bytes require an explicit diagnostic; never guess using staging timestamps. Verify transferred hashes and fail on actual errors. The delivered Drop 83 still uses the earlier conflict policy and includes Registry; the Drop 84 candidate is unfinished. Existing deletion protections and explicit scoped operations remain separate from this file-version policy.
+
 [Back to the User Manual](01%20-%20User%20Manual.md)
 
 ## Asset architecture and integration
@@ -42,7 +54,7 @@ ImageMagick prebuilt tools inside sibling `Builds` and the managed Linux/Windows
 toolchains. `./Cinter build` produces a SHA-256-verified shared engine under:
 
 ```
-Builds/Shared/CinterForgeTerminal/Assets/2026/
+Builds/Applications/CinterForgeTerminal/Assets/2026/
 ```
 
 `./Cinter stage` embeds the verified renderer, JS modules, Python modules and

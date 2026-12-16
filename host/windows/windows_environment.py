@@ -29,6 +29,8 @@ The Wine smoke does NOT establish native Windows WebView2 acceptance.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import hashlib
 import json
 import os
@@ -175,7 +177,7 @@ class WindowsCrossEnvironment:
 
     def _native_ready(self) -> bool:
         """Check only the managed WindowsCross/bin root; never host PATH or Wine aliases."""
-        directory = self.builds / 'Toolchains/WindowsCross/bin'
+        directory = application_root() / 'Toolchains/WindowsCross/bin'
         if directory.is_symlink() or not directory.is_dir():
             return False
         self.native_path = str(directory)
@@ -189,7 +191,7 @@ class WindowsCrossEnvironment:
 
     @property
     def stage(self) -> Path:
-        return self.builds / 'Toolchains/WindowsCross'
+        return application_root() / 'Toolchains/WindowsCross'
 
     def _docker_available(self) -> str:
         """Reuse an already operational Docker or Podman engine.
@@ -200,7 +202,7 @@ class WindowsCrossEnvironment:
         required if Setup can provision it.
         """
         engines = []
-        bundled_cli = self.builds / 'Toolchains/mac/env/bin/docker'
+        bundled_cli = application_root() / 'Toolchains/mac/env/bin/docker'
         if platform.system() == 'Darwin':
             # The Mac bootstrap / LinuxKit c producer is ARM64 and must NEVER
             # build the Debian AMD64 Wine image. Setup enters the dedicated
@@ -253,7 +255,7 @@ class WindowsCrossEnvironment:
     def validate_staged(cls, builds: Path) -> tuple[Path, dict]:
         """Verify the offline Docker image without consulting the Docker daemon."""
         digest = _image_recipe_sha256()
-        staged = builds / 'Toolchains/WindowsCross'
+        staged = application_root() / 'Toolchains/WindowsCross'
         archive = staged / f'{digest[:16]}.tar'
         manifest = staged / f'{digest[:16]}.json'
         if not archive.is_file() or not manifest.is_file() or archive.is_symlink():
@@ -276,7 +278,7 @@ class WindowsCrossEnvironment:
         from host.lifecycle.amd64_backend import require_managed_t_docker
         require_managed_t_docker(self.builds)
         assert self.docker
-        skopeo = self.builds / 'Toolchains/mac/env/bin/skopeo'
+        skopeo = application_root() / 'Toolchains/mac/env/bin/skopeo'
         if not skopeo.is_file() or skopeo.is_symlink():
             raise RuntimeError('Mac Bootstrap did not provision pinned native skopeo; '
                                're-run ./Cinter setup all')
@@ -401,7 +403,7 @@ class WindowsCrossEnvironment:
         self.docker = self._docker_available()
         self._ensure_image()
         folder, chosen = self.validate_staged(self.builds)
-        # Setup owns ONE image selection in the one shared Builds/Toolchains.
+        # Setup owns ONE image selection in the one shared CinterForge/Toolchains.
         # Build and app runtime require this exact receipt, never scan older
         # archives or select a historical image as a fallback.
         selector = folder / 'active-image.json'
@@ -444,13 +446,16 @@ class WindowsCrossEnvironment:
             return '/source/' + path.relative_to(self.repository).as_posix()
         if path == self.builds or path.is_relative_to(self.builds):
             return '/builds/' + path.relative_to(self.builds).as_posix()
-        raise RuntimeError(f'Windows cross-build path is outside source/Builds: {path}')
+        native = application_root()
+        if path.is_relative_to(native):
+            return '/run/cinterforge/' + path.relative_to(native).as_posix()
+        raise RuntimeError(f'Windows cross-build path is outside source, Builds and CinterForge: {path}')
 
     def _wine_volume_name(self) -> str:
         """Stable, private guest-native Wine state for this Builds tree/image.
 
         Docker stores named volumes on the managed Colima-w Linux disk, itself
-        under the sibling Builds/CFTVM tree. Wine's many registry/drive writes
+        under the sibling CinterForge/CFTVM tree. Wine's many registry/drive writes
         must not be made through macOS VirtioFS into /builds.
         """
         if not self.image or ':' not in self.image:
@@ -462,7 +467,7 @@ class WindowsCrossEnvironment:
         return f'cinterforge-terminal-wine-{builds_key}-{image_key}'
 
     def _wine_receipt(self) -> Path:
-        return self.builds / 'Run/CinterForgeTerminal/WindowsCross/WineVolume.json'
+        return self.builds / 'Servers/Run/CinterForgeTerminal/WindowsCross/WineVolume.json'
 
     def _wine_volume_available(self) -> bool:
         if not self.docker:
@@ -584,7 +589,7 @@ class WindowsCrossEnvironment:
         if self.provider == 'host':
             # A host Wine run must not put its prefix, caches or runtime state
             # under ~/.wine, ~/.cache, or /tmp; keep all generated files in Builds.
-            runtime = self.builds / 'Run/CinterForgeTerminal/WindowsCross'
+            runtime = self.builds / 'Servers/Run/CinterForgeTerminal/WindowsCross'
             home = runtime / 'Home'
             prefix = runtime / 'WinePrefix'
             temp = self.builds / 'Intermediates/CinterForgeTerminal/WindowsCross/Temp'
@@ -614,6 +619,8 @@ class WindowsCrossEnvironment:
                           '--network', ('bridge' if network else 'none'),
                           '--mount', f'type=bind,src={docker_bind_source(self.repository)},dst=/source,readonly',
                           '--mount', f'type=bind,src={docker_bind_source(self.builds)},dst=/builds',
+                          '--mount', f'type=bind,src={docker_bind_source(application_root(create=True))},dst=/run/cinterforge',
+                          '--env', 'CINTERFORGE_ROOT=/run/cinterforge',
                           '--workdir', self.path(cwd)]
         if uses_wine or native_workspace:
             volume = self._require_wine_volume()
@@ -624,7 +631,7 @@ class WindowsCrossEnvironment:
             ]
         else:
             docker_command += [
-                '--env', 'HOME=/builds/Run/CinterForgeTerminal/WindowsCross/Home',
+                '--env', 'HOME=/builds/Servers/Run/CinterForgeTerminal/WindowsCross/Home',
             ]
         if uses_wine:
             docker_command += [

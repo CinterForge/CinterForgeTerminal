@@ -165,7 +165,7 @@ The 68K-only Setup check is offline and never reprovisions other toolchains. Ret
 compiler, not a runtime service.
 
 
-The SDK has an independent producer lifecycle: `./Cinter all devtools publish beta` from Terminal. Application `all all` consumes the existing SDK or downloads the standalone manifest/ZIP during Setup; it never publishes the SDK. The in-app installer reads `devtools-artifacts.json` rather than the application release manifest. Installation metadata uses a stable `DevTools/current` directory so app releases do not force SDK updates.
+The SDK has an independent producer lifecycle: `./Cinter all devtools publish beta` from Terminal. Application `all all` consumes the existing SDK or downloads the individual manifests/ZIPs during Setup; it never publishes the SDK. The in-app installer reads `devtools-<component>-artifacts.json` rather than the application release manifest. Installation metadata uses a stable `DevTools/current` directory so app releases do not force SDK updates.
 
 ## Documentation and ordered Markdown PDF compilation
 
@@ -175,7 +175,7 @@ Terminal Build invokes the Server-owned Markdown compiler using the native, Setu
 ./Cinter build documentation
 ```
 
-Ordinary application Build also produces the handbook in `Builds/Intermediates/CinterForgeTerminal/Documentation/CinterForge Documentation.pdf` and updates `Builds/InteractiveFiction/Projects/CinterForge Documentation.pdf`. Application packaging includes the compiled handbook. Code updates the generated PDF in the user's configured Projects folder when selected or prepared; the same PDF filename is replaced in place without backups or versioned copies. Setup must first provide the updated Server RuntimeEnv including Mistune and its existing Chromium/Edge rendering capability. Build does not acquire dependencies.
+Ordinary application Build also produces the handbook in `Builds/Intermediates/CinterForgeTerminal/Documentation/CinterForge Documentation.pdf` and updates `CinterForge/Projects/CinterForge Documentation.pdf`. Application packaging includes the compiled handbook. Code updates the generated PDF in the user's configured Projects folder when selected or prepared; the same PDF filename is replaced in place without backups or versioned copies. Setup must first provide the updated Server RuntimeEnv including Mistune and its existing Chromium/Edge rendering capability. Build does not acquire dependencies.
 
 ### Reuse for Portfolio
 

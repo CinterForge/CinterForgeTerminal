@@ -1,13 +1,15 @@
 """CinterForgeSessions — CinterForge Terminal application runtime.
 
 PURPOSE: Native Mac Bash and Windows PTY/ConPTY sessions, session environment, writable paths, user/Steam directory selection.
-METHODS: target_platform, _bounded_size, _windows_msys2_root, _shell_command, _mac_catalog, _install_shell_commands, _real_login_home, _installed_cache_root, _session_environment, CinterForgeTerminalSession, CinterForgeBedrockTerminalSession, _load_bedrock_manager, _runtime_steam_locations, _cinterforge_steam_manifest, _steam_library_for_installed_root, _terminal_mutable_root, _runtime_logs_root, _devtools_menu_ready, open_bedrock_terminal
+METHODS: target_platform, _bounded_size, _windows_msys2_root, _shell_command, _mac_catalog, _install_shell_commands, _real_login_home, _session_environment, CinterForgeTerminalSession, CinterForgeBedrockTerminalSession, _load_bedrock_manager, _runtime_steam_locations, _cinterforge_steam_manifest, _steam_library_for_installed_root, _terminal_mutable_root, _runtime_logs_root, _devtools_menu_ready, open_bedrock_terminal
 STARTUP: Loaded by CinterForgeTerminal.py, the sole staged service entry.
 SHUTDOWN: The native owner supervises runtime shutdown. Never execute Setup.
 DEPENDENCIES: Standard library and directly imported runtime owners; no host/lifecycle imports.
 All function bodies and HTTP/CLI interfaces are retained from the Phase 4 source.
 """
 from __future__ import annotations
+
+from runtime.CinterForgePaths import application_root
 import base64
 import hashlib
 import ctypes
@@ -69,7 +71,7 @@ def _windows_msys2_root(writable_root: Path) -> Path:
 
     The downloaded Windows application bundles its MSYS2 runtime under its
     read-only Builds/ resources directory; native session state must instead
-    be written under the selected steamapps/TerminalState directory. A source
+    be written under the selected native CinterForge root. A source
     lifecycle run may use its provisioned developer MSYS2 closure directly.
     """
     from runtime import CinterForgeSettings as _CinterForgeSettings
@@ -227,68 +229,18 @@ def _real_login_home() -> Path:
     return home.resolve(strict=True)
 
 
-def _installed_cache_root(home: Path) -> Path:
-    """Transient runtime files live in the OS cache, NEVER in steamapps.
-
-    Steam stores applications and persistent player configuration/history;
-    Setup/developer intermediates stay in sibling Builds.  This cache is not
-    an installer or a duplicate of the downloaded DevTools bundle.
-    """
-    system = platform.system()
-    if system == 'Darwin':
-        path = home / 'Library/Caches/CinterForgeTerminal'
-    elif system == 'Windows':
-        path = home / 'AppData/Local/CinterForgeTerminal/Cache'
-    else:
-        path = home / '.cache/CinterForgeTerminal'
-    # An OS cache can be redirected by a user-controlled symlink. Never let
-    # that redirect our multi-GB VM or download scratch into a Steam library.
-    if path.is_symlink() or (path.exists() and not path.is_dir()):
-        raise RuntimeError('Unsafe installed Terminal cache: ' + str(path))
-    resolved = path.resolve()
-    if any(item.name.casefold() == 'steamapps' for item in (resolved, *resolved.parents)):
-        raise RuntimeError('Installed Terminal cache must not resolve inside steamapps: ' + str(path))
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
-def _standalone_state_root(*, create: bool = True) -> Path:
-    """Writable user state for a downloaded Terminal without Steam.
-
-    This is NOT the signed app's embedded Builds directory and never starts a
-    developer tool installation. Steam-installed apps retain their Steam state.
-    """
-    home = _real_login_home()
-    if platform.system() == 'Darwin':
-        path = home / 'Library/Application Support/CinterForgeTerminal'
-    elif platform.system() == 'Windows':
-        path = home / 'AppData/Local/CinterForgeTerminal/State'
-    else:
-        path = home / '.local/share/CinterForgeTerminal'
-    if path.is_symlink() or (path.exists() and not path.is_dir()):
-        raise RuntimeError('Unsafe standalone Terminal state directory: ' + str(path))
-    if create:
-        path.mkdir(parents=True, exist_ok=True)
-    return path.resolve(strict=create)
-
-
 def _standalone_logs_root() -> Path:
-    """Use normal OS user logs when there is no installed Steam library."""
-    home = _real_login_home()
-    if platform.system() == 'Darwin':
-        return home / 'Library/Logs/CinterForgeTerminal'
-    if platform.system() == 'Windows':
-        return home / 'AppData/Local/CinterForgeTerminal/Logs'
-    return home / '.local/state/CinterForgeTerminal/Logs'
+    from runtime.CinterForgePaths import application_root
+    return application_root() / 'Logs/CinterForgeTerminal/Runtime'
 
 
 def _session_environment(builds: Path, system: str) -> dict[str, str]:
-    """Keep installed state in Steam or user support, transient files in cache."""
+    """Keep installed state in the native CinterForge root, transient files in cache."""
     from runtime import CinterForgeSettings as _CinterForgeSettings
     installed = builds.name != 'Builds'
     user_home = _real_login_home()
-    root = builds / 'Run' / 'CinterForgeTerminal' / system
-    scratch = ((_installed_cache_root(user_home) / 'Sessions' / system)
+    root = builds / 'Servers' / 'Run' / 'CinterForgeTerminal' / system
+    scratch = (builds / 'Intermediates/CinterForgeTerminal/Sessions' / system
                if installed else root)
     paths = {'home': root / 'home', 'config': root / 'config',
              'data': root / 'data', 'tmp': scratch / 'tmp',
@@ -302,26 +254,13 @@ def _session_environment(builds: Path, system: str) -> dict[str, str]:
     env['CINTER_TERMINAL_SCRATCH_ROOT'] = str(scratch)
     # The local Assets commands use this already-owned writable state root.
     # Installed apps must never derive or create a developer Builds tree.
-    env['CINTER_TERMINAL_STATE_ROOT'] = str(builds.resolve())
+    env['CINTER_TERMINAL_WRITABLE_ROOT'] = str(builds.resolve())
     # Guest shells have isolated HOME, but Mac Bash must retain the real
     # login HOME. Host signing, Keychain preferences, and normal ./Cinter
     # publishing must work from the integrated terminal without workaround.
     # Temp/cache/config/history still use the managed paths below.
-    # Preserve the actual installed Steam library independently of HOME.
-    installed_steam = None
-    for parent in (builds.resolve(), *builds.resolve().parents):
-        if (parent.name.lower() == 'steamapps' and
-                builds.resolve().relative_to(parent).parts[:3] == ('common', 'CinterForge', 'Applications')):
-            installed_steam = parent
-            break
-    if installed_steam is not None:
-        env['CINTER_STEAMAPPS'] = str(installed_steam)
-    elif not env.get('CINTER_STEAMAPPS'):
-        # A standalone DMG is not an implicit Steam installation. Never pass
-        # an invented steamapps path to commands launched from a PTY.
-        steam = _steam_library_for_installed_root(builds)
-        if steam is not None:
-            env['CINTER_STEAMAPPS'] = str(steam)
+    from runtime.CinterForgePaths import application_root
+    env['CINTERFORGE_ROOT'] = str(application_root())
     # In the installed Host tree this directory is named <release>.
     # The checkout path uses the same canonical pinned release as the builder.
     release = _CinterForgeSettings.ASSETS.parent.name
@@ -414,7 +353,7 @@ class CinterForgeTerminalSession:
         env['CINTER_TERMINAL_SESSION_ID'] = command_session_id or self.id
         # Preserve the existing persistent session working directory in Steam.
         # Only generated shell bindings and disposable files use OS cache.
-        self.root = builds / 'Run' / 'CinterForgeTerminal' / system
+        self.root = builds / 'Servers' / 'Run' / 'CinterForgeTerminal' / system
         env['CINTER_TARGET_PLATFORM'] = system
         if system == 'win':
             msys = _windows_msys2_root(builds)
@@ -810,194 +749,40 @@ def _load_bedrock_manager():
     return _CinterForgeBedrock.CinterForgeBedrockManager
 
 
-def _runtime_steam_locations() -> list[Path]:
-    """Discover existing Steam libraries without source-only host imports.
-
-    Steam's libraryfolders.vdf is authoritative for nondefault disk volumes.
-    Never create or infer a library merely from the default home pathname.
-    """
-    if sys.platform == 'darwin':
-        try:
-            import pwd
-            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        except (ImportError, KeyError, OSError):
-            home = Path.home()
-        roots = [home / 'Library/Application Support/Steam']
-    elif os.name == 'nt':
-        roots = [Path(os.environ.get('PROGRAMFILES(X86)', 'C:/Program Files (x86)')) / 'Steam']
-    else:
-        try:
-            import pwd
-            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        except (ImportError, KeyError, OSError):
-            home = Path.home()
-        roots = [home / '.local/share/Steam', home / '.steam/steam', home / '.steam/root']
-    candidates: list[Path] = []
-    for root in roots:
-        for config in (root / 'config/libraryfolders.vdf',
-                       root / 'steamapps/libraryfolders.vdf'):
-            if not config.is_file() or config.is_symlink():
-                continue
-            try:
-                source = config.read_text(encoding='utf-8-sig', errors='replace')
-            except OSError:
-                continue
-            for raw in re.findall(r'(?im)^\s*"path"\s*"((?:\\.|[^"\\])*)"', source):
-                library = Path(raw.replace('\\\\', '\\').replace('\\"', '"')).expanduser()
-                if library.is_absolute():
-                    candidates.append(library / 'steamapps')
-        candidates.append(root / 'steamapps')
-    found: list[Path] = []
-    for candidate in candidates:
-        if candidate.name.casefold() == 'steamapps' and candidate.is_dir() and not candidate.is_symlink():
-            resolved = candidate.resolve(strict=True)
-            if resolved not in found:
-                found.append(resolved)
-    return found
-
-
-def _cinterforge_steam_manifest(steamapps: Path) -> bool:
-    for entry in steamapps.glob('appmanifest_*.acf'):
-        if not entry.is_file() or entry.is_symlink():
-            continue
-        try:
-            source = entry.read_text(encoding='utf-8-sig', errors='replace')
-        except OSError:
-            continue
-        found = re.search(r'(?i)"(?:installdir|name)"\s*"(cinterforge[^"\r\n]*)"', source)
-        if found:
-            return True
-    return False
-
-
-def _steam_library_for_installed_root(builds: Path) -> Path | None:
-    """Resolve the installed Steam library from the staged application's path.
-
-    A Steam library outside the default disk is authoritative. An explicitly
-    supplied Steam root permits stand-alone package launches, without creating
-    a developer Builds directory or inventing a Steam installation path.
-    """
-    from runtime import CinterForgeSettings as _CinterForgeSettings
-    for item in (builds.resolve(), _CinterForgeSettings.ASSETS.resolve()):
-        for ancestor in (item, *item.parents):
-            if ancestor.name.lower() != 'steamapps':
-                continue
-            rel = item.relative_to(ancestor).parts
-            if (len(rel) >= 3 and rel[:2] == ('common', 'CinterForge') and
-                    rel[2] in ('Applications', 'CinterForge Terminal')):
-                # Both the current Applications/<platform>/... layout and
-                # older native Windows common/CinterForge/CinterForge Terminal
-                # releases are installed apps, even though they contain an
-                # immutable directory literally named Builds.
-                return ancestor
-    value = os.environ.get('CINTER_STEAMAPPS', '').strip()
-    if value:
-        candidate = Path(value).expanduser()
-        if candidate.name.lower() != 'steamapps' or not candidate.is_dir() or candidate.is_symlink():
-            raise RuntimeError('CINTER_STEAMAPPS must identify an existing real Steam steamapps directory')
-        return candidate.resolve(strict=True)
-    candidates = _runtime_steam_locations()
-    manifested = [item for item in candidates if _cinterforge_steam_manifest(item)]
-    if len(manifested) == 1:
-        return manifested[0]
-    if len(manifested) > 1:
-        raise RuntimeError('Multiple Steam libraries report CinterForge installations; set CINTER_STEAMAPPS')
-    active = [item for item in candidates if any(
-        manifest.is_file() and not manifest.is_symlink()
-        for manifest in item.glob('appmanifest_*.acf'))]
-    if len(active) == 1:
-        return active[0]
-    existing = [item for item in candidates if (item / 'common/CinterForge').is_dir() and
-                not (item / 'common/CinterForge').is_symlink()]
-    if len(existing) == 1:
-        return existing[0]
-    if len(candidates) == 1:
-        return candidates[0]
-    if candidates:
-        raise RuntimeError('Multiple Steam libraries found; select the real one with CINTER_STEAMAPPS')
-    return None
+def _installed_application_root(builds: Path) -> Path:
+    from runtime.CinterForgePaths import application_root
+    return application_root()
 
 
 def _terminal_mutable_root(builds: Path) -> Path:
-    """Separate signed, read-only packaged content from writable session state.
-
-    Source/lifecycle and explicit developer stage use sibling Builds. Installed
-    native app (even one invoked from Finder) uses its actual Steam library.
-    The existence of VS Code elsewhere is not an authorization to write Builds.
-    """
-    from runtime import CinterForgeSettings as _CinterForgeSettings
+    """Keep installed resources read-only; only explicit development writes Builds."""
+    from runtime import CinterForgeSettings as settings
     physical = builds.resolve(strict=True)
-    embedded_app = any(part.endswith('.app') for part in physical.parts)
-    installed_steam = None
-    for item in (physical, _CinterForgeSettings.ASSETS.resolve()):
-        for parent in (item, *item.parents):
-            if parent.name.lower() != 'steamapps':
-                continue
-            relative = item.relative_to(parent).parts
-            if (len(relative) >= 3 and relative[:2] == ('common', 'CinterForge') and
-                    relative[2] in ('Applications', 'CinterForge Terminal')):
-                installed_steam = parent
-                break
-        if installed_steam is not None:
-            break
-    # Critical: the Windows lightweight distribution names its immutable
-    # payload folder Builds. Being named Builds does NOT make it a developer
-    # tree. A downloaded app outside Steam also uses the portable bundle
-    # layout; only explicit repository development may write to that tree.
-    packaged_windows = (os.name == 'nt' and physical.name == 'Builds' and
-                        _CinterForgeSettings.ASSETS.resolve().is_relative_to(physical) and
-                        _CinterForgeSettings.ASSETS.resolve().relative_to(physical).parts[:2] == ('Python', 'Host'))
-    if installed_steam is not None or (
-            packaged_windows and os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'developer'
-            and os.environ.get('CINTER_BUILDS_ROOT') != str(physical)):
-        steam = installed_steam or _steam_library_for_installed_root(physical)
-        if steam is None:
-            return _standalone_state_root()
-        candidate = steam / 'common/CinterForge/Applications/TerminalState'
-        if candidate.is_symlink() or (candidate.exists() and not candidate.is_dir()):
-            raise RuntimeError('Unsafe installed Terminal state root: ' + str(candidate))
-        candidate.mkdir(parents=True, exist_ok=True)
-        return candidate
-    if not embedded_app and physical.name == 'Builds':
-        return physical  # ./Cinter and explicit repository development stage
-    if not embedded_app:
-        for parent in physical.parents:
+    assets = settings.ASSETS.resolve()
+    packaged = any(part.endswith('.app') for part in physical.parts + assets.parts)
+    packaged = packaged or (assets.is_relative_to(physical) and
+                            assets.relative_to(physical).parts[:2] == ('Python', 'Host'))
+    if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer':
+        configured = os.environ.get('CINTER_BUILDS_ROOT')
+        if configured:
+            return Path(configured).resolve(strict=True)
+    if not packaged and os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'installed':
+        for parent in (physical, *physical.parents):
             if parent.name == 'Builds':
-                return parent  # developer stage beneath sibling Builds
-    if (embedded_app and os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer'
-            and not any(parent.name.lower() == 'steamapps' for parent in physical.parents)):
-        for parent in physical.parents:
-            if parent.name == 'Builds' and not any(part.endswith('.app') for part in parent.parts):
-                return parent  # explicitly launched repository/development app only
-    steam = _steam_library_for_installed_root(physical)
-    if steam is not None:
-        candidate = steam / 'common/CinterForge/Applications/TerminalState'
-        if candidate.is_symlink() or (candidate.exists() and not candidate.is_dir()):
-            raise RuntimeError('Unsafe installed Terminal state root: ' + str(candidate))
-        candidate.mkdir(parents=True, exist_ok=True)
-        return candidate
-    if embedded_app:
-        # Only explicit repository development runs may write a sibling Builds.
-        # A downloaded .app can itself sit inside a directory named Builds.
-        if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer':
-            for parent in physical.parents:
-                if parent.name == 'Builds' and not any(p.endswith('.app') for p in parent.parts):
-                    return parent
-        return _standalone_state_root()
-    raise RuntimeError('Runtime state needs repository Builds, a Steam installation, or a packaged application')
+                return parent
+    from runtime.CinterForgePaths import application_root
+    root = application_root()
+    # Installed data may contain the app, but may not live inside its sealed
+    # resource closure. Validate before creating any directories.
+    if root.is_relative_to(physical) or any(
+            part.endswith('.app') for part in root.parts):
+        raise RuntimeError('Writable CinterForge root must be outside packaged resources: ' + str(root))
+    root.mkdir(parents=True, exist_ok=True)
+    return root
 
 
 def _runtime_logs_root(writable_root: Path) -> Path:
-    """Return logs in developer Builds or installed steamapps/common/CinterForge."""
-    root = writable_root.resolve()
-    for parent in (root, *root.parents):
-        if parent.name.lower() == 'steamapps':
-            return parent / 'common/CinterForge/Logs/CinterForgeTerminal'
-    if root.name == 'Builds':
-        return root / 'Logs/CinterForgeTerminal/Runtime'
-    if root == _standalone_state_root(create=False):
-        return _standalone_logs_root()
-    raise RuntimeError('Runtime logs cannot escape the developer, Steam, or standalone user directories')
+    return _standalone_logs_root()
 
 
 def _devtools_menu_ready(system: str) -> bool:

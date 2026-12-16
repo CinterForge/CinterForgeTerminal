@@ -6,7 +6,7 @@ import os
 
 
 def distribution(builds):
-    return Path(builds) / 'CinterForgeCraftMaster/RuntimeSDK/Stage/RuntimeSDK'
+    return Path(builds) / 'Applications/CinterForgeCraftMaster/RuntimeSDK/Stage/RuntimeSDK'
 
 
 def _debris(path):

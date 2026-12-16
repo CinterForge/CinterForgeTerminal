@@ -28,6 +28,8 @@ path with an isolated fixture. Personal saves are never used.
 """
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 # The only smoke-test source in this repository. See the policy below.
 
 # =============================================================================
@@ -193,7 +195,7 @@ def verify_staged_java_runtime(builds: Path, app: Path, target: str, release: st
     data = binary.parent.parent / 'data'
     owner = _verified_owner(data)
     cm = owner.provider(data)
-    root = builds / 'CinterForgeCraftMaster/Server/Java'
+    root = builds / 'Applications/CinterForgeCraftMaster/Server/Java'
     java, jar = owner.ensure_runtime(root, cm, target=target,
                                arch=owner.native_target()[1] if target == 'mac' else 'x64',
                                offline=True, setup_mac_builds=builds if target == 'mac' else None)
@@ -220,13 +222,13 @@ def run_staged_java_smoke(builds: Path, app: Path, target: str, release: str) ->
     if target != 'mac' or platform.system() != 'Darwin':
         raise RuntimeError('Native Java hosting smoke requires the Mac producer')
     binary, data, java, jar, embedded = verify_staged_java_runtime(builds, app, target, release)
-    root = builds / 'CinterForgeCraftMaster/Server/Java'
+    root = builds / 'Applications/CinterForgeCraftMaster/Server/Java'
     scratch = builds/'Acceptance/CinterForgeTerminal/Java'/target/uuid.uuid4().hex
     fixture, provenance = server_test_fixture(builds)
     scratch.mkdir(parents=True)
     world = scratch/'CinterForge TestGrounds'
     shutil.copytree(fixture/'Java', world)
-    logs = builds/'Logs/CinterForgeTerminal/JavaAcceptance'/target/scratch.name
+    logs = application_root() / 'Logs/CinterForgeTerminal/JavaAcceptance'/target/scratch.name
     logs.mkdir(parents=True)
     common = ['--world',str(world),'--data-dir',str(data),'--server-root',str(root),
               '--java',str(java),'--server-jar',str(jar)]
@@ -265,9 +267,9 @@ def test_linuxkit(repo: Path, *, offline: bool = False) -> None:
     guest = verify_guest()
     fixture, provenance = server_test_fixture(root)
     location = status_four(root)['targets']['mac']
-    if not location['steam_receipt_matches']:
+    if not location['installed_receipt_matches']:
         raise RuntimeError('Bedrock acceptance requires the verified installed Mac app')
-    embedded = Path(location['steam_root']) / APP_ROOTS['mac'] / 'Contents/Resources/Builds'
+    embedded = Path(location['installed_root']) / APP_ROOTS['mac'] / 'Contents/Resources/Builds'
     service = embedded / 'Python/Host' / 'mac' / FOUR_ARCH['mac'] / HOST_RELEASE / 'webapp'
     pack = service / 'bedrock_status_bridge'
     for asset in ('manifest.json', 'scripts/main.js', 'items/terminal.json'):
@@ -277,7 +279,7 @@ def test_linuxkit(repo: Path, *, offline: bool = False) -> None:
         if _sha256(service / 'runtime' / asset) != _sha256(repo / 'webapp/runtime' / asset):
             raise RuntimeError('Stale staged TestGrounds runtime: ' + asset)
     python = embedded / 'Python/Environments/mac/arm64/cinterterminalenv/bin/python'
-    receipt = root / 'Logs/CinterForgeTerminal/linuxkit-bedrock-acceptance.json'
+    receipt = application_root() / 'Logs/CinterForgeTerminal/linuxkit-bedrock-acceptance.json'
     receipt.parent.mkdir(parents=True, exist_ok=True)
     evidence = {'schema': 'cinterforge.cfos.linuxkit-bedrock-test.v1',
                 'bootstrap_sha256': {name: _sha256(guest / name) for name in
@@ -338,7 +340,7 @@ def _test_disposable_testgrounds(embedded: Path, builds: Path, fixture_receipt: 
             manager.curated_worlds = manager.root / 'CuratedWorlds'
             manager.package_dir = fixture.parent / 'BedrockPackages' / manager.target
             manager.package = manager.package_dir / 'current'
-            manager.logs_root = builds / 'Logs/CinterForgeTerminal/BedrockAcceptance' / manager.app
+            manager.logs_root = application_root() / 'Logs/CinterForgeTerminal/BedrockAcceptance' / manager.app
             manager.install_log = manager.logs_root / 'bedrock-install.log'
             manager.properties = type(manager.properties)(manager.root, manager.run_root, manager.package)
             manager.access = type(manager.access)(manager.root, manager.run_root,
@@ -368,7 +370,7 @@ def _test_disposable_testgrounds(embedded: Path, builds: Path, fixture_receipt: 
             if not (normal.accepted() or craftmaster_bedrock_module(builds, 'CinterForgeLifecycleBedrock').CinterForgeLifecycleBedrock(builds, 'mac').accepted()):
                 raise PermissionError('Bedrock EULA consent missing; rerun interactive Setup')
             manager.accept(True)
-            cached = builds / 'CinterForgeCraftMaster/Server/Bedrock/Downloads/bedrock-server-linux.zip'
+            cached = builds / 'Applications/CinterForgeCraftMaster/Server/Bedrock/Downloads/bedrock-server-linux.zip'
             try:
                 state = manager.prepare_testgrounds(java, verify_server=True, server_archive=cached,
                                                     progress=lambda line: print(line, flush=True))
@@ -425,7 +427,7 @@ def _run_with_guest_test_environment(builds: Path, *, require_msi: bool = False)
         raise RuntimeError('Guest runtime acceptance must use the existing sibling Builds')
     if platform.system() != 'Darwin':
         raise RuntimeError('Managed macOS Linux/Windows guest acceptance requires a Mac producer')
-    sdk = builds / 'Toolchains'
+    sdk = application_root() / 'Toolchains'
     # Setup has already provisioned these inputs. Test must not install them.
     required = ('mac/env/bin/colima', 'mac/env/bin/docker', 'mac/lima/bin/limactl',
                 'Windows/MSYS2/usr/bin/bash.exe')
@@ -447,7 +449,7 @@ def _run_with_guest_test_environment(builds: Path, *, require_msi: bool = False)
             'DOCKER_CONTEXT' in shell_env):
         raise RuntimeError('Managed guest Bash environment must inherit the '
                            'actual t Docker socket, never a Docker context')
-    logs = builds / 'Logs/CinterForgeTerminal'
+    logs = application_root() / 'Logs/CinterForgeTerminal'
     logs.mkdir(parents=True, exist_ok=True)
     receipt = logs / 'guest-connections-test.json'
     transcript = logs / 'guest-connections-test.log'
@@ -594,7 +596,7 @@ class RepositoryContractSmoke(unittest.TestCase):
         from runtime.CinterForgeStoryFolders import lobby_members
         import platform
         target = {'Darwin':'mac','Linux':'linux','Windows':'win'}[platform.system()]
-        stage = REPO.parent/'Builds/CinterForgeCraftMaster/Stage'/target
+        stage = REPO.parent/'Builds/Applications/CinterForgeCraftMaster/Stage'/target
         lobby_members(stage)
         binary = stage/'bin'/('CinterForgeCraftMaster.exe' if target == 'win' else 'CinterForgeCraftMaster')
         resolver = patch('runtime.CinterForgeCommands._packaged_craftmaster', return_value=binary)
@@ -630,7 +632,7 @@ class RepositoryContractSmoke(unittest.TestCase):
         builds.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='TerminalStoryMenu-',dir=builds) as scratch:
             root = Path(scratch)
-            projects = root/'InteractiveFiction/Projects'
+            projects = root/'Projects'
             projects.mkdir(parents=True)
             for number in range(1,7):
                 source = projects/f'STORY-Example-{number}'/'Source'
@@ -924,7 +926,7 @@ class RepositoryContractSmoke(unittest.TestCase):
         old_assets = os.environ.get('CINTERFORGE_ASSETS_ROOT')
         try:
             with tempfile.TemporaryDirectory(prefix='TerminalSourceDiscovery-',dir=builds) as scratch:
-                root=Path(scratch); projects=root/'InteractiveFiction/Projects'; assets=root/'Assets'
+                root=Path(scratch); projects=root/'Projects'; assets=root/'Assets'
                 projects.mkdir(parents=True); assets.mkdir(); (assets/'keep.txt').write_text('asset')
                 self._example_assets(assets)
                 empty=projects/'STORY-Empty'; empty.mkdir()
@@ -1065,7 +1067,7 @@ class RepositoryContractSmoke(unittest.TestCase):
         """Preserve authored game/IF/Classic Mac catalogs and hidden Lagomorph."""
         import re
         games = json.loads((REPO / 'webapp/data/mac_games.json').read_text())
-        titles = json.loads((REPO.parent / 'Builds/CinterForgeServer/ServerSDK/Stage/ServerSDK/Common/InteractiveFiction/if_titles.json').read_text())
+        titles = json.loads((REPO.parent / 'Builds/Applications/CinterForgeServer/ServerSDK/Stage/ServerSDK/Common/InteractiveFiction/if_titles.json').read_text())
         self.assertEqual(len(games['games']), 61)
         self.assertEqual(len(titles['titles']), 16)
         self.assertEqual(len({item['command'] for item in games['games']}), 61)
@@ -1136,13 +1138,13 @@ class RealStagedSystemSmoke(unittest.TestCase):
                 self.assertGreater(report['bytes'], 0)
                 stage = status['targets'][target]
                 self.assertTrue(stage['build_present'], f'{target} Build receipt missing')
-                self.assertTrue(stage['steam_receipt_matches'],
-                                f'{target} Stage receipt/files mismatch at {stage["steam_root"]}: '
-                                f'{stage.get("steam_receipt_error", "no diagnostic")}')
-                self.assertTrue(stage['steam_app_root_present'],
+                self.assertTrue(stage['installed_receipt_matches'],
+                                f'{target} Stage receipt/files mismatch at {stage["installed_root"]}: '
+                                f'{stage.get("installed_receipt_error", "no diagnostic")}')
+                self.assertTrue(stage['installed_app_root_present'],
                                 f'{target} staged app directory missing at '
-                                f'{stage["steam_root"]}: '
-                                f'{stage.get("steam_receipt_error", "no diagnostic")}')
+                                f'{stage["installed_root"]}: '
+                                f'{stage.get("installed_receipt_error", "no diagnostic")}')
                 # Stage has already verified all Build bytes; sample concrete
                 # published inputs instead of re-reading a 7 GiB SDK twice.
                 names = sorted(report['files'])
@@ -1157,7 +1159,7 @@ class RealStagedSystemSmoke(unittest.TestCase):
                     # every installed Terminal, independent of its DevTools.
                     from host.lifecycle.universal_package import APP_ROOTS
                     from host.lifecycle.craftmaster_dependency import verify_embedded_craftmaster
-                    app = Path(stage['steam_root']) / APP_ROOTS[target]
+                    app = Path(stage['installed_root']) / APP_ROOTS[target]
                     if target in ('win', 'linux'):
                         verify_staged_zeroconf_library(app, target, self.release)
                     binary = verify_embedded_craftmaster(app, target)
@@ -1178,10 +1180,10 @@ class RealStagedSystemSmoke(unittest.TestCase):
         inspect_staged_app(self.builds)
         stage = status_four(self.builds, targets=('mac',))
         location = stage['targets']['mac']
-        self.assertTrue(location['steam_receipt_matches'],
+        self.assertTrue(location['installed_receipt_matches'],
                         'Cannot launch an unverified Steam Stage Mac application')
-        steam = Path(stage['steam_destination']).parents[2]
-        release_dir = Path(location['steam_root'])
+        steam = Path(stage['installed_destination']).parent
+        release_dir = Path(location['installed_root'])
         app = release_dir / APP_ROOTS['mac']
         embedded = app / 'Contents/Resources/Builds'
         # These assets are needed by the actual installed HTTP/Code-OSS server,
@@ -1219,7 +1221,7 @@ class RealStagedSystemSmoke(unittest.TestCase):
         # exact shared path via the staged runtime's developer lookup.
         python = embedded / 'Python/Environments/mac/arm64/cinterterminalenv/bin/python'
         webapp = embedded / f'Python/Host/mac/arm64/{self.release}/webapp'
-        expected = (self.builds / 'Toolchains').resolve()
+        expected = (application_root() / 'Toolchains').resolve()
         env = dict(os.environ, CINTER_BUILDS_ROOT=str(self.builds),
                    CINTER_TERMINAL_RUNTIME_MODE='developer')
         code_check = ('from runtime.CinterForgeRuntimeBootstrap import sdk_root; '
@@ -1230,17 +1232,17 @@ class RealStagedSystemSmoke(unittest.TestCase):
         self.assertEqual(probe.returncode, 0,
                          'Shared DevTools resolver failed: ' + probe.stderr[-1000:])
         self.assertEqual(probe.stdout.strip(), str(expected),
-                         'Runtime did not resolve Builds/Toolchains: ' + probe.stdout.strip())
+                         'Runtime did not resolve CinterForge/Toolchains: ' + probe.stdout.strip())
         print('[TEST STAGE] PASS shared developer toolchains: ' + str(expected), flush=True)
         # A passing receipt or developer VM is not enough: exercise the real
         # signed binary installed in Steam and its own Python HTTP service.
         accept_native_ui(self.builds, launcher=app / 'Contents/MacOS/CinterForgeTerminal',
-                         steamapps=steam)
+                         install_root=steam)
 
     def test_09_real_bedrock_rosetta_network_console_and_shutdown(self):
         """Exercise the staged native Bedrock server with a disposable fixture."""
         test_linuxkit(REPO, offline=True)
-        receipt = self.builds / 'Logs/CinterForgeTerminal/linuxkit-bedrock-acceptance.json'
+        receipt = application_root() / 'Logs/CinterForgeTerminal/linuxkit-bedrock-acceptance.json'
         self.assertEqual(json.loads(receipt.read_text())['status'], 'passed')
 
     def test_10_real_guest_bash_vnc_and_clean_qemu_shutdown(self):
@@ -1265,7 +1267,7 @@ class RealStagedSystemSmoke(unittest.TestCase):
             if target not in self.receipt['targets']:
                 continue
             with self.subTest(target=target):
-                root = Path(stages[target]['steam_root']) / APP_ROOTS[target] / exe
+                root = Path(stages[target]['installed_root']) / APP_ROOTS[target] / exe
                 self.assertTrue(root.is_file(), str(root))
                 with root.open('rb') as stream:
                     self.assertEqual(stream.read(len(magic)), magic)

@@ -2,7 +2,7 @@
 
 A Wine run is never counted as a native Windows terminal. Every target runner
 executes this module locally after its own application build, then writes a
-version-bound log and receipt to sibling Builds. Directory listings are also
+version-bound log to native Logs and receipt to sibling Builds. Directory listings are also
 shown automatically when opening an interactive CinterForgeTerminal session.
 """
 # CINTERFORGE SOURCE HEADER — host/lifecycle/terminal_probe.py
@@ -15,7 +15,7 @@ shown automatically when opening an interactive CinterForgeTerminal session.
 # KEY CLASSES / METHODS:
 #   native: Handle native through this component's established interfaces.
 #   msys_path: Convert Windows drive paths for MSYS2 bash (no global cygpath needed).
-#   msys_root: Reuse a *complete* installed MSYS2 UCRT64 tree staged under Builds.
+#   msys_root: Reuse a *complete* installed MSYS2 UCRT64 tree in native Toolchains.
 #   shell: Return an actual native Bash invocation with deterministic UCRT64 PATH.
 #   receipt_path: Handle receipt path through this component's established interfaces.
 #   directory_log_path: Handle directory log path through this component's established interfaces.
@@ -26,6 +26,8 @@ shown automatically when opening an interactive CinterForgeTerminal session.
 # Steam library; do not change Lagomorph timings, user assets or guest
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
+
+from webapp.runtime.CinterForgePaths import application_root
 
 import argparse
 import hashlib
@@ -63,13 +65,13 @@ def msys_path(path: Path | str) -> str:
 
 
 def msys_root(builds: Path) -> Path:
-    """Reuse a *complete* installed MSYS2 UCRT64 tree staged under Builds.
+    """Reuse a *complete* installed MSYS2 UCRT64 tree in native Toolchains.
 
     The app distribution must include this closure; an ambient installation
     isn't silently considered packaged. During Setup an existing installation
     can be adopted by copying it here, without compiling MSYS2 or Bash.
     """
-    root = builds.resolve(strict=True) / 'Toolchains/Windows/MSYS2'
+    root = application_root() / 'Toolchains/Windows/MSYS2'
     required = ('usr/bin/bash.exe', 'usr/bin/ls.exe', 'ucrt64/bin/g++.exe',
                 'ucrt64/bin/gcc.exe', 'ucrt64/bin/cmake.exe', 'ucrt64/bin/ninja.exe')
     if root.is_symlink() or any((root / item).is_symlink() for item in required):
@@ -117,11 +119,11 @@ def shell(builds: Path, system: str, *, interactive: bool = False,
 
 
 def receipt_path(builds: Path, system: str, arch: str) -> Path:
-    return builds / 'CinterForgeTerminal/Bootstrap/Receipts' / system / arch / HOST_RELEASE / 'terminal-directory.json'
+    return builds / 'Applications/CinterForgeTerminal/Bootstrap/Receipts' / system / arch / HOST_RELEASE / 'terminal-directory.json'
 
 
 def directory_log_path(builds: Path, system: str, arch: str) -> Path:
-    return builds / 'Logs/CinterForgeTerminal' / f'terminal-directory-{system}-{arch}.log'
+    return application_root() / 'Logs/CinterForgeTerminal' / f'terminal-directory-{system}-{arch}.log'
 
 
 def run_native(builds: Path, *, cwd: Path | None = None) -> dict:
@@ -129,7 +131,7 @@ def run_native(builds: Path, *, cwd: Path | None = None) -> dict:
     if builds.name != 'Builds' or not builds.is_dir():
         raise ValueError(f'Expected sibling Builds directory: {builds}')
     system, arch = native()
-    working = (cwd or builds / 'Run/CinterForgeTerminal' / system).resolve()
+    working = (cwd or builds / 'Servers/Run/CinterForgeTerminal' / system).resolve()
     if not working.is_relative_to(builds):
         raise ValueError('Native directory probe working directory must be in Builds')
     working.mkdir(parents=True, exist_ok=True)
@@ -163,7 +165,7 @@ def run_native(builds: Path, *, cwd: Path | None = None) -> dict:
     receipt = {'schema': SCHEMA, 'platform': system, 'arch': arch, 'release': HOST_RELEASE,
                'execution': 'native', 'shell': str(command[0]), 'cwd': str(working),
                'command': 'pwd; ls -la' + ('; cmd.exe /d /c "cd && dir"' if system == 'win' else ''),
-               'marker': marker, 'log': str(log.relative_to(builds)),
+               'marker': marker, 'log': str(log.relative_to(application_root())),
                'log_sha256': hashlib.sha256(log.read_bytes()).hexdigest(),
                'completed_utc': time.time()}
     location = receipt_path(builds, system, arch)
@@ -185,10 +187,10 @@ def verify(builds: Path, system: str, arch: str, *, since_ns: int | None = None)
             data.get('execution') != 'native',
             data.get('marker') != f'CINTER_TERMINAL_NATIVE_DIRECTORY platform={system} arch={arch}')):
         raise RuntimeError(f'Invalid native terminal receipt: {path}')
-    log_rel = Path(data.get('log', ''))
-    if log_rel.is_absolute() or '..' in log_rel.parts or not log_rel.parts:
-        raise RuntimeError('Native terminal log must live within Builds')
-    log = builds / log_rel
+    log = directory_log_path(builds, system, arch)
+    expected_log = log.relative_to(application_root())
+    if Path(data.get('log', '')) != expected_log or log.is_symlink() or not log.resolve().is_relative_to(application_root() / 'Logs/CinterForgeTerminal'):
+        raise RuntimeError('Native terminal receipt must reference the canonical native log')
     if not log.is_file() or hashlib.sha256(log.read_bytes()).hexdigest() != data.get('log_sha256'):
         raise RuntimeError(f'Native terminal log missing/tampered: {log}')
     if data['marker'] not in log.read_text(encoding='utf-8'):
@@ -205,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.verify_all:
         # Every OS must have run the probe itself; this never synthesizes a
         # Win/Linux report on a Mac host or accepts Wine as native Windows.
-        roots = args.builds / 'CinterForgeTerminal/Bootstrap/Receipts'
+        roots = args.builds / 'Applications/CinterForgeTerminal/Bootstrap/Receipts'
         results = {target: [verify(args.builds, target, p.name)
                             for p in (roots / target).glob('*') if p.is_dir()]
                    for target in ('mac', 'linux', 'win')}

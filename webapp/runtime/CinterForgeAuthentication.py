@@ -58,7 +58,7 @@ from runtime.CinterForgeGuest import CinterForgeGuestSupervisor
 LAN_HTTP_PORT = 20300
 
 
-LAN_LOGIN_FILENAME = 'CinterForgeTerminal/Config/lan-login.json'
+LAN_LOGIN_FILENAME = 'Settings/Terminal/lan-login.json'
 
 
 LAN_LOGIN_ITERATIONS = 200_000
@@ -68,7 +68,7 @@ LAN_LOGIN_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')
 
 
 def _lan_login_path(writable_root: Path) -> Path:
-    """Store login state only under developer Builds or installed Steam state."""
+    """Store login state only under developer Builds or installed CinterForge root."""
     return writable_root / LAN_LOGIN_FILENAME
 
 
@@ -141,7 +141,7 @@ def _check_lan_login(record: dict | None, username: str, password: str) -> bool:
             secrets.compare_digest(digest, bytes.fromhex(record['digest'])))
 
 
-LAN_OWNER_FILENAME = 'CinterForgeTerminal/Config/http-owner.json'
+LAN_OWNER_FILENAME = 'Settings/Terminal/http-owner.json'
 
 
 def _lan_owner_path(writable_root: Path) -> Path:

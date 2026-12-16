@@ -31,6 +31,8 @@ source-authored resources into Builds; they do not duplicate the multi-GB SDK.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import hashlib
 import json
 import os
@@ -88,7 +90,7 @@ def _atomic_json(path: Path, record: dict) -> None:
 
 
 def _built_receipt(builds: Path, release: str, *, devtools: bool = False) -> Path:
-    return builds / 'CinterForgeTerminal/Distribution' / ('devtools-built.json' if devtools else 'four-built.json')
+    return builds / 'Applications/CinterForgeTerminal/Distribution' / ('devtools-built.json' if devtools else 'four-built.json')
 
 
 def _load(builds: Path, release: str, *, devtools: bool = False) -> dict:
@@ -128,7 +130,8 @@ def _source(builds: Path, name: str, data: dict, target: str, *, verify: bool = 
     if source.is_symlink() or not source.is_file():
         raise FileNotFoundError('Unpacked Build input missing: ' + str(source))
     real = source.resolve(strict=True)
-    if not real.is_relative_to(builds):
+    if not (real.is_relative_to(builds) or (target == 'devtools' and
+            real.is_relative_to(application_root() / 'Toolchains'))):
         raise RuntimeError('Stage/Publish input escaped canonical Builds: ' + str(real))
     current_stat = _stat(real)
     if current_stat != data['stat']:
@@ -149,7 +152,7 @@ def _source(builds: Path, name: str, data: dict, target: str, *, verify: bool = 
 
 def _snapshot_authored(builds: Path, target: str, name: str, value: Path | bytes) -> Path:
     """Only copy authored files outside Builds or generated short byte assets."""
-    prepared = builds / 'CinterForgeTerminal/Prepared/Authored' / target / name
+    prepared = builds / 'Applications/CinterForgeTerminal/Prepared/Authored' / target / name
     if prepared.is_symlink():
         raise RuntimeError('Unsafe Build authored snapshot: ' + str(prepared))
     # Preserve unchanged source snapshots and their timestamps. Rewriting all
@@ -238,7 +241,7 @@ def build_four(builds: Path, *, release: str | None = None,
         if target == 'mac' and assets and all(isinstance(value, Path) for value in assets.values()):
             # Sign a filtered, complete release bundle once IN BUILD, not Stage
             # or Publish; Stage uses the verified seal verbatim.
-            signed_root = builds / 'CinterForgeTerminal/Prepared/MacSigned'
+            signed_root = builds / 'Applications/CinterForgeTerminal/Prepared/MacSigned'
             signed_root.mkdir(parents=True, exist_ok=True)
             old_signed = signed_root / 'MacSignedRelease' / up.APP_ROOTS[target]
             if old_signed.exists():
@@ -248,7 +251,8 @@ def build_four(builds: Path, *, release: str | None = None,
             assets = up._signed_mac_zip_assets(assets, signed_root, notarize=False)
         entries: dict[str, dict] = {}
         for name, value in sorted(assets.items()):
-            if isinstance(value, Path) and value.resolve(strict=True).is_relative_to(builds):
+            if isinstance(value, Path) and (value.resolve(strict=True).is_relative_to(builds) or
+                    (target == 'devtools' and value.resolve(strict=True).is_relative_to(application_root() / 'Toolchains'))):
                 source = value.resolve(strict=True)
             else:
                 source = _snapshot_authored(builds, target, name, value)
@@ -357,14 +361,14 @@ def _mac_install(builds: Path, root: Path, files: dict, *, target: str) -> int:
 def _activate_staged_setup_devtools(builds: Path, steam: Path) -> None:
     """Select Setup-owned DevTools once; never override an explicit install.
 
-    Stage mac copies the native app to Steam but never moves Toolchains or the
+    Stage mac copies the native app to the CinterForge root but never moves Toolchains or the
     managed VM. The selection is a small durable configuration file under the
-    actual Steam library. `devtools install <path/to/source>` may later select
+    native Settings directory. `devtools install <path/to/source>` may later select
     ANY other explicit Source folder, and subsequent stages must preserve it.
     """
     if __import__('platform').system() != 'Darwin':
         return
-    selection = steam / 'common/CinterForge/Applications/TerminalState/devtools-builds.json'
+    selection = steam / 'Settings/Terminal/devtools-builds.json'
     if (selection.is_symlink() or
             (selection.exists() and not selection.is_file()) or
             selection.parent.is_symlink()):
@@ -411,7 +415,7 @@ def _activate_staged_setup_devtools(builds: Path, steam: Path) -> None:
             raise RuntimeError('Setup all receipt does not certify the unified toolchains')
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise RuntimeError('Invalid Setup DevTools receipt: ' + str(setup_receipt)) from error
-    sdk = builds / 'Toolchains'
+    sdk = application_root() / 'Toolchains'
     required_files = ('mac/env/bin/colima', 'mac/env/bin/docker',
                       'mac/lima/bin/limactl', 'mac/qemu/bin/qemu-system-x86_64',
                       'mac/qemu/cinter-qemu-receipt.json',
@@ -464,7 +468,7 @@ def _retired_stage_files(root: Path, files: dict, previous: dict,
 
 
 def stage_four(builds: Path, *, release: str | None = None,
-               steamapps: Path | None = None, targets: tuple[str, ...] | None = None) -> Path:
+               install_root: Path | None = None, targets: tuple[str, ...] | None = None) -> Path:
     """Install directly from Build inventory. Absolutely no ZIP reads/writes."""
     up = _up()
     release = release or up.HOST_RELEASE
@@ -473,15 +477,15 @@ def stage_four(builds: Path, *, release: str | None = None,
     selected = targets or ('mac', 'linux', 'win')
     if (not selected or not set(selected) <= {'mac', 'linux', 'win'} or
             len(set(selected)) != len(selected)):
-        raise ValueError('Stage installs native apps only; DevTools live in Builds/Toolchains')
-    steam = up.steamapps_root(steamapps)
+        raise ValueError('Stage installs native apps only; DevTools live in CinterForge/Toolchains')
+    steam = up.application_root_path(install_root)
     for target in selected:
         info = record['targets'][target]
         files = info['files']
         up._require_terminal_resource_pack(files, target, release)
-        root = up._steam_release_path(steam, target, release)
+        root = up._installed_release_path(steam, target, release)
         if root.is_symlink():
-            raise RuntimeError('Unsafe Steam Stage target: ' + str(root))
+            raise RuntimeError('Unsafe installed Stage target: ' + str(root))
         root.mkdir(parents=True, exist_ok=True)
         # Recover interrupted macOS app replacement even when its receipt
         # was clean before the crash. The old version's backup must survive.
@@ -534,11 +538,11 @@ def stage_four(builds: Path, *, release: str | None = None,
                 for part in Path(name).parts[:-1]:
                     current = current / part
                     if current.is_symlink():
-                        raise RuntimeError('Unsafe Steam Stage directory symlink: ' + str(current))
+                        raise RuntimeError('Unsafe installed Stage directory symlink: ' + str(current))
                     if current.exists() and not current.is_dir():
-                        raise RuntimeError('File blocks Steam Stage directory: ' + str(current))
+                        raise RuntimeError('File blocks installed Stage directory: ' + str(current))
                 if dest.is_symlink():
-                    raise RuntimeError('Unsafe Steam Stage file symlink: ' + str(dest))
+                    raise RuntimeError('Unsafe installed Stage file symlink: ' + str(dest))
                 if dest.is_file() and dest.stat().st_size == detail['bytes'] and _sha(dest) == detail['sha256']:
                     # The existing bytes are already correct, but Finder,
                     # unpackers, or an earlier Stage can change POSIX execute
@@ -571,11 +575,11 @@ def stage_four(builds: Path, *, release: str | None = None,
     # Target-only stages do not implicitly change an explicit selection.
     if 'mac' in selected:
         _activate_staged_setup_devtools(builds, steam)
-    # VM state has one canonical owner at Builds/CFTVM/T. Stage never clones,
+    # VM state has one canonical owner at CinterForge/CFTVM/T. Stage never clones,
     # modifies, starts, or stops that VM. Both developer and installed Terminal
     # resolve the same workspace after DevTools is explicitly installed.
     # Build, Stage and Test consume the Setup-provisioned toolchains unchanged.
-    return steam / 'common/CinterForge/Applications'
+    return steam / 'Applications'
 
 
 def _check_stage_files(root: Path, files: dict[str, dict], target: str) -> str | None:
@@ -614,7 +618,7 @@ def _check_stage_files(root: Path, files: dict[str, dict], target: str) -> str |
     return None
 
 
-def status_four(builds: Path, *, release: str | None = None, steamapps: Path | None = None,
+def status_four(builds: Path, *, release: str | None = None, install_root: Path | None = None,
                 targets: tuple[str, ...] = ('mac', 'linux', 'win')) -> dict:
     up = _up()
     release = release or up.HOST_RELEASE
@@ -624,7 +628,7 @@ def status_four(builds: Path, *, release: str | None = None, steamapps: Path | N
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
         record = {}
     try:
-        steam = up.steamapps_root(steamapps)
+        steam = up.application_root_path(install_root)
     except (OSError, RuntimeError, ValueError):
         steam = None
     states = {}
@@ -632,15 +636,15 @@ def status_four(builds: Path, *, release: str | None = None, steamapps: Path | N
         raise ValueError('Invalid Stage status targets')
     for target in targets:
         info = record.get('targets', {}).get(target, {})
-        root = up._steam_release_path(steam, target, release) if steam else None
+        root = up._installed_release_path(steam, target, release) if steam else None
         reason = None
         receipt = {}
         if not info:
             reason = 'missing unpacked Build inventory for ' + target
         elif root is None:
-            reason = 'Steam library could not be resolved'
+            reason = 'CinterForge root could not be resolved'
         elif root.is_symlink():
-            reason = 'unsafe symlink at Steam Stage release root: ' + str(root)
+            reason = 'unsafe symlink at installed Stage release root: ' + str(root)
         else:
             try:
                 receipt_path = root / 'stage-receipt.json'
@@ -678,17 +682,17 @@ def status_four(builds: Path, *, release: str | None = None, steamapps: Path | N
             correct = False
             reason = 'staged application root is absent or unsafe'
         states[target] = {'build_present': bool(info), 'build_bytes': info.get('bytes'),
-                          'steam_root': str(root) if root else None,
-                          'steam_receipt_matches': correct,
-                          'steam_app_root_present': app_present,
-                          'steam_receipt_error': reason}
+                          'installed_root': str(root) if root else None,
+                          'installed_receipt_matches': correct,
+                          'installed_app_root_present': app_present,
+                          'installed_receipt_error': reason}
     return {'release': release,
-            'distribution': str(builds / 'CinterForgeTerminal/Distribution'),
-            'steam_destination': str(steam / 'common/CinterForge/Applications') if steam else None,
+            'distribution': str(builds / 'Applications/CinterForgeTerminal/Distribution'),
+            'installed_destination': str(steam / 'Applications') if steam else None,
             'targets': states,
             'complete_build_receipt': set(up.APP_TARGETS) <= set(record.get('targets', {})),
             'complete_stage_receipt': set(up.APP_TARGETS) <= set(states) and
-                                      all(s['steam_receipt_matches'] for s in states.values())}
+                                      all(s['installed_receipt_matches'] for s in states.values())}
 
 
 def prepare_publish_packages(builds: Path, *, release: str | None = None,
@@ -711,7 +715,7 @@ def prepare_publish_packages(builds: Path, *, release: str | None = None,
     if notarize and 'mac' in selected and not os.environ.get('CINTER_MAC_SIGN_IDENTITY', '').strip():
         raise RuntimeError('Public Mac Publish requires a Developer ID Application signing identity '
                            'with its paired private key; configure BUILDER Keychain before Publish')
-    root = builds / 'CinterForgeTerminal/Distribution'
+    root = builds / 'Applications/CinterForgeTerminal/Distribution'
     try:
         previous = json.loads((root / receipt_name).read_text())
     except (OSError, ValueError, TypeError):
@@ -766,14 +770,14 @@ def prepare_publish_packages(builds: Path, *, release: str | None = None,
         if target == 'mac':
             # Build supplied a sealed, signed .app; Publish alone builds DMG.
             # Staple a Publish-only copy so Stage never changes signed bytes.
-            signed = (builds / 'CinterForgeTerminal/Prepared/MacSigned/MacSignedRelease' /
+            signed = (builds / 'Applications/CinterForgeTerminal/Prepared/MacSigned/MacSignedRelease' /
                       up.APP_ROOTS['mac'])
             if not signed.is_dir() or signed.is_symlink():
                 raise RuntimeError('Signed macOS Build app missing before DMG Publish')
             publish_app = signed
             public = notarize and bool(os.environ.get('CINTER_MAC_SIGN_IDENTITY', '').strip())
             if public:
-                temporary = builds / 'CinterForgeTerminal/Distribution/PublishMac'
+                temporary = builds / 'Applications/CinterForgeTerminal/Distribution/PublishMac'
                 publish_app = temporary / up.APP_ROOTS['mac']
                 if publish_app.exists():
                     if publish_app.is_symlink() or not publish_app.is_dir():
@@ -821,7 +825,7 @@ def setup_unpack_published(builds: Path, *, release: str | None = None) -> dict:
     up = _up()
     release = release or up.HOST_RELEASE
     builds = _safe_builds(builds)
-    root = builds / 'CinterForgeTerminal/Distribution'
+    root = builds / 'Applications/CinterForgeTerminal/Distribution'
     _, report, paths = up._distribution_files(builds, release, verify_installers=False)
     count = {}
     for target in report['artifacts']:
@@ -834,7 +838,7 @@ def setup_unpack_published(builds: Path, *, release: str | None = None) -> dict:
                 count[target] = 0
                 continue
             from host.mac.mac_dmg import restore_dmg
-            dest = (builds / 'CinterForgeTerminal/Applications/mac/arm64/Release' /
+            dest = (builds / 'Applications/CinterForgeTerminal/Applications/mac/arm64/Release' /
                     up.APP_ROOTS['mac'])
             restore_dmg(archive, builds, app_name=up.APP_ROOTS['mac'], destination=dest)
             count[target] = sum(p.is_file() for p in dest.rglob('*'))
@@ -846,29 +850,32 @@ def setup_unpack_published(builds: Path, *, release: str | None = None) -> dict:
             base = builds
             trim = Path('DevTools/Builds')
         elif target == 'mac':
-            base = builds / 'CinterForgeTerminal/Applications/mac/arm64/Release'
+            base = builds / 'Applications/CinterForgeTerminal/Applications/mac/arm64/Release'
             trim = Path('.')
         else:
-            base = builds / 'CinterForgeTerminal/Distribution/Unpacked' / target
+            base = builds / 'Applications/CinterForgeTerminal/Distribution/Unpacked' / target
             trim = Path('.')
         with __import__('zipfile').ZipFile(archive) as source:
             for name, detail in files.items():
                 path = Path(name)
                 if target == 'devtools':
                     if path.is_relative_to(trim):
-                        base = builds
+                        base = application_root()
                         rel = path.relative_to(trim)
+                        if not rel.parts or rel.parts[0] != 'Toolchains':
+                            raise RuntimeError('Unsafe DevTools archive member: ' + name)
                     elif path == Path('DevTools/README.txt'):
                         # Supplemental distribution documentation is not a
                         # toolchain. Preserve it in the Setup-only Builds area.
-                        base = builds / 'CinterForgeTerminal/Prepared/DevTools'
+                        base = builds / 'Applications/CinterForgeTerminal/Prepared/DevTools'
                         rel = Path('README.txt')
                     else:
                         raise RuntimeError('Unexpected DevTools ZIP layout: ' + name)
                 else:
                     rel = path
                 dest = base / rel
-                if dest.is_symlink() or not dest.resolve().is_relative_to(builds):
+                if dest.is_symlink() or not (dest.resolve().is_relative_to(builds) or
+                    (target == 'devtools' and dest.resolve().is_relative_to(application_root() / 'Toolchains'))):
                     raise RuntimeError('Unsafe Setup unpack destination: ' + str(dest))
                 if dest.is_file() and dest.stat().st_size == detail['bytes'] and _sha(dest) == detail['sha256']:
                     continue
@@ -909,11 +916,11 @@ def _require_devtools(builds: Path) -> None:
         'Toolchains/Retro68/retro68-image.json', 'Toolchains/Retro68/retro68-amd64.tar',
     )
     for rel in required:
-        path = builds / rel
-        if not path.is_file() or not path.resolve().is_relative_to(builds.resolve()):
+        path = application_root() / rel
+        if not path.is_file() or not path.resolve().is_relative_to(application_root() / 'Toolchains'):
             raise RuntimeError('DevTools prerequisite missing: ' + str(path))
     from host.devtools.devtooling import RETRO68_SCHEMA, RETRO68_IMAGE, RETRO68_SOURCE
-    retro = builds / 'Toolchains/Retro68'
+    retro = application_root() / 'Toolchains/Retro68'
     receipt = retro / 'retro68-image.json'
     archive = retro / 'retro68-amd64.tar'
     data = json.loads(receipt.read_text(encoding='utf-8'))
@@ -938,7 +945,7 @@ def _require_devtools(builds: Path) -> None:
     provision(builds)
     provision_webview2(builds)
     verify_fixed(builds)
-    package = builds / 'Toolchains/Linux/hfsutils/3.2.6-15' / HFS_DEB_NAME
+    package = application_root() / 'Toolchains/Linux/hfsutils/3.2.6-15' / HFS_DEB_NAME
     if not package.is_file() or _sha(package) != HFS_DEB_SHA256:
         raise RuntimeError('DevTools HFS assembly package missing or modified')
 
@@ -969,20 +976,12 @@ def setup_restore_if_needed(builds: Path, *, release: str | None = None,
     webapp = str(Path(__file__).resolve().parents[2] / 'webapp')
     sys.path.insert(0, webapp)
     try:
-        from runtime.CinterForgeDevTools import (_public_manifest, _download_public_devtools,
-            _devtools_download_partial, _stage_devtools_zip)
-        artifact, manifest = _public_manifest(release or _up().HOST_RELEASE, distribution=url)
-        sdk_release = artifact['release']
-        pending = _devtools_download_partial(builds, sdk_release, artifact['filename'])
-        destination = builds / 'CinterForgeTerminal/DevTools' / 'current'
-        _download_public_devtools(url + '/' + artifact['filename'], pending,
-                                  length=artifact['bytes'], digest=artifact['sha256'])
-        _stage_devtools_zip(pending, destination, sdk_release, artifact)
+        from runtime.CinterForgeDevTools import _install_devtools_components
+        _install_devtools_components(builds, distribution=url, confirm=False)
         _require_devtools(builds)
-        pending.unlink(missing_ok=True)
     finally:
         sys.path.remove(webapp)
-    return {'source': manifest, 'downloaded': True, 'release': sdk_release}
+    return {'source': url, 'downloaded': True, 'release': release or _up().HOST_RELEASE}
 
 
 def devtools_stage(builds: Path, *, tested: bool = False) -> dict:
@@ -995,7 +994,7 @@ def devtools_stage(builds: Path, *, tested: bool = False) -> dict:
     info = _load(builds, release, devtools=True)['targets']['devtools']
     for name, detail in info['files'].items():
         _source(builds, name, detail, 'devtools', verify=True)
-    root = builds / 'CinterForgeTerminal/DevTools' / release
+    root = builds / 'Applications/CinterForgeTerminal/DevTools' / release
     record = {'schema': BUILT_SCHEMA, 'release': release, 'target': 'devtools',
               'build_fingerprint': info['fingerprint']}
     stage = root / 'build-stage.json'
@@ -1012,7 +1011,7 @@ def devtools_stage(builds: Path, *, tested: bool = False) -> dict:
 def require_devtools_test(builds: Path, *, stage_only: bool = False) -> None:
     release = _up().HOST_RELEASE
     info = _load(builds, release, devtools=True)['targets']['devtools']
-    root = builds / 'CinterForgeTerminal/DevTools' / release
+    root = builds / 'Applications/CinterForgeTerminal/DevTools' / release
     expected = {'schema': BUILT_SCHEMA, 'release': release, 'target': 'devtools',
                 'build_fingerprint': info['fingerprint']}
     for name, detail in info['files'].items():

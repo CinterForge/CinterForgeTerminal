@@ -1,6 +1,6 @@
 """Provision the existing portable PowerShell distribution as a CinterForgeTerminal add-on.
 
-The application defines exact URL and SHA-256 in sibling Builds/CinterForgeTerminal/Input/powershell.json.
+The application defines exact URL and SHA-256 in sibling Builds/Applications/CinterForgeTerminal/Input/powershell.json.
 No bootstrap script, shell profile, package manager or source checkout is modified.
 """
 # CINTERFORGE SOURCE HEADER — host/windows/powershell.py
@@ -18,6 +18,8 @@ No bootstrap script, shell profile, package manager or source checkout is modifi
 # Steam library; do not change Lagomorph timings, user assets or guest
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
+
+from webapp.runtime.CinterForgePaths import application_root
 
 import hashlib
 import json
@@ -74,7 +76,7 @@ def provision(builds: Path, system: str, arch: str) -> Path:
     root = builds.resolve()
     if root.name != 'Builds':
         raise ValueError('PowerShell runtime must be staged beneath sibling Builds')
-    output = root / 'Toolchains/PowerShell' / system / arch
+    output = application_root() / 'Toolchains/PowerShell' / system / arch
     exe = output / ('pwsh.exe' if system == 'win' else 'pwsh')
     if exe.is_file():
         return exe

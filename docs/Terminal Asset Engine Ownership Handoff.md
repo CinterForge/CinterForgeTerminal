@@ -27,8 +27,9 @@ The original four browser classes and behavior/animation algorithms are unchange
 
 ## Lifecycle integration
 
-- `Cinter` Setup: `host/lifecycle/assets_dependency.py` provisions and SHA-256
-  verifies pinned Babylon files in `Builds/Dependencies/Babylon/9.26.1`.
+- `Cinter` Setup: `host/lifecycle/assets_dependency.py` SHA-256 verifies Server-owned Babylon files in
+  `CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Runtime/Libs/vendor/babylon/9.26.1`.
+  No separate Babylon download or cache is created.
   Updated Setup-cache checks ensure prior Setup receipts cannot hide missing
   media binaries or an obsolete guest image.
 - Mac Setup: `host/mac/mac_bootstrap.py` installs official prebuilt Conda
@@ -41,7 +42,7 @@ The original four browser classes and behavior/animation algorithms are unchange
 - Windows Setup: `host/windows/windows_install.py` installs UCRT64 MSYS2
   Assimp, FFmpeg and ImageMagick, and explicitly verifies FFprobe.
 - Build: `host/python/manager.py` builds the own source bundle to
-  `Builds/Shared/CinterForgeTerminal/Assets/2026` and verifies the complete
+  `Builds/Applications/CinterForgeTerminal/Assets/2026` and verifies the complete
   manifest plus Blockify receipt, unchanged animation classes and pinned
   Babylon dependencies.
 - Stage: `host/python/manager.py` and
@@ -80,7 +81,7 @@ cd CinterForgeTerminal
 
 No manual Converter build is part of Terminal lifecycle. Xcode Build & Run
 should use the same current Build/Stage outputs. Once Terminal is built,
-Converter and WebApp can consume `Builds/Shared/CinterForgeTerminal/Assets/2026`.
+Converter and WebApp can consume `Builds/Applications/CinterForgeTerminal/Assets/2026`.
 
 ## What was verified here
 

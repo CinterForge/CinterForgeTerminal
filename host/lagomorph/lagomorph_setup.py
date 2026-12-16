@@ -28,6 +28,8 @@ separate HFS/ISO content disk for Infinite Mac. No Apple OS disk is repackaged.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root, projects_root
+
 import argparse
 import ctypes
 import hashlib
@@ -125,8 +127,8 @@ def within(path: Path, root: Path) -> bool:
 def _source(builds: Path, configured: str | None) -> Path:
     if configured:
         source = Path(configured).expanduser().resolve()
-        if not source.exists() or not within(source, builds):
-            raise ValueError(f'Lagomorph source must exist within sibling Builds: {source}')
+        if not source.exists() or not (within(source, builds) or within(source, projects_root())):
+            raise ValueError(f'Lagomorph source must exist within Projects or sibling Builds: {source}')
         return source
     # The user-owned canonical tree is already staged in sibling Builds;
     # neither an app-local Input folder nor a second source copy is required.
@@ -135,7 +137,7 @@ def _source(builds: Path, configured: str | None) -> Path:
              builds / 'Lagomorph/Lagomorph 1.0',
              builds / 'InteractiveFiction/Lagomorph',
              builds / 'CreativeSuite/Lagomorph',
-             builds / 'InteractiveFiction/Projects/Lagomorph']
+             projects_root() / 'Lagomorph']
     for candidate in roots:
         if candidate.is_dir():
             return candidate
@@ -328,7 +330,7 @@ HFS_DEB_SHA256 = '068f90fac9397de360e4673e117d0e3ee7e8c576649e6f2dc4752ba308f7d0
 
 def _hfs_package(builds: Path) -> Path:
     """Setup-owned download only; no Homebrew or global host installation."""
-    folder = builds / 'Toolchains/Linux/hfsutils/3.2.6-15'
+    folder = application_root() / 'Toolchains/Linux/hfsutils/3.2.6-15'
     folder.mkdir(parents=True, exist_ok=True)
     package = folder / HFS_DEB_NAME
     if package.is_file() and sha256(package) == HFS_DEB_SHA256:
@@ -356,13 +358,16 @@ def _stage_hfs_linux(builds: Path, temp: Path,
     from host.lifecycle.amd64_backend import require_managed_t_docker
     require_managed_t_docker(builds)
     package = _hfs_package(builds)
+    toolchains = (application_root() / 'Toolchains').resolve()
+    if not package.resolve().is_relative_to(toolchains):
+        raise RuntimeError('Lagomorph package must reside under native Toolchains: ' + str(package))
     from host.lifecycle.amd64_backend import docker_bind_source
     from host.lifecycle.three_samples import _docker_image
     from host.windows.windows_environment import _run
-    docker = builds / 'Toolchains/mac/env/bin/docker'
+    docker = application_root() / 'Toolchains/mac/env/bin/docker'
     if not docker.is_file():
         raise RuntimeError('Setup-owned t Docker CLI is missing')
-    log = builds / 'Logs/CinterForgeTerminal/lagomorph-linux-hfs.log'
+    log = application_root() / 'Logs/CinterForgeTerminal/lagomorph-linux-hfs.log'
     image = _docker_image(builds, str(docker), log)
     def rel(path: Path) -> str:
         resolved = path.resolve()
@@ -398,15 +403,17 @@ def _stage_hfs_linux(builds: Path, temp: Path,
         specs.append({'image': rel(result), 'bytes': size, 'volume_name': label,
                       'directories': dirs, 'files': input_files, 'application': app})
     job_file = temp / 'hfs-linux-job.json'
-    job_file.write_text(json.dumps({'schema': 'cinterforge.lagomorph.hfs-linux.v1',
-                                    'package': rel(package), 'package_sha256': HFS_DEB_SHA256,
+    job_file.write_text(json.dumps({'schema': 'cinterforge.lagomorph.hfs-linux.v2',
+                                    'package': package.name, 'package_sha256': HFS_DEB_SHA256,
                                     'working': rel(temp), 'images': specs},
                                    indent=2, sort_keys=True) + '\n', encoding='utf-8')
     cmd = [str(docker), 'run', '--rm', '--platform', 'linux/amd64', '--network', 'none',
            '--mount', f'type=bind,src={docker_bind_source(builds)},dst=/builds',
            '--mount', f'type=bind,src={docker_bind_source(Path(__file__).resolve().parents[2])},dst=/source,readonly',
+           '--mount', f'type=bind,src={docker_bind_source(package.parent)},dst=/hfs-package,readonly',
            '--workdir', '/source', image, 'python3', '-B', '-m', 'host.lagomorph.lagomorph_hfs_linux',
-           '--builds', '/builds', '--job', '/builds/' + rel(job_file)]
+           '--builds', '/builds', '--job', '/builds/' + rel(job_file),
+           '--package-root', '/hfs-package']
     print('[LAGOMORPH] Building three HFS volumes inside existing Linux t container', flush=True)
     completed = _run(cmd, timeout=1800, output_log=log)
     if completed.returncode:
@@ -641,7 +648,7 @@ def inspect_original_battles(builds: Path, source: Path | None = None) -> dict:
                            'directory requested at runtime. That requires guest file-open tracing or an '
                            'unambiguous original file-access resource.'),
         }
-    dest = builds / 'CinterForgeTerminal/Inspection/Lagomorph'
+    dest = builds / 'Applications/CinterForgeTerminal/Inspection/Lagomorph'
     dest.mkdir(parents=True, exist_ok=True)
     output = dest / 'battles-report.json'
     candidate = dest / 'battles-report.json.candidate'

@@ -29,6 +29,8 @@ runtime closure. Never mutate an existing healthy cinterenv during adoption.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import argparse
 import hashlib
 import json
@@ -147,7 +149,7 @@ def find_python(builds: Path, version: str, system: str, *, bootstrap: bool) -> 
     """Reuse configured Python or pinned pyenv; install interpreter only if opted in.
 
     Unlike old Server setup, no `pyenv local` writes to any source checkout.
-    Pyenv-managed versions live under the shared Builds/Toolchains/Python when possible.
+    Pyenv-managed versions live under the shared CinterForge/Toolchains/Python when possible.
     """
     root = python_root(builds)
     override = os.environ.get('CINTERFORGE_PYTHON_BOOTSTRAP')
@@ -157,7 +159,7 @@ def find_python(builds: Path, version: str, system: str, *, bootstrap: bool) -> 
             raise FileNotFoundError(f'CINTERFORGE_PYTHON_BOOTSTRAP missing: {exe}')
         return str(exe)
     # A local pyenv installation can provision pinned CPython under Builds.
-    tools = builds.resolve() / 'Toolchains/Python'
+    tools = application_root() / 'Toolchains/Python'
     pyenv_root = tools / ('pyenv-win' if system == 'win' else 'pyenv')
     pyenv = (pyenv_root / 'pyenv-win/bin/pyenv.bat' if system == 'win' else pyenv_root / 'bin/pyenv')
     discovered = str(pyenv) if pyenv.exists() else shutil.which('pyenv')
@@ -631,7 +633,7 @@ def build_host(builds: Path, *, zeroconf: bool = True, clean: bool = False,
         webview = None
     # Setup owns the macOS toolchain. Resolve CMake from that installation
     # instead of relying on a login-shell PATH (Xcode launches without one).
-    cmake = (str(builds / 'Toolchains/mac/env/bin/cmake')
+    cmake = (str(application_root() / 'Toolchains/mac/env/bin/cmake')
              if current_platform() == 'mac' else 'cmake')
     extra = []
     build_env = None
@@ -657,7 +659,8 @@ def build_host(builds: Path, *, zeroconf: bool = True, clean: bool = False,
                '-DCPH_BUILDS_ROOT=' + str(builds),
                '-DCPH_BUILD_APPLICATION_SHELL=' + ('ON' if application_shell else 'OFF')]
     if webview is not None:
-        command.append('-DCPH_WEBVIEW_SOURCE_DIR=' + str(webview))
+        command.extend(['-DCPH_WEBVIEW_SOURCE_DIR=' + str(webview),
+                        '-DCPH_TOOLCHAINS_ROOT=' + str(application_root() / 'Toolchains')])
         if current_platform() == 'win':
             from host.lifecycle.webview import provision_webview2
             sdk = provision_webview2(builds)
@@ -1109,7 +1112,7 @@ def main(argv=None) -> int:
                 selected = (args.target_platform, args.target_arch)
             else:
                 selected = _native()
-            runtime = builds / 'CinterForgeTerminal/Bundles' / selected[0] / selected[1] / RELEASE
+            runtime = builds / 'Applications/CinterForgeTerminal/Bundles' / selected[0] / selected[1] / RELEASE
             if args.action == 'verify-bundle':
                 print(json.dumps(verify_bundle(runtime), indent=2, sort_keys=True))
             else:

@@ -51,20 +51,19 @@ endif()
 
 # The full Application Shell is a single shared C++ source implementation on
 # every target. The small webview wrapper uses each OS browser engine; source
-# and SDK dependencies are pinned/provisioned under sibling Builds, not here.
+# and SDK dependencies are pinned/provisioned under native Toolchains, not here.
 option(CPH_BUILD_APPLICATION_SHELL "Build CinterForgeTerminal with webview/webview" OFF)
 if(CPH_BUILD_APPLICATION_SHELL)
     if(NOT CPH_WEBVIEW_SOURCE_DIR OR NOT EXISTS "${CPH_WEBVIEW_SOURCE_DIR}/CMakeLists.txt")
-        message(FATAL_ERROR "CinterForgeTerminal requires pinned webview source under Builds/Toolchains; set CPH_WEBVIEW_SOURCE_DIR")
+        message(FATAL_ERROR "CinterForgeTerminal requires pinned webview source under CinterForge/Toolchains; set CPH_WEBVIEW_SOURCE_DIR")
     endif()
+    if(NOT CPH_TOOLCHAINS_ROOT OR NOT IS_DIRECTORY "${CPH_TOOLCHAINS_ROOT}")
+        message(FATAL_ERROR "Set CPH_TOOLCHAINS_ROOT to the native CinterForge Toolchains directory")
+    endif()
+    get_filename_component(_cph_toolchains "${CPH_TOOLCHAINS_ROOT}" REALPATH)
     get_filename_component(_cph_webview_source "${CPH_WEBVIEW_SOURCE_DIR}" REALPATH)
-    if(NOT CPH_BUILDS_ROOT)
-        set(CPH_BUILDS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../Builds")
-    endif()
-    get_filename_component(_cph_builds "${CPH_BUILDS_ROOT}" REALPATH)
-    string(FIND "${_cph_webview_source}/" "${_cph_builds}/" _cph_source_inside)
-    if(NOT _cph_source_inside EQUAL 0)
-        message(FATAL_ERROR "webview source must be provisioned into sibling Builds, not source checkouts")
+    if(NOT "${_cph_webview_source}" STREQUAL "${_cph_toolchains}/WebView/0.12.0/source")
+        message(FATAL_ERROR "WebView source must be the Setup-provisioned Toolchains/WebView/0.12.0/source directory")
     endif()
     # Use the exact upstream CMake consumer contract everywhere: one library,
     # one shared C++ shell and bridge, native browser engine per platform.

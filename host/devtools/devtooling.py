@@ -30,6 +30,8 @@ All evidence and generated content live in sibling Builds.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import argparse
 import hashlib
 import json
@@ -306,7 +308,7 @@ def _retro68_probe(builds: Path, docker: str, *, provision_only: bool = False) -
     """
     if platform.system() != 'Darwin':
         raise RuntimeError('Retro68 OCI acquisition belongs to macOS Setup')
-    root = builds / 'Toolchains/Retro68'
+    root = application_root() / 'Toolchains/Retro68'
     archive = root / 'retro68-amd64.tar'
     receipt = root / 'retro68-image.json'
     if root.is_symlink() or archive.is_symlink() or receipt.is_symlink():
@@ -330,7 +332,7 @@ def _retro68_probe(builds: Path, docker: str, *, provision_only: bool = False) -
     elif archive.exists():
         raise RuntimeError('Unverified Retro68 archive exists without a receipt: ' + str(archive))
     else:
-        skopeo = builds / 'Toolchains/mac/env/bin/skopeo'
+        skopeo = application_root() / 'Toolchains/mac/env/bin/skopeo'
         if not skopeo.is_file() or skopeo.is_symlink():
             raise RuntimeError('Setup-managed native macOS skopeo is required for Retro68')
         registry_config = builds / 'Intermediates/CinterForgeTerminal/RegistryInputs/registries-v2.conf'
@@ -352,7 +354,7 @@ def _retro68_probe(builds: Path, docker: str, *, provision_only: bool = False) -
         temp = root / 'retro68-amd64.tar.part'
         if temp.exists() or temp.is_symlink():
             raise RuntimeError('Existing partial Retro68 archive; remove only that incomplete '
-                               'Builds/Toolchains/Retro68/*.part file before retrying')
+                               'CinterForge/Toolchains/Retro68/*.part file before retrying')
         print('[RETRO68 SETUP] Downloading prebuilt Linux/amd64 toolchain ' + digest,
               flush=True)
         try:
@@ -449,7 +451,7 @@ def ensure(builds: Path) -> Path:
     builds = builds.resolve()
     if builds.name != 'Builds' or not builds.is_dir():
         raise RuntimeError('DevTooling report requires sibling Builds directory')
-    destination = builds / 'Logs/CinterForgeTerminal/DevTooling.md'
+    destination = application_root() / 'Logs/CinterForgeTerminal/DevTooling.md'
     rows: list[dict] = []
 
     def check(system: str, name: str, probe, *, xcode: bool = False):
@@ -476,7 +478,7 @@ def ensure(builds: Path) -> Path:
     host = platform.system()
     if host == 'Darwin':
         from host.devtools.assimp_library import prebuilt_assimp
-        prefix = builds / 'Toolchains/mac'
+        prefix = application_root() / 'Toolchains/mac'
         check('macOS arm64', 'Assimp library',
               lambda: prebuilt_assimp(prefix / 'env'))
         binaries = prefix / 'env/bin'
@@ -523,7 +525,7 @@ def ensure(builds: Path) -> Path:
         try:
             if not docker:
                 raise RuntimeError('AMD64 guest Docker not available for Linux WebKitGTK checks')
-            image = _docker_image(builds, str(docker), builds / 'Logs/CinterForgeTerminal/DevTooling-linux-image.log')
+            image = _docker_image(builds, str(docker), application_root() / 'Logs/CinterForgeTerminal/DevTooling-linux-image.log')
         except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
             print(f'[DEVTOOLING] Linux image unavailable: {exc}', flush=True)
         # This is Setup, not runtime. Verify the actual Linux GUI endpoint
@@ -543,7 +545,7 @@ def ensure(builds: Path) -> Path:
                 return _guest(lambda command, cwd: _merge_output(execute(command, cwd)), n, b, a, cwd=builds)
             check('Linux amd64 (native WebKitGTK)', name, linux_probe)
 
-    root = builds / 'Toolchains/Windows/MSYS2'
+    root = application_root() / 'Toolchains/Windows/MSYS2'
     if host in ('Darwin', 'Linux', 'Windows'):
         windows_versions = None
         windows_error = None
@@ -608,9 +610,9 @@ def smoke_media_toolchain(builds: Path) -> dict[str, str]:
 
     obj = test_root / 'triangle.obj'
     obj.write_text('o Triangle\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n', encoding='utf-8')
-    mac_bin = builds / 'Toolchains/mac/env/bin'
+    mac_bin = application_root() / 'Toolchains/mac/env/bin'
     from host.devtools.assimp_library import prebuilt_assimp
-    assimp = prebuilt_assimp(builds / 'Toolchains/mac/env')
+    assimp = prebuilt_assimp(application_root() / 'Toolchains/mac/env')
     for tool in ('ffmpeg', 'ffprobe', 'magick'):
         if not (mac_bin / tool).is_file():
             raise RuntimeError('Missing Setup-provisioned macOS DevTools binary: ' + str(mac_bin / tool))
@@ -655,7 +657,7 @@ def smoke_media_toolchain(builds: Path) -> dict[str, str]:
 
     # Wine maps /builds to Z:\\builds, and the installed Windows UCRT64 tools
     # require their original DLL closure in WINEPATH.
-    root = builds / 'Toolchains/Windows/MSYS2/ucrt64/bin'
+    root = application_root() / 'Toolchains/Windows/MSYS2/ucrt64/bin'
     for tool in ('assimp.exe', 'ffmpeg.exe', 'ffprobe.exe', 'magick.exe'):
         file = root / tool
         if file.is_symlink() or not file.is_file() or file.read_bytes()[:2] != b'MZ':

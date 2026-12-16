@@ -1,5 +1,11 @@
 # 03 - Story Projects
 
+**Plan checkpoint: December 16, 2026 (Drop 83 delivered; Drop 84 unfinished).** The target contracts below supersede conflicting older design text. They are not release certification. Current native evidence: Terminal compiled on macOS; Stories published; Plugins built, staged and tested before R2 publication failed; Assets sync conflict, UCReg separation, end-to-end Plugins publication and installed Terminal launch remain open. Do not publish or expose unfinished features as available.
+
+### Current project authority
+
+Editable Projects live in the native CinterForge root, or explicit `CINTERFORGE_PROJECTS_ROOT`. The personal Card belongs beside Projects. No installed app writes to Builds. Private Stories sync follows newest-file-wins after Drop 84 acceptance; existing Drop 83 conflicts still require resolution.
+
 [Back to the User Manual](01%20-%20User%20Manual.md)
 
 **Illustrated guide and format reference | Companion to 02 – Tutorial**
@@ -78,7 +84,7 @@ The tree specifies the generic output and theme organization. Project-specific a
 | `Source/Minecraft/Java Data/`, `Java Resources/`, `Bedrock Data/`, `Bedrock Resources/` | Authored Java functions, resource definitions and Bedrock representations. |
 | `Intermediates/`, `Game/`, `Site/` | Generated semantic data, executable game, standalone IF, website and validation outputs. Never edit as authoring sources. |
 
-The normal authoring root is `~/Source/Builds/InteractiveFiction/Projects/`. Shared assets are under `~/Source/Builds/Assets/`. Generated caches and shared assets stay outside source repositories. `CINTER_WORLD_PROJECT` selects a project explicitly; automatic discovery is permitted when there is a single eligible project. `CINTER_CRAFTU_PROJECT` is an accepted selection alias and `CINTER_CRAFTU_MODELS` overrides the Mosaicary root. Use the managed Builds paths on all platforms.
+The normal authoring root is `~/Library/Application Support/CinterForge/Projects/`. Shared assets are under `~/Source/Builds/Assets/`. Generated caches and shared assets stay outside source repositories. `CINTER_WORLD_PROJECT` selects a project explicitly; automatic discovery is permitted when there is a single eligible project. `CINTER_CRAFTU_PROJECT` is an accepted selection alias and `CINTER_CRAFTU_MODELS` overrides the Mosaicary root. Projects use the native CinterForge application-data root on all platforms, or an explicitly configured Projects collection. Shared generated tooling stays in Builds.
 
 ## 2. Common conventions and semantic authority
 
@@ -673,7 +679,7 @@ All derived outputs refer to the same source and data revision. Generated artifa
 | Runtime `craftu_construction/Project/ResolvedLayout.json` | Generated geometry, placement aliases and source references; never author directly. |
 | Runtime `craftu_construction/Mosaicary/` | Packaged source, metadata, native templates/index and datapack. |
 
-An installed runtime receives a verified content revision under `Builds/CinterForgeCraftMaster/Content/<sha256>`; `Active.json` tracks the selected revision. The world save and mutable game/session state are separate persistent artifacts. Publishing content does not upload a new world save, edit existing terrain or install application code. Ignore `.DS_Store`, `._*`, `__MACOSX` and Finder icon metadata at every depth, including manifest, hashing, extraction, staging and runtime verification.
+An installed runtime receives a verified content revision under `Builds/Applications/CinterForgeCraftMaster/Content/<sha256>`; `Active.json` tracks the selected revision. The world save and mutable game/session state are separate persistent artifacts. Publishing content does not upload a new world save, edit existing terrain or install application code. Ignore `.DS_Store`, `._*`, `__MACOSX` and Finder icon metadata at every depth, including manifest, hashing, extraction, staging and runtime verification.
 
 ## Lifecycle contract
 
@@ -694,7 +700,7 @@ Build and accept the logical story before assigning physical assets, then resolv
 For CraftMaster content iteration, the existing lifecycle uses:
 
 ./Cinter build content  
-./Cinter publish content interserver
+./Cinter publish sdk interserver
 
 Publish builds/validates automatically, activates a compatible content revision and does not stop Java for ordinary data changes. The matching application must be deployed first. Ordinary datapack changes can be loaded in the Java console with `cinter:reload_content`. Save and back up the world before reconstruction. In the University project, construction uses `cinter:construct_craftu 0 64 0` (operator chat: `/function cinter:construct_craftu {x:0,y:64,z:0}`). `cinter:cancel` cancels between batches; it does not undo completed commands. Client resource-pack updates require restarting Java to deliver the pack. Application changes require the normal deployment lifecycle. Inform behavior changes go through the Server Story Build and corresponding content/engine acceptance, not just an asset publish.
 

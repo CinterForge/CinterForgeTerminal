@@ -197,6 +197,7 @@ def handle(method: str, params: dict) -> dict:
             # Startup is app-owned, not PTY-owned. Installed DevTools (or a
             # newly staged bundle) boots one VM and two persistent guests.
             writable = _server.mutable_builds
+            os.environ['CINTER_TERMINAL_WRITABLE_ROOT'] = str(writable)
             if writable.name == 'Builds':
                 os.environ['CINTER_BUILDS_ROOT'] = str(writable)
                 os.environ['CINTER_TERMINAL_RUNTIME_MODE'] = 'developer'
@@ -204,16 +205,16 @@ def handle(method: str, params: dict) -> dict:
                 # the same real Steam library that a later shell would use,
                 # otherwise sdk_root() may report no DevTools until a tab opens.
                 # Do not invent a default path or create a library here.
-                steam = _CinterForgeSessions._steam_library_for_installed_root(builds)
+                steam = _CinterForgeSessions._installed_application_root(builds)
                 if steam is not None:
-                    os.environ['CINTER_STEAMAPPS'] = str(steam)
+                    os.environ['CINTERFORGE_ROOT'] = str(steam)
             else:
                 # A downloaded signed app is installed-mode even on machines
                 # with no Steam client or library. DevTools remain optional.
                 os.environ['CINTER_TERMINAL_RUNTIME_MODE'] = 'installed'
-                steam = _CinterForgeSessions._steam_library_for_installed_root(builds)
+                steam = _CinterForgeSessions._installed_application_root(builds)
                 if steam is not None:
-                    os.environ['CINTER_STEAMAPPS'] = str(steam)
+                    os.environ['CINTERFORGE_ROOT'] = str(steam)
             os.environ['CINTER_CODE_WORKSPACE'] = str(Path(_server.code_workspace.details()['cwd']))
             if not guest_http:
                 from runtime.CinterForgeWebSockets import CinterForgeSidecarPorts

@@ -148,7 +148,7 @@ def assemble(builds: Path, *, release: str = HOST_RELEASE, arches: dict[str, str
         raise RuntimeError("One verified Mac, Linux and Windows bundle is mandatory")
     packages = {}
     for target in TARGETS:
-        candidate = builds / "CinterForgeTerminal/Bundles" / target / arches[target] / release
+        candidate = builds / "Applications/CinterForgeTerminal/Bundles" / target / arches[target] / release
         if not candidate.is_dir():
             raise RuntimeError(f"Cannot package unaccepted {target}: {candidate}")
         data = verify_bundle(candidate)
@@ -160,7 +160,7 @@ def assemble(builds: Path, *, release: str = HOST_RELEASE, arches: dict[str, str
         _native_binary(candidate, target)
         packages[target] = candidate
 
-    destination = (output or builds / "CinterForgeTerminal/Distribution/CinterForgeTerminal.zip").resolve()
+    destination = (output or builds / "Applications/CinterForgeTerminal/Distribution/CinterForgeTerminal.zip").resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="universal-", dir=destination.parent) as temp:
         app = Path(temp) / "CinterForgeTerminal.app"
@@ -662,7 +662,7 @@ def _retail_zeroconf_assets(builds: Path, target: str, host_root: str) -> dict[s
         # Cross Build inspected the import tables of the DLL as well as the
         # native launcher and resolved its full non-system DLL dependency set.
         # Stage that same verified closure beside the ctypes-loaded DLL.
-        receipt = builds / 'Logs/CinterForgeTerminal/windows-cross-build.json'
+        receipt = application_root() / 'Logs/CinterForgeTerminal/windows-cross-build.json'
         if not receipt.is_file():
             raise FileNotFoundError('Windows cross-build receipt missing: ' + str(receipt))
         record = json.loads(receipt.read_text(encoding='utf-8'))
@@ -734,7 +734,7 @@ def _app_assets(builds: Path, target: str, release: str) -> dict[str, Path | byt
             # DevTools package is optional and must NOT be required to launch
             # the lightweight Windows application. Ship its existing verified
             # shell runtime here, separate from the compiler/toolchain SDK.
-            msys = builds / 'Toolchains/Windows/MSYS2'
+            msys = application_root() / 'Toolchains/Windows/MSYS2'
             for required in ('usr/bin/bash.exe', 'usr/bin/cygpath.exe',
                              'usr/bin/msys-2.0.dll'):
                 if not (msys / required).is_file():
@@ -769,7 +769,7 @@ def _app_assets(builds: Path, target: str, release: str) -> dict[str, Path | byt
             # Unlike the upstream built-in loader, Microsoft's official DLL
             # honors WEBVIEW2_BROWSER_EXECUTABLE_FOLDER for our Fixed Runtime.
             from host.lifecycle.webview import WEBVIEW2_VERSION
-            sdk_loader = (builds / 'Toolchains/WebView2' / WEBVIEW2_VERSION /
+            sdk_loader = (application_root() / 'Toolchains/WebView2' / WEBVIEW2_VERSION /
                           'source/build/native/x64/WebView2Loader.dll')
             binary_loader = binary.parent / 'WebView2Loader.dll'
             if (not sdk_loader.is_file() or not binary_loader.is_file() or
@@ -807,7 +807,7 @@ exec "$HERE/CinterForge Terminal" --builds "$BUILDS" --python "$BUILDS/Python/En
     # The same Code-OSS web workbench and Quadra 650 disc must be served from
     # each app's own verified Builds payload. No sibling-repo source access.
     if target != 'mac':
-        assets.update(_files_under(builds / 'CinterForgeTerminal/Dependencies/ZMachine/0.3.2',
+        assets.update(_files_under(builds / 'Applications/CinterForgeTerminal/Dependencies/ZMachine/0.3.2',
                                    builds_prefix + '/CinterForgeTerminal/Dependencies/ZMachine/0.3.2'))
         assets.update(_files_under(builds / 'InteractiveFiction/CodeOSS/Web',
                                    builds_prefix + '/CodeOSS'))
@@ -816,7 +816,7 @@ exec "$HERE/CinterForge Terminal" --builds "$BUILDS" --python "$BUILDS/Python/En
     if target != 'mac':
         runtime = _runtime_for_release(builds, target)
         assets.update(_files_under(runtime, builds_prefix + f'/Python/Environments/{target}/{arch}/cinterterminalenv'))
-        display = builds / 'CinterForgeServer/Dependencies/BedrockDisplay' / target
+        display = builds / 'Applications/CinterForgeServer/Dependencies/BedrockDisplay' / target
         if not (display / 'receipt.json').is_file():
             raise RuntimeError('Missing Setup-provisioned Bedrock display runtime: ' + str(display))
         assets.update(_files_under(display, builds_prefix + '/CinterForgeServer/Dependencies/BedrockDisplay/' + target))
@@ -895,13 +895,13 @@ def _devtools_assets(builds: Path) -> dict[str, Path | bytes]:
         # traversing them both breaks Build and greatly inflates DevTools.
         # Keep env/, mamba/, qemu/, lima/, etc. and all real symlink checks.
         omit = frozenset({'mamba-cache'}) if rel == 'Toolchains/mac' else frozenset()
-        assets.update(_files_under(builds / rel, 'DevTools/Builds/' + rel,
+        assets.update(_files_under(application_root() / rel, 'DevTools/Builds/' + rel,
                                    exclude_top_level=omit))
     # The optional classic Mac compiler is a real offline OCI image, not a
     # Docker daemon cache. Verify the exact sealed member set before making it
     # part of the unified SDK and publishing its large archive.
     from host.devtools.devtooling import RETRO68_SCHEMA, RETRO68_IMAGE, RETRO68_SOURCE
-    retro_root = builds / 'Toolchains/Retro68'
+    retro_root = application_root() / 'Toolchains/Retro68'
     retro_receipt = retro_root / 'retro68-image.json'
     retro_archive = retro_root / 'retro68-amd64.tar'
     if (retro_root.is_symlink() or retro_receipt.is_symlink() or retro_archive.is_symlink() or
@@ -941,15 +941,15 @@ def _devtools_assets(builds: Path) -> dict[str, Path | bytes]:
     # The installer builder is provisioned by Setup; legacy SDK fixtures
     # predate the MSI addition and still exercise unchanged SDK behavior.
     msi_root = 'Toolchains/WindowsMSI'
-    assets.update(_files_under(builds / msi_root, 'DevTools/Builds/' + msi_root,
+    assets.update(_files_under(application_root() / msi_root, 'DevTools/Builds/' + msi_root,
                                require=False))
     # Shared optional toolchains are also part of DevTools. Never copy them
     # into per-application directories or Steam; their canonical owner is
-    # Setup's Builds/Toolchains. Disposable caches (such as NpmCache and the
+    # Setup's CinterForge/Toolchains. Disposable caches (such as NpmCache and the
     # Windows download staging folder) are not distribution inputs.
     for rel in ('Toolchains/Linux', 'Toolchains/PowerShell',
                 'Toolchains/Python', 'Toolchains/TargetRunners'):
-        assets.update(_files_under(builds / rel, 'DevTools/Builds/' + rel,
+        assets.update(_files_under(application_root() / rel, 'DevTools/Builds/' + rel,
                                    require=False))
     # Old Test runs wrote their MSI acceptance receipts into Toolchains.
     # They are mutable evidence, not shipped tools: never snapshot them in
@@ -968,7 +968,7 @@ def _devtools_assets(builds: Path) -> dict[str, Path | bytes]:
         'Toolchain containers are immutable archives. Do not import running Colima/Lima disk state.\n'
         'Classic Macintosh 68K/PPC compilers are in Toolchains/Retro68/retro68-amd64.tar.\n'
         'Use docker load on the verified image archive inside the managed t guest; no ROM is included.\n'
-        'DevTools install/update populates the shared Builds/Toolchains; Stage copies apps only.\n').encode()
+        'DevTools install/update populates the shared CinterForge/Toolchains; Stage copies apps only.\n').encode()
     return assets
 
 
@@ -1397,7 +1397,7 @@ def build_four(builds: Path, *, release: str = HOST_RELEASE) -> dict:
     builds = builds.resolve()
     if builds.name != 'Builds' or not builds.is_dir():
         raise RuntimeError('Build requires the existing sibling Builds directory')
-    parent = builds / 'CinterForgeTerminal/Distribution'
+    parent = builds / 'Applications/CinterForgeTerminal/Distribution'
     parent.mkdir(parents=True, exist_ok=True)
     out = parent
     _adopt_legacy_release_zips(builds, release, out)
@@ -1510,147 +1510,22 @@ def build_four(builds: Path, *, release: str = HOST_RELEASE) -> dict:
     return report
 
 
-def _steam_library_entries(config: Path) -> list[Path]:
-    """Read Steam's own libraryfolders.vdf, not just its default install root.
+from webapp.runtime.CinterForgePaths import application_root
 
-    Valve KeyValues stores a `path` for each numbered library; the associated
-    `apps` mapping may omit locally-installed development apps. A Steam library
-    path points to the library root, *not* to its steamapps subdirectory.
-    """
-    if not config.is_file() or config.is_symlink():
-        return []
-    try:
-        text = config.read_text(encoding='utf-8-sig', errors='replace')
-    except OSError:
-        return []
-    # Preserve a literal backslash in Windows paths; only unescape VDF's
-    # doubled backslash and escaped quote. No shell or env-var expansion.
-    values = re.findall(r'(?im)^\s*"path"\s*"((?:\\.|[^"\\])*)"', text)
-    roots = []
-    for value in values:
-        value = value.replace('\\\\', '\\').replace('\\"', '"').strip()
-        if not value:
-            continue
-        root = Path(value).expanduser()
-        if root.is_absolute():
-            roots.append(root)
-    return roots
+def application_root_path(explicit: Path | None = None) -> Path:
+    return application_root(explicit)
 
 
-def _cinterforge_installed_in_library(steamapps: Path) -> bool:
-    """Find Steam's recorded CinterForge installation, not an old Stage folder.
-
-    Steam app display names and physical installdirs are not guaranteed to
-    match. A matching appmanifest wins even if the application folder is named
-    differently from our CinterForge/Applications staging hierarchy.
-    """
-    for manifest in steamapps.glob('appmanifest_*.acf'):
-        if not manifest.is_file() or manifest.is_symlink():
-            continue
-        try:
-            data = manifest.read_text(encoding='utf-8-sig', errors='replace')
-        except OSError:
-            continue
-        installed = re.search(r'(?im)^\s*"installdir"\s*"([^"\r\n]+)"', data)
-        name = re.search(r'(?im)^\s*"name"\s*"([^"\r\n]+)"', data)
-        if ((installed and installed.group(1).casefold().startswith('cinterforge')) or
-                (name and name.group(1).casefold().startswith('cinterforge'))):
-            return True
-    return False
-
-
-def steamapps_root(explicit: Path | None = None) -> Path:
-    """Find the Steam library with CinterForge installed; never invent one.
-
-    Explicit CLI/environment selection remains supported. Otherwise read
-    Steam's libraryfolders.vdf, look for an installed CinterForge appmanifest,
-    then an existing CinterForge directory. Multiple matches are an error:
-    silently choosing the default can install to the wrong physical drive.
-    """
-    import platform as host_platform
-    configured = explicit or os.environ.get('CINTER_STEAMAPPS') or os.environ.get('CFOS_STEAMAPPS')
-    if configured:
-        path = Path(configured).expanduser()
-        if path.name.casefold() != 'steamapps' or not path.is_dir() or path.is_symlink():
-            raise RuntimeError('Provide an existing Steam steamapps root via CINTER_STEAMAPPS: ' + str(path))
-        return path.resolve(strict=True)
-
-    system = host_platform.system()
-    if system in ('Darwin', 'Linux'):
-        # Colima/DevTools intentionally redirects HOME into Builds. Never use
-        # that temporary HOME to locate a real user's Steam installation.
-        try:
-            import pwd
-            login_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        except (ImportError, KeyError, OSError):
-            login_home = Path.home()
-    else:
-        login_home = Path.home()
-    if system == 'Darwin':
-        steam_homes = [login_home / 'Library/Application Support/Steam']
-    elif system == 'Linux':
-        steam_homes = [login_home / '.local/share/Steam',
-                       login_home / '.steam/steam', login_home / '.steam/root']
-    else:
-        steam_homes = [Path(os.environ.get('PROGRAMFILES(X86)', 'C:/Program Files (x86)')) / 'Steam']
-
-    candidates: list[Path] = []
-    seen: set[Path] = set()
-    def add(candidate: Path) -> None:
-        steam = candidate if candidate.name.casefold() == 'steamapps' else candidate / 'steamapps'
-        if steam.is_dir() and not steam.is_symlink():
-            resolved = steam.resolve(strict=True)
-            if resolved not in seen:
-                seen.add(resolved)
-                candidates.append(resolved)
-
-    for home in steam_homes:
-        # Both configurations occur in the wild; prefer Steam's own records
-        # over a guessed default, regardless of directory ordering.
-        for file in (home / 'steamapps/libraryfolders.vdf',
-                     home / 'config/libraryfolders.vdf'):
-            for library in _steam_library_entries(file):
-                add(library)
-        add(home)
-
-    recorded = [path for path in candidates if _cinterforge_installed_in_library(path)]
-    if len(recorded) == 1:
-        return recorded[0]
-    if len(recorded) > 1:
-        raise RuntimeError('Multiple Steam libraries report an installed CinterForge app: '
-                           + ', '.join(map(str, recorded)) + '; select with CINTER_STEAMAPPS')
-    # If the default Steam root has only a directory accidentally created by
-    # an old Stage, do not treat it as evidence of an installed Steam app.
-    # Prefer a library with actual Steam app manifests when that is unique.
-    active = [path for path in candidates if any(manifest.is_file() and not manifest.is_symlink()
-                for manifest in path.glob('appmanifest_*.acf'))]
-    if len(active) == 1:
-        return active[0]
-    existing = [path for path in candidates if (path / 'common/CinterForge').is_dir() and
-                not (path / 'common/CinterForge').is_symlink()]
-    if len(existing) == 1:
-        return existing[0]
-    if len(existing) > 1:
-        raise RuntimeError('CinterForge exists in multiple Steam libraries with no unique appmanifest: '
-                           + ', '.join(map(str, existing)) + '; select with CINTER_STEAMAPPS')
-    if len(candidates) == 1:
-        # First installation into the sole real Steam library is unambiguous.
-        return candidates[0]
-    raise RuntimeError('Cannot uniquely locate the installed CinterForge Steam library: '
-                       + (', '.join(map(str, candidates)) or 'no Steam libraries found')
-                       + '; install CinterForge through Steam or select CINTER_STEAMAPPS')
-
-
-def _steam_release_path(steam: Path, target: str, release: str) -> Path:
+def _installed_release_path(steam: Path, target: str, release: str) -> Path:
     # Identical platform/product/version hierarchy to CFOS Creative Suite.
-    return (steam / 'common/CinterForge/Applications' / STEAM_PLATFORMS[target]
+    return (steam / 'Applications' / STEAM_PLATFORMS[target]
             / 'CinterForge Terminal' / release)
 
 
 def _move_legacy_target(steam: Path, target: str, release: str, entry: dict,
                         destination: Path) -> bool:
     """Move the old single-root Stage without copying gigabytes or losing extras."""
-    legacy = steam / 'common/CinterForge/Applications/CinterForge Terminal' / release
+    legacy = steam / 'Applications/CinterForge Terminal' / release
     old_receipt = legacy / 'stage-receipt.json'
     if destination.exists() or not old_receipt.is_file() or old_receipt.is_symlink():
         return False
@@ -1855,13 +1730,13 @@ def _extract_mac_release(archive: Path, destination: Path, files: dict,
 
 
 def stage_four(builds: Path, *, release: str = HOST_RELEASE,
-               steamapps: Path | None = None, targets: tuple[str, ...] = FOUR_TARGETS) -> Path:
+               install_root: Path | None = None, targets: tuple[str, ...] = FOUR_TARGETS) -> Path:
     """Reconcile four ZIPs in CFOS platform/product/version Steam directories."""
     import re
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', release):
         raise ValueError('Unsafe release identifier')
     builds = builds.resolve()
-    out = builds / 'CinterForgeTerminal/Distribution'
+    out = builds / 'Applications/CinterForgeTerminal/Distribution'
     receipt_path = out / 'four-artifacts.json'
     if receipt_path.is_symlink() or not receipt_path.is_file():
         raise FileNotFoundError('Run ./Cinter build all before stage all: ' + str(receipt_path))
@@ -1872,15 +1747,15 @@ def stage_four(builds: Path, *, release: str = HOST_RELEASE,
         raise RuntimeError('Stage requires exactly three native apps and one unified DevTools archive')
     if not targets or len(set(targets)) != len(targets) or not set(targets) <= set(FOUR_TARGETS):
         raise ValueError("Invalid Stage target selection")
-    steam = steamapps_root(steamapps)
-    print(f'[TERMINAL STAGE] Steam installation library: {steam}', flush=True)
+    steam = application_root_path(install_root)
+    print(f'[TERMINAL STAGE] CinterForge application root: {steam}', flush=True)
     # Validate the selected final Build ZIPs before extracting anything.
     manifests = {}
     for target in targets:
         entry = entries[target]
         path = out / entry['filename']
         if target == 'devtools' and _stage_devtools_is_clean(
-                _steam_release_path(steam, target, release), path, entry, release=release):
+                _installed_release_path(steam, target, release), path, entry, release=release):
             manifests[target] = None  # Already verified and unmodified.
             print('[TERMINAL STAGE] devtools clean: skipping ZIP verification and extraction', flush=True)
             continue
@@ -1894,7 +1769,7 @@ def stage_four(builds: Path, *, release: str = HOST_RELEASE,
     total_updated = 0
     for target in targets:
         entry = entries[target]
-        destination = _steam_release_path(steam, target, release)
+        destination = _installed_release_path(steam, target, release)
         if destination.is_symlink():
             raise RuntimeError('Unsafe Steam installation destination: ' + str(destination))
         _move_legacy_target(steam, target, release, entry, destination)
@@ -2006,7 +1881,7 @@ def stage_four(builds: Path, *, release: str = HOST_RELEASE,
         print(f'[TERMINAL STAGE] installed {target} -> {destination}', flush=True)
     # Retire the *old receipt* only after selected archives are verified.
     # Never delete untracked old installation content; retain it if present.
-    legacy = steam / 'common/CinterForge/Applications/CinterForge Terminal' / release
+    legacy = steam / 'Applications/CinterForge Terminal' / release
     old_receipt = legacy / 'stage-receipt.json'
     if old_receipt.is_file() and not old_receipt.is_symlink():
         try:
@@ -2021,13 +1896,13 @@ def stage_four(builds: Path, *, release: str = HOST_RELEASE,
         except (OSError, ValueError):
             pass
     print(f'[TERMINAL STAGE] complete: 3 apps + DevTools; {total_updated} refreshed files', flush=True)
-    return steam / 'common/CinterForge/Applications'
+    return steam / 'Applications'
 
 
 def status_four(builds: Path, *, release: str = HOST_RELEASE,
-                steamapps: Path | None = None) -> dict:
+                install_root: Path | None = None) -> dict:
     """Read-only four-artifact and platform-correct Steam installation audit."""
-    directory = builds.resolve() / 'CinterForgeTerminal/Distribution'
+    directory = builds.resolve() / 'Applications/CinterForgeTerminal/Distribution'
     receipt = directory / 'four-artifacts.json'
     entries = {}
     if receipt.is_file() and not receipt.is_symlink():
@@ -2038,7 +1913,7 @@ def status_four(builds: Path, *, release: str = HOST_RELEASE,
         except (OSError, ValueError):
             pass
     try:
-        steam = steamapps_root(steamapps)
+        steam = application_root_path(install_root)
     except (OSError, ValueError, RuntimeError):
         steam = None
     state = {}
@@ -2047,7 +1922,7 @@ def status_four(builds: Path, *, release: str = HOST_RELEASE,
         filename = entry.get('filename') if isinstance(entry, dict) else None
         archive = directory / filename if isinstance(filename, str) and Path(filename).name == filename else None
         present = bool(archive and archive.is_file() and not archive.is_symlink())
-        installed = _steam_release_path(steam, target, release) if steam else None
+        installed = _installed_release_path(steam, target, release) if steam else None
         stage_receipt = installed / 'stage-receipt.json' if installed else None
         stage_ok = False
         if stage_receipt and stage_receipt.is_file() and not stage_receipt.is_symlink():
@@ -2061,13 +1936,13 @@ def status_four(builds: Path, *, release: str = HOST_RELEASE,
         state[target] = {'archive': str(archive) if archive else None,
                          'archive_present': present, 'bytes': archive.stat().st_size if present else None,
                          'size_matches_receipt': bool(present and archive.stat().st_size == entry.get('bytes')),
-                         'steam_root': str(payload) if payload else None,
-                         'steam_receipt_matches': stage_ok,
-                         'steam_app_root_present': bool(stage_ok and payload.is_dir() and not payload.is_symlink())}
+                         'installed_root': str(payload) if payload else None,
+                         'installed_receipt_matches': stage_ok,
+                         'installed_app_root_present': bool(stage_ok and payload.is_dir() and not payload.is_symlink())}
     return {'release': release, 'distribution': str(directory),
-            'steam_destination': str(steam / 'common/CinterForge/Applications') if steam else None,
+            'installed_destination': str(steam / 'Applications') if steam else None,
             'targets': state, 'complete_build_receipt': set(entries) == set(FOUR_TARGETS),
-            'complete_stage_receipt': all(x['steam_receipt_matches'] for x in state.values())}
+            'complete_stage_receipt': all(x['installed_receipt_matches'] for x in state.values())}
 
 
 CLOUDFLARE_OBJECT_ROOT = 'CinterForgeTerminal/Distribution'
@@ -2730,7 +2605,7 @@ def verify_public_four(builds: Path, *, release: str = HOST_RELEASE,
     if channel not in ('public', 'beta'):
         raise ValueError('Only public release/beta HTTP verification is supported')
     builds = builds.resolve()
-    receipt_path = (builds / 'CinterForgeTerminal/Publish/Receipts' /
+    receipt_path = (builds / 'Applications/CinterForgeTerminal/Publish/Receipts' /
                     channel / release / 'cloudflare.json')
     try:
         receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
@@ -2861,14 +2736,14 @@ def publish_four(builds: Path, *, release: str = HOST_RELEASE,
           f'{" + Lagomorph ISO" if channel in ("public", "release") else ""} -> {cfg["bucket"]}/{prefix}', flush=True)
     total_bytes = sum(x.stat().st_size for x in files.values())
     uploaded = 0
-    previous_receipt = builds / 'CinterForgeTerminal/Publish/Receipts' / channel / release / 'cloudflare.json'
+    previous_receipt = builds / 'Applications/CinterForgeTerminal/Publish/Receipts' / channel / release / 'cloudflare.json'
     try:
         previous = json.loads(previous_receipt.read_text())
     except (OSError, ValueError):
         previous = {}
     previous_receipt_mtime = (previous_receipt.stat().st_mtime
                               if previous_receipt.is_file() else 0.0)
-    downloaded = builds / 'CinterForgeTerminal/Publish/Downloaded' / channel / release
+    downloaded = builds / 'Applications/CinterForgeTerminal/Publish/Downloaded' / channel / release
     remote_sources = dict(remote)
     if channel in ('public', 'release'):
         remote_sources[LAGOMORPH_PUBLIC_NAME] = media_remote.get(LAGOMORPH_PUBLIC_NAME, {})
@@ -3016,7 +2891,7 @@ def publish_lagomorph(builds: Path, *, release: str = HOST_RELEASE,
     key = f'{prefix}/{LAGOMORPH_PUBLIC_NAME}'
     from host.publishing.release import PUBLIC_URLS
     url = f'{PUBLIC_URLS["production"].rstrip("/")}/{key}'
-    receipt_path = builds / 'CinterForgeTerminal/Publish/Receipts/public' / release / 'lagomorph.json'
+    receipt_path = builds / 'Applications/CinterForgeTerminal/Publish/Receipts/public' / release / 'lagomorph.json'
     try:
         prior = json.loads(receipt_path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -3035,7 +2910,7 @@ def publish_lagomorph(builds: Path, *, release: str = HOST_RELEASE,
         print(f'[LAGOMORPH PUBLISH] uploading HFS disk ({source_size / 1048576:.1f} MiB) '
               f'-> {cfg["bucket"]}/{key}', flush=True)
         r2._put_file(cfg, key, source, uploaded_before=0, upload_total=source_size)
-    downloaded = builds / 'CinterForgeTerminal/Publish/Downloaded/public' / release
+    downloaded = builds / 'Applications/CinterForgeTerminal/Publish/Downloaded/public' / release
     _download_lagomorph_public(cfg, prefix, source, downloaded)
     # Re-read the object over the public HTTP origin; authenticated R2 alone is
     # insufficient for cross-origin Infinite Mac media attachment.
@@ -3108,10 +2983,10 @@ def publish_four(builds: Path, *, release: str = HOST_RELEASE,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--builds", type=Path, required=True)
-    parser.add_argument("--stage", action="store_true", help="verify and install unpacked Build outputs into Steam")
-    parser.add_argument("--steamapps", type=Path, help="existing Steam steamapps root")
+    parser.add_argument("--stage", action="store_true", help="verify and install unpacked Build outputs")
+    parser.add_argument("--install-root", type=Path, help="CinterForge application-data root")
     args = parser.parse_args()
-    result = (stage_four(args.builds, steamapps=args.steamapps) if args.stage
+    result = (stage_four(args.builds, install_root=args.install_root) if args.stage
               else build_four(args.builds))
     print(f"[TERMINAL FOUR ARTIFACTS] {result}", flush=True)
     return 0

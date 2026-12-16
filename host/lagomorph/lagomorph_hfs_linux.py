@@ -59,14 +59,14 @@ def _run(*args: str, home: Path, stdout: bool = True) -> subprocess.CompletedPro
     return subprocess.run(list(args), check=True, env=env, capture_output=not stdout, text=True)
 
 
-def assemble(root: Path, job_file: Path) -> None:
+def assemble(root: Path, job_file: Path, package_root: Path) -> None:
     root = root.resolve(strict=True)
     if not job_file.resolve(strict=True).is_relative_to(root):
         raise RuntimeError('Linux HFS job must be inside the mounted Builds tree')
     job = json.loads(job_file.read_text(encoding='utf-8'))
-    if job.get('schema') != 'cinterforge.lagomorph.hfs-linux.v1' or not job.get('images'):
+    if job.get('schema') != 'cinterforge.lagomorph.hfs-linux.v2' or not job.get('images'):
         raise RuntimeError('Unrecognized or empty Linux HFS job')
-    package = _under(root, job['package'])
+    package = _under(package_root.resolve(strict=True), job['package'])
     if not package.is_file() or _sha(package) != job['package_sha256']:
         raise RuntimeError('Pinned Debian hfsutils package missing or checksum mismatch')
     # dpkg-deb -x restores root-owned archive metadata. Lima's macOS bind mount
@@ -144,8 +144,9 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--builds', type=Path, required=True)
     parser.add_argument('--job', type=Path, required=True)
+    parser.add_argument('--package-root', type=Path, required=True)
     args = parser.parse_args(argv)
-    assemble(args.builds, args.job)
+    assemble(args.builds, args.job, args.package_root)
     return 0
 
 

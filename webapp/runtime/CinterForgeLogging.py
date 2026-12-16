@@ -30,9 +30,11 @@ class CinterForgeRuntimeLog:
         if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
             raise RuntimeError('Unsafe CinterForge Terminal log directory: ' + str(directory))
         directory.mkdir(parents=True, exist_ok=True)
-        filename = time.strftime('server-%Y%m%d-%H%M%S-') + str(os.getpid()) + '-' + secrets.token_hex(4) + '.log'
+        filename = 'server.log'
         self.path = directory / filename
-        self.stream = self.path.open('x', encoding='utf-8', buffering=1)
+        if self.path.is_symlink():
+            raise RuntimeError('Unsafe Terminal server log: ' + str(self.path))
+        self.stream = self.path.open('w', encoding='utf-8', buffering=1)
         self.lock = threading.Lock()
         self.cursor = 0
         self.lines = deque(maxlen=memory_lines)

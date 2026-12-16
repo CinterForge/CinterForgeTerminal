@@ -30,6 +30,8 @@ Build/Stage/Test still perform their own strict content checks.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import hashlib
 import json
 import os
@@ -47,7 +49,7 @@ SCHEMA = 'cinterforge.terminal.setup-dirty.v1'
 # Git objects, or generated source-checkout metadata.
 SOURCE_TREES = ('host', 'webapp/codeoss', 'webapp/client', 'webapp/runtime', 'webapp/data', 'webapp/views', 'app/build', 'app/include', 'app/src')
 SOURCE_FILES = ('Cinter', 'Cinter.cmd', 'webapp/CinterForgeTerminal.py')
-# These are Setup-produced, BUILD-READ-ONLY closures.  No Builds/Logs,
+# These are Setup-produced, BUILD-READ-ONLY closures.  No CinterForge/Logs,
 # Intermediates compiler trees, application builds, or Steam stages are here.
 ALL_OUTPUTS = (
     'Toolchains/mac',
@@ -57,33 +59,33 @@ ALL_OUTPUTS = (
     'Toolchains/Retro68',
     'Toolchains/WebView',
     'Toolchains/WebView2',
-    'CinterForgeServer/Dependencies/LinuxKit/mac/arm64',
-    'CinterForgeServer/Dependencies/BedrockDisplay',
-    'CinterForgeTerminal/Dependencies/ZMachine/0.3.2',
-    'CreativeSuite/CFOS/LinuxKit',
+    'Applications/CinterForgeServer/Dependencies/LinuxKit/mac/arm64',
+    'Applications/CinterForgeServer/Dependencies/BedrockDisplay',
+    'Applications/CinterForgeTerminal/Dependencies/ZMachine/0.3.2',
+    'Applications/CreativeSuite/CFOS/LinuxKit',
     'Intermediates/CinterForgeTerminal/ForeignPython',
-    'CinterForgeCraftMaster/Server/Bedrock/Downloads/bedrock-server-linux.zip',
-    'CinterForgeCraftMaster/Server/Bedrock/Downloads/bedrock-server-win.zip',
+    'Applications/CinterForgeCraftMaster/Server/Bedrock/Downloads/bedrock-server-linux.zip',
+    'Applications/CinterForgeCraftMaster/Server/Bedrock/Downloads/bedrock-server-win.zip',
     'Python/Environments/mac/arm64/cinterterminalenv',
     'InteractiveFiction/CodeOSS/code-setup.json',
-    'CinterForgeTerminal/Dependencies/Voxel/voxel-setup.json',
+    'Applications/CinterForgeTerminal/Dependencies/Voxel/voxel-setup.json',
     'Applications/CinterForgeCode/Emulators/Quadra650/Lagomorph',
     'Lagomorph',
-    'CinterForgeCraftMaster/Setup',
-    'Run/CinterForgeTerminal/WindowsCross/WineVolume.json',
+    'Applications/CinterForgeCraftMaster/Setup',
+    'Servers/Run/CinterForgeTerminal/WindowsCross/WineVolume.json',
 )
 WIN_OUTPUTS = (
     'InteractiveFiction/CodeOSS/code-setup.json',
-    'CinterForgeCraftMaster/Server/Bedrock/Downloads/bedrock-server-win.zip',
-    'CinterForgeServer/Dependencies/BedrockDisplay/win',
+    'Applications/CinterForgeCraftMaster/Server/Bedrock/Downloads/bedrock-server-win.zip',
+    'Applications/CinterForgeServer/Dependencies/BedrockDisplay/win',
     'Toolchains/mac',
     'Toolchains/WindowsCross',
     'Toolchains/Windows',
     'Toolchains/WebView',
     'Toolchains/WebView2',
-    'Run/CinterForgeTerminal/WindowsCross/WineVolume.json',
-    'CinterForgeCraftMaster/Setup',
-    'CinterForgeTerminal/Dependencies/Voxel/voxel-setup.json',
+    'Servers/Run/CinterForgeTerminal/WindowsCross/WineVolume.json',
+    'Applications/CinterForgeCraftMaster/Setup',
+    'Applications/CinterForgeTerminal/Dependencies/Voxel/voxel-setup.json',
 )
 # Runtime/test activity is allowed to write ephemeral caches; those bytes are
 # not part of the Setup closure.  Everything else remains a dirty input.
@@ -116,6 +118,7 @@ def _sources(repo: Path, scope: str) -> str:
     digest.update(SCHEMA.encode())
     digest.update(scope.encode())
     digest.update(str(repo.resolve()).encode())
+    digest.update(str(application_root()).encode())
     digest.update(platform.system().encode())
     digest.update(platform.machine().encode())
     digest.update(str(os.environ.get('CINTER_LAGOMORPH_SOURCE', '')).encode())
@@ -144,7 +147,7 @@ def _output_state(builds: Path, scope: str) -> dict[str, dict]:
     started = time.monotonic()
     last_heartbeat = started
     for name in roots:
-        path = builds / name
+        path = (application_root() if name.startswith('Toolchains/') else builds) / name
         if path.is_symlink() or not path.exists():
             raise FileNotFoundError(f'Missing Setup output: {path}')
         digest = hashlib.sha256()
@@ -215,7 +218,7 @@ T_GUEST_SCHEMA = 'cinterforge.terminal.setup-t-guest-rsync.v1'
 
 def _t_guest_state(builds: Path) -> dict[str, str | int]:
     """Read identity of the managed developer VM, without starting it."""
-    vm_root = builds / 'CFTVM/T'
+    vm_root = application_root() / 'CFTVM/T'
     colima_profile = vm_root / 'c/t'
     lima_instance = vm_root / 'l/colima-t'
     config = colima_profile / 'colima.yaml'
@@ -244,12 +247,12 @@ def _t_guest_state(builds: Path) -> dict[str, str | int]:
 
 
 def _t_guest_receipt(builds: Path) -> Path:
-    return builds / 'CFTVM/T/config/DevToolsGuestSetup.json'
+    return application_root() / 'CFTVM/T/config/DevToolsGuestSetup.json'
 
 
 def record_verified_t_guest(builds: Path) -> None:
     """Seal a Setup-only rsync probe against the precise developer VM."""
-    vm_root = builds / 'CFTVM/T'
+    vm_root = application_root() / 'CFTVM/T'
     identity = vm_root / 'l/colima-t/CinterForgeSetupGuest.id'
     if identity.is_symlink():
         raise RuntimeError('Refusing linked Lima instance Setup identity')
@@ -297,7 +300,7 @@ def _require_verified_t_guest(builds: Path, scope: str) -> None:
     from host.lifecycle.CinterForgeLifecycleVM import CinterForgeLifecycleVM
     vm = CinterForgeLifecycleVM(builds)
     differences = vm.colima_configuration_differences(
-        {'COLIMA_HOME': str(builds / 'CFTVM/T/c')}, vm.mac_host_mounts())
+        {'COLIMA_HOME': str(application_root() / 'CFTVM/T/c')}, vm.mac_host_mounts())
     if differences:
         raise RuntimeError('DevTools t guest saved configuration changed: ' +
                            '; '.join(differences))

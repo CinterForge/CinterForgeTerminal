@@ -18,6 +18,8 @@ $HOME or the source repository. Xcode Command Line Tools are a prerequisite.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import os
 from pathlib import Path
 import platform
@@ -49,7 +51,7 @@ def expose(builds: Path) -> Path:
     if result.returncode or not result.stdout.strip():
         raise RuntimeError('Xcode Command Line Tools do not expose swiftc')
     locations = list(dict.fromkeys(str(Path(tools[name]).resolve().parent) for name in REQUIRED))
-    output = builds / 'Toolchains/mac/env.sh'
+    output = application_root() / 'Toolchains/mac/env.sh'
     output.parent.mkdir(parents=True, exist_ok=True)
     # This is a read-only PATH facade over the same installed tools, not a
     # second toolchain or a modification of the user's shell startup scripts.

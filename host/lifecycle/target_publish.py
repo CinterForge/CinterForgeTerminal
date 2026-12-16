@@ -71,7 +71,7 @@ def package_msi_zip(builds: Path, installer: dict) -> dict:
     """
     if installer.get('filename') != MSI_NAME or not installer.get('release'):
         raise RuntimeError('Expected a verified Windows MSI packaging receipt')
-    root = builds / 'CinterForgeTerminal/Distribution'
+    root = builds / 'Applications/CinterForgeTerminal/Distribution'
     source = root / MSI_NAME
     expected_sha = installer.get('sha256')
     expected_size = installer.get('bytes')
@@ -153,7 +153,7 @@ def _publish_files(builds: Path, *, channel: str, target: str, files: dict[str, 
     provider, prefix = _publish_destination(channel)
     remote = r2._list_remote(cfg, prefix)
     manifest_name = f'{target}-artifacts.json'
-    root = builds / 'CinterForgeTerminal/Distribution'
+    root = builds / 'Applications/CinterForgeTerminal/Distribution'
     root.mkdir(parents=True, exist_ok=True)
     (builds / 'Intermediates/CinterForgeTerminal').mkdir(parents=True, exist_ok=True)
     manifest = root / manifest_name
@@ -222,8 +222,7 @@ def publish(builds: Path, *, target: str, channel: str = 'dryrun',
                               document={'release': release, 'target': target,
                                         'artifacts': artifacts}, config=config)
     if target == 'devtools':
-        from host.lifecycle.unpacked_release import require_devtools_test
-        require_devtools_test(builds)
+        return publish_devtools(builds, channel=channel, release=release, config=config)
     # Public Mac signing must fail before a 1GB Windows/SDK archive is built.
     if target == 'mac' and channel in ('beta', 'release'):
         identity = os.environ.get('CINTER_MAC_SIGN_IDENTITY', '').strip()
@@ -236,7 +235,7 @@ def publish(builds: Path, *, target: str, channel: str = 'dryrun',
                                       notarize=channel in ('beta', 'release'))
     entry = report['artifacts'][target]
     filename = up.artifact_filename(target)
-    output = builds / 'CinterForgeTerminal/Distribution' / filename
+    output = builds / 'Applications/CinterForgeTerminal/Distribution' / filename
     files = {filename: output}
     if target == 'mac' and channel in ('beta', 'release'):
         up._require_notarized_mac_release(output, builds)
@@ -247,7 +246,7 @@ def publish(builds: Path, *, target: str, channel: str = 'dryrun',
         # Never upload the bare .msi; preserve the normal Windows product ZIP.
         installer = report['installers']['win-msi']
         installer_name = installer['filename']
-        files[installer_name] = builds / 'CinterForgeTerminal/Distribution' / installer_name
+        files[installer_name] = builds / 'Applications/CinterForgeTerminal/Distribution' / installer_name
         artifacts[installer_name] = {
             'sha256': installer['sha256'], 'bytes': installer['bytes'],
             'contains': MSI_NAME, 'msi_sha256': installer['msi_sha256']}
@@ -255,3 +254,54 @@ def publish(builds: Path, *, target: str, channel: str = 'dryrun',
                           document={'release': release, 'target': target,
                                     'artifacts': artifacts}, config=config)
 
+
+
+def publish_devtools(builds: Path, *, channel: str = 'dryrun', component: str = 'all',
+                     release: str | None = None, config: Path | None = None) -> dict:
+    """Package the existing tested inputs by component, not a universal ZIP."""
+    from host.lifecycle import universal_package as up
+    from host.lifecycle.unpacked_release import (_load, _source, _fingerprint,
+                                                 _atomic_json, require_devtools_test)
+    from webapp.runtime.CinterForgePaths import DEVTOOLS_COMPONENTS, devtools_component
+    if component not in (*DEVTOOLS_COMPONENTS, 'all'):
+        raise ValueError('Unknown DevTools component: ' + component)
+    release = release or up.HOST_RELEASE
+    require_devtools_test(builds)
+    entries = _load(builds, release, devtools=True)['targets']['devtools']['files']
+    groups = {name: {} for name in DEVTOOLS_COMPONENTS}
+    for name, detail in entries.items():
+        groups[devtools_component(name)][name] = detail
+    selected = DEVTOOLS_COMPONENTS if component == 'all' else (component,)
+    if any(not groups[name] for name in selected):
+        raise RuntimeError('Empty tested DevTools component: ' + ', '.join(
+            name for name in selected if not groups[name]))
+    root = builds / 'Applications/CinterForgeTerminal/Distribution'
+    reports = {}
+    # Seal each ZIP from the existing verified Build inventory. A scoped
+    # publish never changes another component's manifest or archive.
+    for name in selected:
+        target = 'devtools-' + name
+        filename = 'CinterForgeTerminal-' + target + '.zip'
+        path = root / filename
+        receipt = root / (target + '-packages.json')
+        files = groups[name]
+        fingerprint = _fingerprint({key: [value['sha256'], value['mode']]
+                                    for key, value in files.items()})
+        old = json.loads(receipt.read_text()) if receipt.is_file() else {}
+        if (old.get('release') == release and old.get('build_fingerprint') == fingerprint
+                and path.is_file() and not path.is_symlink()
+                and path.stat().st_size == old.get('bytes') and _sha(path) == old.get('sha256')):
+            artifact = old
+            print(f'[DEVTOOLS PUBLISH] {name}: reusing verified ZIP', flush=True)
+        else:
+            inputs = {key: _source(builds, key, value, 'devtools') for key, value in files.items()}
+            artifact = up._write_release_zip(path, inputs, target='devtools', release=release,
+                                             root='DevTools')
+            artifact.update(release=release, build_fingerprint=fingerprint)
+            _atomic_json(receipt, artifact)
+        detail = {key: artifact[key] for key in ('sha256', 'bytes', 'build_fingerprint')}
+        reports[name] = _publish_files(builds, channel=channel, target=target,
+                                       files={filename: path}, config=config,
+                                       document={'release': release, 'target': target,
+                                                 'artifacts': {filename: detail}})
+    return {**reports[selected[-1]], 'target': 'devtools', 'components': reports}

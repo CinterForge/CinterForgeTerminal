@@ -18,6 +18,8 @@ The existing Steam destinations and t profile are deliberately unchanged.
 """
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import argparse
 import hashlib
 import json
@@ -134,7 +136,7 @@ def refresh(builds: Path) -> None:
             if 'linux' in dirty:
                 from host.linux.linux_runner import build_terminal
                 build_terminal(builds, docker=docker,
-                               logfile=builds / 'Logs/CinterForgeTerminal/linux-native-build.log')
+                               logfile=application_root() / 'Logs/CinterForgeTerminal/linux-native-build.log')
         _save_native_receipt(repo, builds)
     else:
         print('[Xcode] Native Linux/Windows binaries current; refreshing authored resource inputs', flush=True)

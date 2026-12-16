@@ -267,7 +267,7 @@ def _admin_ready():
 def _launch_management(server):
     """Launch the CraftMaster-owned installed controller, not its authoring CLI."""
     manager = server.bedrock
-    if manager is None or manager.steamapps is None:
+    if manager is None or manager.install_root is None:
         raise RuntimeError('Installed CraftMaster server state is unavailable.')
     _, data = manager._craftmaster_cli()
     package = data.parent
@@ -290,11 +290,13 @@ def _launch_management(server):
             raise RuntimeError('Installed CraftMaster controller member differs: ' + name)
     # The actual app owns the server state; no repository/Builds access is required.
     state = server.mutable_builds
-    logs = manager.steamapps / 'common/CinterForge/Logs/CinterForgeCraftMaster'
+    logs = manager.install_root / 'Logs/CinterForgeCraftMaster/Runtime'
     if any(p.is_symlink() for p in (logs, *logs.parents)):
         raise RuntimeError('Unsafe CraftMaster management log path')
     logs.mkdir(parents=True, exist_ok=True)
-    path = logs / ('terminal-management-' + uuid.uuid4().hex + '.log')
+    path = logs / 'terminal-management.log'
+    if path.is_symlink():
+        raise RuntimeError('Unsafe management log: ' + str(path))
     env = {key: value for key, value in os.environ.items() if not key.startswith('PYTHON')}
     env['HOME'] = str(manager._login_home())
     # A direct Java/Bedrock Terminal session must not be displaced by management.
@@ -305,7 +307,7 @@ def _launch_management(server):
             raise RuntimeError('Stop the existing Java Terminal session before opening CraftMaster Admin.')
     if manager.status().get('running'):
         raise RuntimeError('Stop the existing Bedrock Terminal session before opening CraftMaster Admin.')
-    with path.open('xb') as log:
+    with path.open('wb') as log:
         process = subprocess.Popen([sys.executable, '-I', '-B', str(controller),
             '--state', str(state), '--servers', str(manager.root.parent),
             '--java-saves', str(manager._java_saves_destination())], cwd=package, env=env,

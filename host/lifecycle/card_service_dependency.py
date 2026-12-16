@@ -22,7 +22,14 @@ def stage_card_catalog(builds: Path, destination: Path) -> None:
     """
     builds = builds.resolve()
     generation = json.loads((builds / 'Templates/Manifest/template_generation_report.json').read_text(encoding='utf-8'))
-    packs = json.loads((builds / 'Manifest/pack_dlc_manifest.json').read_text(encoding='utf-8'))
+    packs = json.loads((builds / 'Packs/Manifest/pack_dlc_manifest.json').read_text(encoding='utf-8'))
+    manifest = builds / 'Packs/Manifest/plugins_distribution.json'
+    if not manifest.is_file():
+        raise RuntimeError('Publish or Setup Plugins before staging the Card service catalog')
+    distribution = json.loads(manifest.read_text(encoding='utf-8'))
+    if distribution.get('schema') != 'cinterforge.plugins.distribution.v2':
+        raise RuntimeError('Card service requires the current Plugins distribution manifest')
+    records = {row['path']: row for row in distribution['files']}
     svg_root = builds / 'Templates/SVG'
     if not svg_root.is_dir():
         raise FileNotFoundError(f'Missing canonical template source: {svg_root}')
@@ -45,7 +52,13 @@ def stage_card_catalog(builds: Path, destination: Path) -> None:
         with source.open('rb') as stream:
             if stream.read(3) != b'\xff\xd8\xff':
                 raise RuntimeError(f'Generated Card is not JPEG: {source}')
-        target = destination / folder / source.name
+        relative = ('Templates/' if folder == 'BundledTemplates' else 'Catalog/' + folder + '/') + source.name
+        record = records.get(relative)
+        with source.open('rb') as stream:
+            checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if not record or record['bytes'] != source.stat().st_size or record['sha256'] != checksum:
+            raise RuntimeError(f'Generated Card differs from published Plugins manifest: {source}')
+        target = (destination.parent / 'PlugIns/Templates' if folder == 'BundledTemplates' else destination / folder) / source.name
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
             raise RuntimeError(f'Duplicate generated Card: {identity}')
@@ -58,22 +71,27 @@ def stage_card_catalog(builds: Path, destination: Path) -> None:
         source = builds / 'Templates/Output' / (name + '.jpg')
         if Path(entry['output']).resolve() != source.resolve():
             raise RuntimeError(f'Unexpected template output: {entry["output"]}')
-        copy_face(source, 'Templates', name)
-    for entry in packs['packs']:
-        identity = entry['content_id']
+        copy_face(builds / 'Templates/Installers' / (name + '.jpg'), 'Templates', name)
+        # Existing base templates remain bundled full Cards, separate from Catalog.
+        copy_face(source, 'BundledTemplates', name)
+    # The verified distribution also includes intentionally payload-free
+    # products, unavailable content and independent raw-data installers.
+    pack_faces = {Path(relative).stem for relative in records if relative.startswith('Catalog/Packs/')}
+    if not {entry['content_id'] for entry in packs['packs']}.issubset(pack_faces):
+        raise RuntimeError('Card service catalog is missing staged Pack faces')
+    for identity in sorted(pack_faces):
         if not identity.startswith('PACK-'):
             raise RuntimeError(f'Invalid Pack content ID: {identity}')
-        # The producer owns PackMasters. Do not ship the Models payload merely
-        # because an unauthenticated user can browse its product listing.
         source = builds / 'Intermediates/Packs/PackMasters' / (identity + '.jpg')
         copy_face(source, 'Packs', identity)
-    print(f'[Card service] staged {len(templates)} canonical Cards and {len(packs["packs"])} Pack listing faces')
+    shutil.copy2(manifest, destination / 'cinterforge_catalog_metadata.json')
+    print(f'[Card service] staged {len(templates)} canonical Cards and {len(pack_faces)} Pack listing faces')
 
 
 def stage_card_service(builds: Path, target: str, arch: str, destination: Path) -> Path:
     if (target, arch) not in {('mac', 'arm64'), ('win', 'x64'), ('linux', 'x64')}:
         raise ValueError(f'Unsupported Card service target: {target}/{arch}')
-    archive_path = (builds / 'CinterForgeServer/Staged/0.1.0/Environments'
+    archive_path = (builds / 'Applications/CinterForgeServer/Staged/0.1.0/Environments'
                     / target / arch / 'CinterEnv.zip')
     if not archive_path.is_file():
         raise FileNotFoundError(f'Missing Server Stage CinterEnv: {archive_path}')

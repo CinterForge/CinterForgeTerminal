@@ -148,7 +148,7 @@ def card_service_launch_contract(owner):
         configured = os.environ.get('CINTER_BUILDS_ROOT')
         if not configured or Path(configured).resolve() != root.resolve():
             raise RuntimeError('Developer Card service requires the explicit sibling Builds root')
-        root = (root / 'CinterForgeTerminal/Applications/mac/arm64/Release'
+        root = (root / 'Applications/CinterForgeTerminal/Applications/mac/arm64/Release'
                 / 'CinterForge Terminal.app/Contents/Resources/Builds')
     manifest = root / 'CardService/launch.json'
     launch = json.loads(manifest.read_text(encoding='utf-8'))
@@ -206,7 +206,7 @@ def proxy_card_service(handler, method):
             ref = ref[5:]
         if ref.startswith('Builds/'):
             ref = ref[7:]
-        if (set(parameters) != {'ref'} or not ref.startswith(('DLC/PlugIns/', 'DLC/Packs/', 'Registry/'))
+        if (set(parameters) != {'ref'} or not ref.startswith(('PlugIns/', 'DLC/Packs/', 'Registry/'))
                 or any(part in ('', '.', '..') for part in ref.split('/'))
                 or '\\' in ref or ':' in ref or '\x00' in ref):
             handler._json(403, {'error': 'Only installed Card/Pack/Registry references are available'})

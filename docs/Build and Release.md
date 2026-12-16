@@ -1,5 +1,30 @@
 # Build and Release
 
+**Plan checkpoint: December 16, 2026 (Drop 83 delivered; Drop 84 unfinished).** The target contracts below supersede conflicting older design text. They are not release certification. Current native evidence: Terminal compiled on macOS; Stories published; Plugins built, staged and tested before R2 publication failed; Assets sync conflict, UCReg separation, end-to-end Plugins publication and installed Terminal launch remain open. Do not publish or expose unfinished features as available.
+
+### Current release sequence
+
+1. Finish Registry separation and newest-file-wins synchronization; verify Kevin's clean Setup without Registry.
+2. Complete Assets/Content private publication and Plugins native publication/consumer acceptance.
+3. Restore Converter WebApp integration, build integrated Website/WebApp, stage and launch Terminal on macOS; verify free features and actual Catalog/installer runtime.
+4. Finish hosted accounts, entitlements and cash register (real test Checkout, signed webhooks, grants, refund/revocation), then release Terminal. Companion follows; Code, Creative Suite I (Forge/Voxel), scoped Converter, IF/RuntimeSDK/Minecraft/Publisher and Candlewood, remaining Creative Suite, Identifire and Lagomorph follow the agreed phased roadmap. No unapproved release dates.
+
+Native build success alone is not shipping acceptance. Clean workspace and installed-app tests, source/receipt continuity, supported UI, independent data install, offline Cinter, actual error reporting and rights checks are release gates.
+
+### Rebuild boundary (current engineering rule)
+
+Changes to maintainer-only build/publish scripts do not require rebuilding RuntimeEnv. Plugins consumes shared R2 publishing code directly from Server source. Terminal Card Service stages current application source separately from the tested Python environment. Catalog metadata changes do not rebuild Server; an actual consumer interface change requires restaging the affected application, not a blanket native environment rebuild. SDK changes rebuild the affected SDK only; native dependencies rebuild the affected environment only. RuntimeEnv currently includes overly broad tooling directories; narrowing packaging inputs and invalidation remains outstanding. Preserve shared runtime transport consumers and tested environment receipts. Drop 82's R2 timeout fix is source-consumed for Plugins, with no immediate Server rebuild.
+
+### Prepared indexes, models and Installer Cards
+
+Plugins drives Converter's nine provider index producers (PD12M, Objaverse, Polyhaven, Openclipart, Heroicons, Lucide, Kenney, Incompetech, Mixamo) and their tests. Publish the prepared SQLite files independently, with verified version, size and hash records, subject to rights review. A single Installer Card identifies each provider and its prepared index; no second Card or embedded index. Mixamo indexes repository metadata only, with pinned asset references; never publish or bulk-acquire FBX/GLB assets for indexing. Selected source assets are acquired directly on demand. Cinter ships its existing Pleias Q4 brain for immediate offline use. Forge's AI Control Plugin manages catalog-driven creative models (Mitsua Diffusion One, Depth Anything V2, RealESRGAN, RemBG and future models) using shared install/uninstall/update/verify infrastructure and direct anonymous source acquisition. Do not distribute Forge weights through Cloudflare. No standalone Mitsua installer artwork required. Maintain local model acquisition acceptance; no interactive sign-in or fabricated products. Prepared-index publication is implemented in delivered Drops 81–82 but live acceptance and end-user installer dispatch remain open.
+
+### Private library synchronization (target, not yet accepted)
+
+Stories and Assets use the native CinterForge Projects and Assets roots. `content internal` synchronizes only sibling Builds `Templates`, `SharedCode`, `Lagomorph`, `Research` and `RAG`. Exclude the **entire Registry tree** from inventory, transfer, and deletion scope, including old manifests; never remove existing local Registry data during migration. Exclude operational logs, Finder debris and generated application/toolchain output. The independent UCReg lifecycle belongs to Plugins, not CraftMaster or Terminal.
+
+For private Stories, Assets and Content, identical SHA-256 hashes skip. Where bytes differ, compare original source modification timestamps preserved across staging and transfers: newer replaces older in either direction on Setup or Publish. Do not require `--replace` or create conflict copies when order is known. Equal or unavailable trustworthy timestamps with different bytes require an explicit diagnostic; never guess using staging timestamps. Verify transferred hashes and fail on actual errors. The delivered Drop 83 still uses the earlier conflict policy and includes Registry; the Drop 84 candidate is unfinished. Existing deletion protections and explicit scoped operations remain separate from this file-version policy.
+
 If you want to get started right away:
 
 ```bash
@@ -90,7 +115,7 @@ packages a **dry run** without uploading. To upload explicitly, add `internal`,
 `beta` or `release` after `publish`. A failed phase stops the sequence before
 publication.
 
-Code Setup uses the maintained CinterForgeCode fork. Prefer the complete local sibling checkout without pulling/resetting it; otherwise Setup clones/fast-forwards `cinterforge/cinterforge` under `Builds/CinterForgeTerminal/Dependencies/Sources`. The fork's `.nvmrc`, `packageManager` and `pnpm-lock.yaml` control provisioning. Setup installs the dependency closure in a disposable Builds worktree; it does not compile the browser workbench. Build uses the existing server-web bundler and Gulp scripts, applies the Terminal browser integration patches only in the disposable worktree, and assembles `Builds/InteractiveFiction/CodeOSS/Web`. The existing browser extension and static runtime validation remain mandatory. A metadata snapshot of the entire source checkout and verified output inventory skip unchanged compilation. If a source edit changes the snapshot without changing install inputs, Build refreshes the disposable worktree using the Setup-acquired pnpm store with offline resolution. Missing dependencies or changed lockfiles require Setup. The Voxel path follows the same maintained-fork policy, using npm and the fork's own `build-web` script through the existing Server adapter. No new public lifecycle commands. Native fork build and staged browser acceptance remain required.
+Code Setup uses the maintained CinterForgeCode fork. Prefer the complete local sibling checkout without pulling/resetting it; otherwise Setup clones/fast-forwards `cinterforge/cinterforge` under `Builds/Applications/CinterForgeTerminal/Dependencies/Sources`. The fork's `.nvmrc`, `packageManager` and `pnpm-lock.yaml` control provisioning. Setup installs the dependency closure in a disposable Builds worktree; it does not compile the browser workbench. Build uses the existing server-web bundler and Gulp scripts, applies the Terminal browser integration patches only in the disposable worktree, and assembles `Builds/InteractiveFiction/CodeOSS/Web`. The existing browser extension and static runtime validation remain mandatory. A metadata snapshot of the entire source checkout and verified output inventory skip unchanged compilation. If a source edit changes the snapshot without changing install inputs, Build refreshes the disposable worktree using the Setup-acquired pnpm store with offline resolution. Missing dependencies or changed lockfiles require Setup. The Voxel path follows the same maintained-fork policy, using npm and the fork's own `build-web` script through the existing Server adapter. No new public lifecycle commands. Native fork build and staged browser acceptance remain required.
 
 Windows Setup also prints START/PASS/FAIL lines and an elapsed-time heartbeat
 every 15 seconds during blocking dependency checks, Wine initialization,
@@ -105,7 +130,7 @@ to `x11vnc` over loopback TCP and validates the RFB protocol banner, then
 fetches `/vnc.html` from the guest's `websockify`/noVNC endpoint.  These are
 real connection checks, not `--help` or executable-presence checks. Any
 failure aborts Setup with the service logs and durable results at
-`Builds/Logs/CinterForgeTerminal/{linux,windows}-gui-preflight.{log,json}`.
+`CinterForge/Logs/CinterForgeTerminal/{linux,windows}-gui-preflight.{log,json}`.
 The checks run without published ports or external network access; all
 preflight servers stop afterward. Every graphical Windows execution, including
 `wineboot --init`, performs the same checks **inside its own container** and
@@ -116,8 +141,8 @@ services.
 
 Each lifecycle command streams its output to the console **and** writes a
 UTC timestamped `.log` plus a PASS/FAIL `.json` summary under
-`<workspace>/Builds/Logs/CinterForgeTerminal/Lifecycle/`. Stable
-`latest-<command>.json` summaries point to the corresponding full logs.
+`CinterForge/Logs/CinterForgeTerminal/Lifecycle/`. Stable
+`<command>.json` summaries identify the corresponding current logs.
 Failures remain available after console output scrolls away; `status all`
 remains read-only and does not create logs. See [Lifecycle Testing](Lifecycle%20Testing.md).
 
@@ -128,12 +153,12 @@ remains read-only and does not create logs. See [Lifecycle Testing](Lifecycle%20
 | **Inspect** | Identify source, platform/ABI, rights and licenses, required inputs and hashes; report readiness | Change an installed user environment as an implicit side effect |
 | **Setup** | Download/verify and **extract verified published ZIPs/DMGs only here**, into canonical sibling `Builds` when needed; provision pinned toolchains, **native Debian wixl/msitools toolchain inputs**; no smoke/acceptance tests | Leave Setup VMs running; shift extraction to Build or Stage |
 | **Build** | Compile and sign three unpacked native apps; record the unified DevTools input inventory directly in `Builds` | ZIP/UnZIP, download, Stage or restart |
-| **Stage** | Copy only built native application outputs to `steamapps`; do not stage DevTools, which stays at shared `Builds/Toolchains` | ZIP/UnZIP, provision, download or rebuild |
+| **Stage** | Copy only built native application outputs to `steamapps`; do not stage DevTools, which stays at shared `CinterForge/Toolchains` | ZIP/UnZIP, provision, download or rebuild |
 | **Test** | Run `host/lifecycle/test.py` (12 real source/artifact/system smoke checks), Bedrock, guest Bash/VNC, native MSI compiler acceptance; record evidence | ZIP/UnZIP, provision or download |
 | **Publish** | Create the **Mac DMG, three ZIPs and Windows enterprise MSI only here**; notarize beta/release Mac DMGs; perform read-only CDN checks on dryrun, otherwise upload and verify | Run during ordinary `all all`, upload without an explicit destination or provision toolchains |
 | **Reboot** | Restart only named running component: `server`, `docker`, `colima` or `app` | Build, Setup, Stage, ZIP/UnZIP or Publish |
 
-Setup owns first-time toolchain provisioning and all extraction of verified published release ZIPs and Mac DMGs. Build produces an uncompressed four-target `four-built.json` inventory under `Builds/CinterForgeTerminal/Distribution/`; large DevTools source files stay in their canonical `Builds` locations without an extra 7 GB copy. Stage copies those files directly to Steam and verifies them, using fast unchanged-file receipts. Publish alone generates the Mac DMG, three distribution ZIPs, and an independently verified Windows x64 MSI. Reboot never compiles or packages.
+Setup owns first-time toolchain provisioning and all extraction of verified published release ZIPs and Mac DMGs. Build produces an uncompressed four-target `four-built.json` inventory under `Builds/Applications/CinterForgeTerminal/Distribution/`; large DevTools source files stay in their canonical `Builds` locations without an extra 7 GB copy. Stage copies those files directly to Steam and verifies them, using fast unchanged-file receipts. Publish alone generates the Mac DMG, three distribution ZIPs, and an independently verified Windows x64 MSI. Reboot never compiles or packages.
 
 ## Publish channels (explicit upload authorization)
 
@@ -146,7 +171,7 @@ archives rather than recompressing unchanged DevTools.
 
 | Mode | Destination | Purpose |
 | --- | --- | --- |
-| `dryrun` (default) | Local `Builds/CinterForgeTerminal/Distribution` | Package and verify both CDN connections; zero uploads |
+| `dryrun` (default) | Local `Builds/Applications/CinterForgeTerminal/Distribution` | Package and verify both CDN connections; zero uploads |
 | `internal` | `cdn-assets-dev` / `CinterForgeTerminal/Distribution/` | Internal developer/test builds |
 | `beta` | `cinterforge` / `CinterForgeTerminal/Distribution/beta/` | Externally accessible test builds; verified unsigned HTTP |
 | `release` | `cinterforge` / `CinterForgeTerminal/Distribution/` | Production/public release, unchanged stable URLs |
@@ -178,17 +203,17 @@ tables with `msiinfo`, and extracts the embedded README with `msiextract`. It al
 compiles the identical minimal installer schema with the actual application
 launcher filenames. No unsupported WiX UI extension or branding elements are used.
 Results are recorded in
-`Builds/Logs/CinterForgeTerminal/windows-msi-preflight.json` and
-`Builds/Toolchains/WindowsMSI/msi-preflight.json`.
+`CinterForge/Logs/CinterForgeTerminal/windows-msi-preflight.json` and
+`CinterForge/Toolchains/WindowsMSI/msi-preflight.json`.
 Setup fails if those real acceptance checks fail; a tool version probe alone
 cannot pass. Only Setup provisions or changes the OCI image; Publish checks the
 existing staged image and Setup acceptance receipt. The other patched Wine 11.15
 MSYS2 shell/runtime verification remains separate and unchanged, as do the
-Setup-managed `Builds/CFTVM` Colima/Wine guest-native volume paths and the
+Setup-managed `CinterForge/CFTVM` Colima/Wine guest-native volume paths and the
 180-second Wine prefix initialization timeout.
 
 Publish consumes the **existing unpacked Windows Build receipt** to create
-`Builds/CinterForgeTerminal/Distribution/CinterForgeTerminal-win.msi`.
+`Builds/Applications/CinterForgeTerminal/Distribution/CinterForgeTerminal-win.msi`.
 The MSI defaults to **`Program Files\CinterForge\CinterForge Terminal`**
 (64-bit per-machine install), uses deterministic per-version `ProductCode`
 and a stable `UpgradeCode`, and registers itself in Windows **Installed Apps / Add
@@ -226,7 +251,7 @@ On Apple Silicon, Setup also provisions pinned `msitools=0.106` through the
 existing micromamba-managed macOS prefix under `Builds`, without Homebrew or
 global installs. The subsequent Test phase compiles and inspects a native ARM64 smoke
 MSI and the full installer template. Once Test acceptance is recorded in
-`Builds/Toolchains/WindowsMSI/mac-native-msi-preflight.json`,
+`CinterForge/Toolchains/WindowsMSI/mac-native-msi-preflight.json`,
 Publish uses native `wixl`, `msiinfo` and `msiextract`, avoiding Docker/QEMU for
 MSI assembly. Publish **never installs tools**. Older verified Test receipts, other
 hosts and native compiler failures use the already-provisioned Debian AMD64
@@ -291,7 +316,7 @@ Keychain profile. The Xcode Release `CINTER_MAC_NOTARY_PROFILE` setting names
 that profile; it is **not** the app provisioning profile. On an explicit public
 beta/release Publish, the pipeline checks Xcode's selected profile first, then
 its previously validated per-machine profile name under sibling
-`Builds/CinterForgeTerminal/Configuration/notary-profile.json`, then the
+`Builds/Applications/CinterForgeTerminal/Configuration/notary-profile.json`, then the
 standard `CinterForgeTerminal` profile name. It validates access to Apple's
 notary service **before any MSI packaging or CDN upload**. If the profile is
 missing, interactive Mac Bash offers to reuse another stored profile or runs
@@ -365,7 +390,7 @@ On Windows, the equivalent supported source bootstrap is `Cinter.cmd`; the insta
 The producer assumes the authored Terminal repository and documented external inputs exist, but **does not assume pre-existing VM disks, caches, OCI images, LinuxKit images, Python installations or local Docker services**. It uses Xcode as the only assumed preinstalled Mac development suite, with normal OS security/virtualization authorizations.
 
 1. Resolve `<repo>/../Builds` and all generated paths, establish pinned source, tools and archive hashes, verify input licenses and acquire the supported toolchain closure.
-2. Mac Bootstrap provisions Xcode-dependent tools, signed Lima, Docker CLI/Buildx, LinuxKit CLI and pinned, prebuilt native macOS ARM64 QEMU (both `qemu-img` and `qemu-system-x86_64`) **without starting a VM**. LinuxKit Setup starts the single `c` Docker producer for the ARM64 kernel and guest runtime inputs. Use short physical Lima/Colima paths under `Builds/CFTVM/U`, pinned tools and signed/entitled VM-host processes. No Docker Desktop/Homebrew dependency.
+2. Mac Bootstrap provisions Xcode-dependent tools, signed Lima, Docker CLI/Buildx, LinuxKit CLI and pinned, prebuilt native macOS ARM64 QEMU (both `qemu-img` and `qemu-system-x86_64`) **without starting a VM**. LinuxKit Setup starts the single `c` Docker producer for the ARM64 kernel and guest runtime inputs. Use short physical Lima/Colima paths under `CinterForge/CFTVM/U`, pinned tools and signed/entitled VM-host processes. No Docker Desktop/Homebrew dependency.
 3. Compile/verify the **custom ARM64 LinuxKit kernel with VirtioFS enabled**, package its kernel/initrd/cmdline and Mac LAN relayd launcher, and refresh its generated guest manifest when inputs change. Cache hits require hash/receipt validation; clean state builds from pinned source.
 4. Build/verify the ARM64 kernel, guest glibc and ARM64 NetherNet probe through the **same** `c` producer; release `c` before the actual LinuxKit/Bedrock guest acceptance. After Bedrock passes, start the separately managed QEMU **x86-64** `t` Docker guest and build the single Debian AMD64 Linux/Windows image there, not through ARM64 `c` binfmt/Rosetta. Reuse `t` for cross-build, Wine/MSYS2, Linux Bash and both VNC acceptances; release it on success, failure or interruption. Do not introduce a `w` VM or depend on CFOS's comprehensive Ubuntu image.
 5. Provision/check portable Python and native runtime closures for each release target, the Code-OSS web workbench and extensions, JS Z-machine, game/IF catalogs and native WebView dependencies. The maintained Code fork uses its own pnpm workspace and lockfiles, including its declared installation roots; the old upstream npm Copilot installation patch is retired. The existing nonproduction extension exclusion remains a browser packaging decision. The CinterForge-owned browser extension remains intact. Connecting a local AI provider (including Pleias) is separate from provisioning the editor; this does not claim that chat inference is configured. For Lagomorph, **pull the complete authored `Builds/Lagomorph` tree from the authenticated internal CDN before generating its HFS disks**. Download a single `Builds-Lagomorph.zip` snapshot from the internal `cdn-assets-dev` R2 bucket; verify its committed manifest, whole-ZIP SHA-256, each file hash and empty directories before updating the local source. Previously published per-file snapshots remain readable for migration. A missing snapshot is a Setup error; the source pull must not contact public release media. Respect independent licensed media inputs rather than fabricating substitutes.
@@ -383,14 +408,14 @@ Producer-time official Bedrock acceptance is separate from **end-user Bedrock in
 | **Linux** | Native ELF, GTK/WebKitGTK runtime closure |
 | **DevTools** | Existing pinned multi-platform toolchains, referenced in-place under `Builds` |
 
-Build creates `Builds/CinterForgeTerminal/Distribution/four-built.json`, containing hashes, paths, modes and fingerprints for all four outputs. It does not compress or extract anything. In particular, it does not duplicate the multi-gigabyte DevTools closure. Signing the filtered macOS app belongs to Build; notarization's temporary upload archive belongs to Publish.
+Build creates `Builds/Applications/CinterForgeTerminal/Distribution/four-built.json`, containing hashes, paths, modes and fingerprints for all four outputs. It does not compress or extract anything. In particular, it does not duplicate the multi-gigabyte DevTools closure. Signing the filtered macOS app belongs to Build; notarization's temporary upload archive belongs to Publish.
 
 ## Stage: direct copy and verify (no ZIP)
 
 `stage all` checks the Build inventory and copies its unpacked files into:
 
 ```text
-<steamapps>/common/CinterForge/Applications/
+<CINTERFORGE_ROOT>/Applications/
   macOS/CinterForge Terminal/<release>/
   Windows/CinterForge Terminal/<release>/
   Linux/CinterForge Terminal/<release>/
@@ -400,9 +425,9 @@ Build creates `Builds/CinterForgeTerminal/Distribution/four-built.json`, contain
 Unchanged DevTools files are not copied again. Stage preserves unrelated files and existing user data and retains the macOS app replacement/rollback mechanism. It never downloads, extracts or creates an archive.
 
 **Shared macOS VM:** Stage does not copy or provision guest state. Repository Setup
-prepares the single `Builds/CFTVM/T/` guest. Once the user explicitly selects a
+prepares the single `CinterForge/CFTVM/T/` guest. Once the user explicitly selects a
 Source directory for DevTools, both developer and installed Terminal use that
-same `Builds/CFTVM/T/`, protected by the existing exclusive Colima lifetime and
+same `CinterForge/CFTVM/T/`, protected by the existing exclusive Colima lifetime and
 VM mutation locks. No second `~/Library/Caches/CFTVM/T` disk is staged. VM
 state is not included in the application or DevTools distribution archive;
 only the corresponding verified toolchains are published. Normal lightweight
@@ -430,7 +455,7 @@ Test the **actual staged native app**, not a loose sample window. The required b
 - Bedrock runtime/EULA, official server launch, live Minecraft console attachment/re-attachment, server commands, host-relayed LAN connectivity, and shutdown of exactly the app-owned LinuxKit VM and helpers.
 - Real per-platform package launch and exit, no orphaned owned children, no source-checkout dependency and no accidental implicit Publish.
 
-A Mac-target-native run cannot prove Windows/Linux GUI acceptance. A Wine PE test and Linux Xvfb smoke are valuable evidence but do not replace real WebView2 or a native Linux desktop session. Test reports are generated under `Builds/Logs`, not committed as public design docs.
+A Mac-target-native run cannot prove Windows/Linux GUI acceptance. A Wine PE test and Linux Xvfb smoke are valuable evidence but do not replace real WebView2 or a native Linux desktop session. Test reports are generated under `CinterForge/Logs`, not committed as public design docs.
 
 ## Publishing, verification and distribution
 
@@ -444,7 +469,7 @@ Game/media publishing—including the existing **Lagomorph** image/manual/Battle
 
 The first section of the public repository `README.md` contains three **current
 native application download links** (macOS arm64, Windows x64, Linux x64),
-versioned from the public `four-artifacts.json` release. The separately installable DevTools archive uses its own `devtools-artifacts.json` manifest, not the application manifest.
+versioned from the public `four-artifacts.json` release. Each separately installable DevTools component uses its own `devtools-<component>-artifacts.json` manifest, not the application manifest.
 
 The repository entry point `./Cinter publish cfterminal release` uploads and SHA-checks the
 three native release archives and the MSI sidecar, verifies access to the **public** HTTPS download URLs,
@@ -467,7 +492,7 @@ advertised as live merely because the source-level URL tests passed.
 
 ## Repository layout, logs and support
 
-Only authored source and public documentation belong in this repository. All SDKs, Python environments, clones, caches, VM disks, logs, intermediate products and release ZIPs/DMGs are generated within sibling `<workspace>/Builds` (or documented installed game/runtime data within `steamapps`). No hidden home-directory cache is a mandatory input. Toolchain and acceptance diagnostics are under `Builds/Logs/CinterForgeTerminal` and named related `Builds/Logs` paths. `status all` is read-only and never upgrades a missing or untested artifact into a successful receipt.
+Only authored source and public documentation belong in this repository. All SDKs, Python environments, clones, caches, VM disks, logs, intermediate products and release ZIPs/DMGs are generated within sibling `<workspace>/Builds` (or documented installed game/runtime data within `steamapps`). No hidden home-directory cache is a mandatory input. Toolchain and acceptance diagnostics are under `CinterForge/Logs/CinterForgeTerminal` and named related `CinterForge/Logs` paths. `status all` is read-only and never upgrades a missing or untested artifact into a successful receipt.
 
 ## Standard direct-download Mac DMG convention
 
@@ -525,9 +550,9 @@ compiler nor Docker is required by the running Mac emulator.
 This is a **fourth CinterForge Terminal application platform**, independent of
 Assets/content packs. The immutable raw application artifact is named
 **`CinterForgeTerminal.68k.img`** (no ZIP). Build owns
-`Builds/CinterForgeTerminal/Build/68k/CinterForgeTerminal.68k.img`;
+`Builds/Applications/CinterForgeTerminal/Build/68k/CinterForgeTerminal.68k.img`;
 Stage copies the verified image into
-`Builds/CinterForgeTerminal/Distribution/CinterForgeTerminal.68k.img`,
+`Builds/Applications/CinterForgeTerminal/Distribution/CinterForgeTerminal.68k.img`,
 next to the Mac DMG, Windows ZIP and Linux ZIP created during Publish.
 Build and Stage receipts remain under
 `Builds/Intermediates/CinterForgeTerminal/InfiniteMac/`.
@@ -572,12 +597,20 @@ not establish guest acceptance.
 
 ### Independent DevTools producer
 
-From the Terminal repository, `./Cinter all devtools publish beta` provisions the toolchain from upstream inputs, builds its inventory, stages and tests the SDK, and publishes only the existing DevTools ZIP with `devtools-artifacts.json`. It does not build Terminal, CraftMaster, Server, Code-OSS, game media, or any Creative Suite product. Mac/Xcode and network access to upstream tools are prerequisites; an existing SDK or another CinterForge build is not. The SDK remains in `Builds/Toolchains` and does not copy live VM disks. `./Cinter all all publish beta` builds/publishes applications, including 68K, but never builds or publishes the SDK. Terminal and Server Setup reuse a compatible local SDK, otherwise download the standalone beta archive and verify its manifest and bytes. `CINTER_DEVTOOLS_DISTRIBUTION` may select the existing production HTTPS Distribution instead. There is no source-build fallback in consumer Setup. Publish the independent beta SDK before testing a clean consumer. Native end-to-end acceptance of this split is pending.
+For a clean local developer build, start with `./Cinter setup devtools` in
+Terminal before Server Setup. The macOS tools live in the native CinterForge
+Application Support root, which contains spaces. Setup corrects the Conda
+`pkg-config` shell wrapper before executing its version and Cairo probes; it
+preserves the package cache and does not require reinstallation. A consumer
+manifest GET fails immediately with its actual URL/error (including HTTP 404);
+it does not retry or invoke the independent producer automatically.
+
+From the Terminal repository, `./Cinter all devtools publish beta` provisions the toolchain from upstream inputs, builds its inventory, stages and tests the SDK, and publishes the individual DevTools ZIPs and their manifests from the tested inventory. It does not build Terminal, CraftMaster, Server, Code-OSS, game media, or any Creative Suite product. Mac/Xcode and network access to upstream tools are prerequisites; an existing SDK or another CinterForge build is not. The SDK remains in `CinterForge/Toolchains` and does not copy live VM disks. `./Cinter all all publish beta` builds/publishes applications, including 68K, but never builds or publishes the SDK. Terminal and Server Setup reuse a compatible local SDK, otherwise download the beta components and verify their manifests and bytes. `CINTER_DEVTOOLS_DISTRIBUTION` may select the existing production HTTPS Distribution instead. There is no source-build fallback in consumer Setup. Publish the independent beta SDK before testing a clean consumer. Native end-to-end acceptance of this split is pending.
 
 
 ## Product dependency acquisition (Drop 16)
 
-Terminal uses a complete local CraftMaster sibling as-is and delegates local owner Setup/Build/Stage through the existing dirty gate. Otherwise Terminal Setup acquires the verified CraftMaster platform archive from the owner's public beta distribution (or release via `CINTER_CRAFTMASTER_DISTRIBUTION_CHANNEL=release`), restoring the canonical `Builds/CinterForgeCraftMaster/Stage/<platform>`. Build reuses that Stage without compiling CraftMaster. It contains the native binary and actual owner-authored runtime/data files. A missing/invalid publication is an error, not authorization to clone a product. For local CraftMaster only, its Setup may clone its maintained LevelDB source library if absent. Published CraftMaster requires no LevelDB source. Server/Code/Voxel prebuilt handoffs are not implemented yet; missing local inputs for those integrations still block Setup. DevTools remains an independent published SDK. Native acceptance remains required before release.
+Terminal uses a complete local CraftMaster sibling as-is and delegates local owner Setup/Build/Stage through the existing dirty gate. Otherwise Terminal Setup acquires the verified CraftMaster platform archive from the owner's public beta distribution (or release via `CINTER_CRAFTMASTER_DISTRIBUTION_CHANNEL=release`), restoring the canonical `Builds/Applications/CinterForgeCraftMaster/Stage/<platform>`. Build reuses that Stage without compiling CraftMaster. It contains the native binary and actual owner-authored runtime/data files. A missing/invalid publication is an error, not authorization to clone a product. For local CraftMaster only, its Setup may clone its maintained LevelDB source library if absent. Published CraftMaster requires no LevelDB source. Server/Code/Voxel prebuilt handoffs are not implemented yet; missing local inputs for those integrations still block Setup. DevTools remains an independent published SDK. Native acceptance remains required before release.
 
 ### WebApp prerequisite for application Build
 
@@ -591,4 +624,7 @@ unchanged. The new site is packaged but not yet selected as the native shell.
 
 ### Desktop Card service prerequisite
 
-Terminal Build consumes the Server-owned `Builds/CinterForgeServer/Staged/0.1.0/Environments/<target>/<arch>/CinterEnv.zip` alongside the verified WebApp package. The target tuples are mac/arm64, win/x64 and linux/x64. The application build copies the current Server source into its immutable `CardService/Application` payload and verifies the archive manifest before extracting the interpreter. Native launch reads `CardService/launch.json`; it does not download, provision or inspect a checkout. Complete the existing Server → CraftMaster → Plugins → WebApp → Terminal lifecycle before installing.
+Terminal Build consumes the Server-owned `Builds/Applications/CinterForgeServer/Staged/0.1.0/Environments/<target>/<arch>/CinterEnv.zip` alongside the verified WebApp package. The target tuples are mac/arm64, win/x64 and linux/x64. The application build copies the current Server source into its immutable `CardService/Application` payload and verifies the archive manifest before extracting the interpreter. Native launch reads `CardService/launch.json`; it does not download, provision or inspect a checkout. Complete the existing Server → CraftMaster → Plugins → WebApp → Terminal lifecycle before installing.
+
+
+**Native host storage (December 15, 2026):** `Toolchains`, `CFTVM` (U and T), and all first-party `Logs` live directly under the native `CINTERFORGE_ROOT`, never under developer Builds. Builds remains the owner of produced application artifacts and disposable build intermediates. The pinned Endstone wheel cache is `Builds/Applications/CinterForgeCraftMaster/Endstone`; the public CDN object prefix is unchanged. CinterForgeOS remains out of scope.

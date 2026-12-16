@@ -13,13 +13,13 @@ def root():
     if local.is_dir():
         return local
     builds = Path(os.environ.get('CINTER_BUILDS_ROOT') or repo.parent / 'Builds')
-    staged = builds / 'CinterForgeServer/ServerSDK/Stage/ServerSDK'
+    staged = builds / 'Applications/CinterForgeServer/ServerSDK/Stage/ServerSDK'
     if not (staged / 'Manifest.json').is_file():
         raise RuntimeError('ServerSDK missing; complete Server Setup, Build and Stage')
     return staged
 
 def member(name, *, builds=None):
-    base = (Path(builds) / 'CinterForgeServer/ServerSDK/Stage/ServerSDK') if builds is not None else root()
+    base = (Path(builds) / 'Applications/CinterForgeServer/ServerSDK/Stage/ServerSDK') if builds is not None else root()
     path = base / name
     if not path.is_file() or any(p.is_symlink() for p in (path, *path.parents)):
         raise RuntimeError('Missing or linked ServerSDK member: ' + str(path))
@@ -55,7 +55,7 @@ def hosting_assets(builds):
         subprocess.run([sys.executable, '-B', '-c',
                         'from cf.build_cinterforge.runtime.developer_runtime_bundle import verify_hosting_status; verify_hosting_status()'],
                        cwd=owner, env=dict(os.environ, CINTER_BUILDS_ROOT=str(builds), PYTHONPATH=str(owner)), check=True)
-    base = builds / 'CinterForgeServer'
+    base = builds / 'Applications/CinterForgeServer'
     relative = 'Staged/0.1.0/CinterForgeRuntime-0.1.0.zip'
     staged = base / relative
     built = base / staged.name

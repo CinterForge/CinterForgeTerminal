@@ -71,11 +71,10 @@ For a repository developer run:
 ```text
 <workspace>/
 ├── CinterForgeConverter/                  # Engine/galleries owner
-├── CinterForgeServer/                     # Minecraft asset/pack owner
+├── CinterForgeServer/                     # Shared Babylon source and Minecraft asset/pack owner
 ├── CinterForgeWebApp/                     # IFEditor consumers
 ├── CinterForgeTerminal/                   # Commands/Host/UI owner
 └── Builds/                                # Generated, never checked into repos
-    ├── Dependencies/Babylon/9.26.1/      # Converter Setup owns pinned JS
     ├── CreativeSuite/Built/cfconverter/web/2026/
     │   ├── manifest.json
     │   ├── api/asset_gallery.py

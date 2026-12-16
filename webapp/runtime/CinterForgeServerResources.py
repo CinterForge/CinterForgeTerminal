@@ -10,7 +10,7 @@ def resource(name, packaged):
     if bundled.is_file() and not bundled.is_symlink():
         return bundled
     builds = Path(os.environ.get('CINTER_BUILDS_ROOT') or ASSETS.parents[1] / 'Builds')
-    root = builds / 'CinterForgeServer/ServerSDK/Stage/ServerSDK'
+    root = builds / 'Applications/CinterForgeServer/ServerSDK/Stage/ServerSDK'
     path = root / name
     manifest = root / 'Manifest.json'
     if not all(p.is_file() and not any(q.is_symlink() for q in (p,*p.parents)) for p in (manifest,path)):

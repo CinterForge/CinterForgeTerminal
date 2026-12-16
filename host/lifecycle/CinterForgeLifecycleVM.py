@@ -1,7 +1,7 @@
 """CinterForgeLifecycleVM — dedicated Setup/Build/Test Colima and Docker owner.
 
 PURPOSE
-    Owns the developer t profile under the SAME short Builds/CFTVM/T path
+    Owns the developer t profile under the SAME short CinterForge/CFTVM/T path
     used before the refactor. This code is deliberately independent of
     webapp/runtime/CinterForgeVM.py: lifecycle must never import or start
     the application's HTTP service just to build/test a VM.
@@ -24,6 +24,8 @@ LIFECYCLE CONTRACT
     be NO source imports or calls between the two ownership layers.
 """
 from __future__ import annotations
+
+from webapp.runtime.CinterForgePaths import application_root
 from contextlib import contextmanager
 import json
 import os
@@ -49,16 +51,16 @@ class CinterForgeLifecycleVM:
         self.profile = 't'
 
     def state_root(self) -> Path:
-        """Use the very same short Builds/CFTVM/T location as Phase 3.
+        """Use the very same short CinterForge/CFTVM/T location as Phase 3.
 
         No installed-app Steam SDK lookup, app cache, HTTP server or DevTools
         receipt participates in lifecycle execution. A native app's active
         owner is checked separately before mutation.
         """
-        root = self.builds / 'CFTVM/T'
+        root = application_root() / 'CFTVM/T'
         tail = '/l/colima-t/ssh.sock.1234567890123456'
-        if len(os.fsencode(str(root) + tail)) >= 96:
-            raise RuntimeError('Shared Builds/CFTVM/T is too long for Lima sockets: ' + str(root))
+        if len(os.fsencode(str(root) + tail)) >= 104:
+            raise RuntimeError('Shared CinterForge/CFTVM/T is too long for Lima sockets: ' + str(root))
         if root.is_symlink() or (root.exists() and not root.is_dir()):
             raise RuntimeError('Unsafe lifecycle VM state: ' + str(root))
         root.mkdir(parents=True, exist_ok=True)  # Setup alone provisions it.
@@ -76,7 +78,7 @@ class CinterForgeLifecycleVM:
             path.mkdir(parents=True, exist_ok=True)
         lima_home = root / 'l'
         socket = lima_home / ('colima-' + self.profile) / 'ssh.sock.1234567890123456'
-        if len(os.fsencode(socket)) >= 100:
+        if len(os.fsencode(socket)) >= 104:
             raise RuntimeError('Managed VM socket path too long within developer Builds or user cache: ' + str(socket))
         env = dict(os.environ)
         for key in ('DOCKER_CONTEXT', 'DOCKER_HOST', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH'):
@@ -86,7 +88,7 @@ class CinterForgeLifecycleVM:
         # particularly in the installed-app cache.  DOCKER_CONTEXT would override
         # DOCKER_HOST and fail with `context colima-t not found` despite a healthy VM.
         socket_url = 'unix://' + str(root / 'c' / self.profile / 'docker.sock')
-        env.update(HOME=str(root/'h'), COLIMA_HOME=str(root/'c'),
+        env.update(CINTERFORGE_ROOT=str(application_root()), HOME=str(root/'h'), COLIMA_HOME=str(root/'c'),
                    LIMA_HOME=str(lima_home), COLIMA_CACHE_HOME=str(root/'cache/colima'),
                    DOCKER_CONFIG=str(root/'d'), XDG_CONFIG_HOME=str(root/'config'),
                    XDG_CACHE_HOME=str(root/'cache'), TMPDIR=str(root/'tmp'),

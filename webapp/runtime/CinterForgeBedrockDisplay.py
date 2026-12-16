@@ -18,6 +18,7 @@ ASSETS=Path(__file__).resolve().parents[1]
 
 
 # Compatibility identity and provider-file installation are CraftMaster-owned.
+from runtime.CinterForgePaths import owner_resources
 from runtime.CinterForgeBedrockAccess import (
     BDS_VERSION, BDS_ARCHIVE_VERSION, BDS_ARCHIVE_SHA256,
     compatible_bds_entry, verified_bds_receipt, prepare_display_provider,
@@ -50,7 +51,7 @@ def install(manager):
         _atomic_write(package_receipt, (json.dumps(verified, indent=2)+'\n').encode('utf-8'))
         manager._append_log('CINTERFORGE_DISPLAY_BDS_RECEIPT_VERIFIED: '
                             + BDS_ARCHIVE_VERSION + ' ' + verified['sha256'])
-    source=manager.builds/'CinterForgeServer/Dependencies/BedrockDisplay'/manager.target
+    source=owner_resources(manager.builds, 'CinterForgeServer') / 'Dependencies/BedrockDisplay'/manager.target
     root = prepare_display_provider(source, manager.run_root, manager.target)
     for name in ('launch.py','cinterforge_display.py','terminal_mount.py'):
         dst=root/name if name=='launch.py' else root/'site'/name
@@ -228,7 +229,7 @@ def serve(session,manager,env):
                             if data.get('operator') is not True:
                                 raise PermissionError('Starting a story requires a server operator.')
                             name=Path(entry['file']).stem
-                            story=manager.steamapps/'common/CinterForge/InteractiveFiction/Titles'/name/entry['file']
+                            story=manager.install_root/'InteractiveFiction/Titles'/name/entry['file']
                             if not story.is_file():
                                 _if_command(entry['command'],'install',entry,path=story)
                             _if_story(SimpleNamespace(bedrock=manager),name)

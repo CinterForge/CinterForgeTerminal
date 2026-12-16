@@ -729,7 +729,7 @@ def _download_timeout_seconds() -> float:
     return max(15.0, value)
 
 
-def _get_file(cfg: dict, key: str, path: Path, expected_size: int | None = None) -> None:
+def _get_file(cfg: dict, key: str, path: Path, expected_size: int | None = None) -> str | None:
     """Download one R2 object atomically with resume, progress, timeout, and retry.
 
     Large search databases must never be accumulated in RAM or allowed to block
@@ -767,6 +767,7 @@ def _get_file(cfg: dict, key: str, path: Path, expected_size: int | None = None)
                 f"resume={_fmt_bytes(offset)} expected={_fmt_bytes(expected_size or 0)} timeout={timeout:.0f}s"
             )
             with urllib.request.urlopen(req, timeout=timeout) as resp:
+                etag = str(getattr(resp, "headers", {}).get("ETag", "")).strip('"')
                 status = int(getattr(resp, "status", 200))
                 # R2 may legally ignore Range and return the full object. Never
                 # append a 200 response to an existing partial file.
@@ -794,7 +795,7 @@ def _get_file(cfg: dict, key: str, path: Path, expected_size: int | None = None)
                 raise RuntimeError(f"partial object size after GET: got {final_size}, expected {expected_size}")
             os.replace(partial, path)
             _log(f"download verified {key} size={_fmt_bytes(final_size)} elapsed={time.monotonic()-started:.1f}s")
-            return
+            return etag or None
         except KeyboardInterrupt:
             raise
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, socket.timeout, OSError, RuntimeError) as exc:

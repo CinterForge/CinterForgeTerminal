@@ -7,6 +7,8 @@ Infinite Mac mounts it with a disposable guest overlay on System 7+ machines.
 """
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import hashlib
 import json
 import os
@@ -292,14 +294,14 @@ def _compile(builds: Path, scratch: Path) -> Path:
     from host.lifecycle.amd64_backend import require_managed_t_docker, docker_bind_source
     require_managed_t_docker(builds)
     from host.devtools.devtooling import RETRO68_IMAGE, RETRO68_SCHEMA
-    root = builds / 'Toolchains/Retro68'
+    root = application_root() / 'Toolchains/Retro68'
     archive, receipt = root/'retro68-amd64.tar', root/'retro68-image.json'
     if not archive.is_file() or not receipt.is_file() or root.is_symlink():
         raise RuntimeError('Retro68 DevTools not provisioned; run Setup')
     info = json.loads(receipt.read_text(encoding='utf-8'))
     if info.get('schema') != RETRO68_SCHEMA or info.get('archive_sha256') != _hash(archive):
         raise RuntimeError('Retro68 DevTools archive does not match its sealed Setup receipt')
-    docker = builds / 'Toolchains/mac/env/bin/docker'
+    docker = application_root() / 'Toolchains/mac/env/bin/docker'
     if not docker.is_file():
         raise RuntimeError('Setup-owned Docker CLI missing')
     src = scratch / 'Source'
@@ -338,10 +340,10 @@ def setup_check(builds: Path) -> dict:
     if platform.system() != 'Darwin':
         raise RuntimeError('68K Setup and Build require the macOS builder')
     builds = Path(builds).resolve(strict=True)
-    root = builds / 'Toolchains/Retro68'
+    root = application_root() / 'Toolchains/Retro68'
     archive = root / 'retro68-amd64.tar'
     receipt = root / 'retro68-image.json'
-    docker = builds / 'Toolchains/mac/env/bin/docker'
+    docker = application_root() / 'Toolchains/mac/env/bin/docker'
     for path in (root, archive, receipt, docker):
         if path.is_symlink() or not path.exists():
             raise RuntimeError('Missing/unsafe 68K Setup input: ' + str(path) +
@@ -355,7 +357,7 @@ def setup_check(builds: Path) -> dict:
             len(metadata.get('archive_sha256', '')) != 64):
         raise RuntimeError('Invalid Retro68 Setup receipt; run ./Cinter setup all')
     from host.lagomorph.lagomorph_setup import HFS_DEB_NAME, HFS_DEB_SHA256
-    hfs_package = builds / 'Toolchains/Linux/hfsutils/3.2.6-15' / HFS_DEB_NAME
+    hfs_package = application_root() / 'Toolchains/Linux/hfsutils/3.2.6-15' / HFS_DEB_NAME
     if (hfs_package.is_symlink() or not hfs_package.is_file() or
             _hash(hfs_package) != HFS_DEB_SHA256):
         raise RuntimeError('Missing sealed HFS assembly tool; run ./Cinter setup all')

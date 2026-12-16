@@ -25,6 +25,8 @@ reach into another repository. Native SDKs remain OS-specific prerequisites.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -130,7 +132,7 @@ def provision(builds: Path, *, repair: bool = False) -> Path:
     builds = builds.resolve()
     if builds.name != 'Builds' or not builds.is_dir():
         raise ValueError('WebView must be staged within existing sibling Builds')
-    output = builds / 'Toolchains/WebView' / TAG / 'source'
+    output = application_root() / 'Toolchains/WebView' / TAG / 'source'
     manifest = output / 'manifest.json'
     original = None
     if output.is_symlink():
@@ -273,7 +275,7 @@ def provision_webview2(builds: Path, *, repair: bool = False) -> Path:
     builds = builds.resolve()
     if builds.name != 'Builds' or not builds.is_dir():
         raise ValueError('WebView2 SDK must be staged within sibling Builds')
-    output = builds / 'Toolchains/WebView2' / WEBVIEW2_VERSION / 'source'
+    output = application_root() / 'Toolchains/WebView2' / WEBVIEW2_VERSION / 'source'
     manifest = output / 'manifest.json'
     original = None
     if output.is_symlink():
@@ -344,8 +346,10 @@ def upstream_windows_toolchain(builds: Path, webview_source: Path) -> Path:
     No second copy of WebView or independent linker recipe is introduced.
     """
     official = webview_source / 'cmake/toolchains/x86_64-w64-mingw32.cmake'
-    if not official.is_file() or not webview_source.resolve().is_relative_to(builds.resolve()):
-        raise RuntimeError('Pinned upstream webview MinGW toolchain missing from Builds')
+    expected = (application_root() / 'Toolchains/WebView' / TAG / 'source').resolve()
+    if (webview_source.resolve() != expected or not official.is_file()
+            or not official.resolve().is_relative_to(expected)):
+        raise RuntimeError(f'Pinned upstream WebView MinGW toolchain missing from native Toolchains: {official}')
     if __import__('platform').system() != 'Darwin':
         return official
     generated = builds / 'Intermediates/CinterForgeTerminal/WindowsCross/x64/webview-mingw-toolchain.cmake'

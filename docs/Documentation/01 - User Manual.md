@@ -1,5 +1,27 @@
 # 01 - User Manual
 
+**Plan checkpoint: December 16, 2026 (Drop 83 delivered; Drop 84 unfinished).** The target contracts below supersede conflicting older design text. They are not release certification. Current native evidence: Terminal compiled on macOS; Stories published; Plugins built, staged and tested before R2 publication failed; Assets sync conflict, UCReg separation, end-to-end Plugins publication and installed Terminal launch remain open. Do not publish or expose unfinished features as available.
+
+### Product ownership and packaging (current plan)
+
+Free CinterForge Terminal includes IF/retro games, Computer Museum, Collection, Cinter (built-in Pleias) and baseline Forge. Permanent Desktop workspaces: Terminal (default), Collection, Forge, Cinter and Registry where configured; dynamic native sessions remain. Registry discovery is distinct from Identifire recognition. Paid workspaces require installation and entitlement; paid unentitled commands hidden, entitled uninstalled and free uninstalled commands visible disabled, installed authorized commands enabled. Catalog lists every product, including Coming Soon. No fabricated purchases or entitlements. Commercial Installer Cards enable bundled software without a second payload Card.
+
+| SKU ID | Scope |
+|---|---|
+| `CinterForgeCode` | IDE with embedded Terminal |
+| `CinterForgeConverter` | Conversion Queue (landing), Asset Search, shared native conversion engine |
+| `CinterForgePublisher` | CraftMaster and CraftMaster commands |
+| `CinterForgeVoxel` | Assets Report (landing), Voxel editor, Blockify, all Assets commands, Terrain Atelier |
+| `CinterForgeDesignerBundle` | Named bundle; exact grants pending approval |
+| `CinterForgeDeveloperBundle` | Named bundle; exact grants pending approval |
+| `CinterForgeUltimate` | Named bundle; exact grants pending approval |
+
+Prices, bundle membership and release dates are not approved; the earlier $10 assumptions are financial-model placeholders only. Content Packs and paid Companion are separate. Stable CinterForge IDs, not Steam App IDs, determine product identity. Account/commerce comes after free Terminal acceptance. General-purpose conversion expansion follows Terminal and Companion.
+
+### Identity and installed storage (target)
+
+Native CinterForge root owns Projects, Assets, Cards, Catalog, PlugIns, Settings, Toolchains, Intermediates and Logs; the personal CinterForge Card is beside Projects. Immutable six-character CinterForge ID is the account key; Publisher Code is the active six-character code for new UCIs, initially equal to the ID. CinterForge Card profile editing is free. First custom Publisher Code free, subsequent new codes paid; switching owned codes free and historical attribution preserved. Progressive federated sign-in (Microsoft, Steam, Apple, Google, Discord); offline local startup permitted. Collection authority is user-selected local, personal CraftMaster server or personal R2. UCReg global discovery is separate from personal Collection and entitlements. Hosted account/Stripe fulfillment, signed webhooks, real SKU grants and linked identity acceptance remain unfinished; do not require them for free startup.
+
 **One story. Two games. One interactive website.**
 
 CinterForge Code lets you build games that can be played inside CinterForge Terminal and Minecraft. Your story also generates an interactive website where visitors can explore the world and interact with its characters. Author your own story, build it, customize its presentation, and publish all three connected experiences live.
@@ -335,7 +357,7 @@ Server log or Minecraft console sessions. **Server** is a read-only Terminal tab
 
 **Terminal → Open Logs Folder** reveals the active log directory in your file manager. You can also use the Server Log footer or open a log path directly in Code.
 
-A Steam-installed application stores its persistent player/session data and logs in its selected Steam library, including `steamapps/common/CinterForge/Logs/CinterForgeTerminal/`. **The standalone download does not require Steam:** without an installed Steam library it keeps user state in `~/Library/Application Support/CinterForgeTerminal/` and logs in `~/Library/Logs/CinterForgeTerminal/` on macOS. **Temporary files do not belong in `steamapps`.** On macOS, the single Colima/Lima VM disk and Docker state live under the explicitly selected workspace `Builds/CFTVM/T/` when DevTools is installed; resumable DevTools ZIP downloads and disposable shell scratch still use the user OS cache under `~/Library/Caches/CinterForgeTerminal/`. Setup/build/test use sibling `<repo>/../Builds` for VM, intermediates, temporary files and lifecycle logs. The read-only app bundle can contain a folder named `Builds` as a packaged resource layout; that is **not** a writable developer Builds directory. An installed app must not create `Builds` on ordinary launch. After explicit consent to `devtools install`, it shows and creates the selected workspace `Builds` folder, installs the unified SDK at `Builds/Toolchains/`, and remembers the destination. The installed application reuses the shared workspace VM and does not create a second copy; runtime logs use Steam when installed through Steam, otherwise the OS user log directory.
+A Steam-installed application stores its persistent player/session data and logs in its selected Steam library, including `CinterForge/Logs/CinterForgeTerminal/`. **The standalone download does not require Steam:** without an installed Steam library it keeps user state in `~/Library/Application Support/CinterForgeTerminal/` and logs in `~/Library/Logs/CinterForgeTerminal/` on macOS. **Temporary files do not belong in `steamapps`.** On macOS, the single Colima/Lima VM disk and Docker state live under the explicitly selected workspace `Builds/CFTVM/T/` when DevTools is installed; resumable DevTools ZIP downloads and disposable shell scratch still use the user OS cache under `~/Library/Caches/CinterForgeTerminal/`. Setup/build/test use sibling `<repo>/../Builds` for VM, intermediates, temporary files and lifecycle logs. The read-only app bundle can contain a folder named `Builds` as a packaged resource layout; that is **not** a writable developer Builds directory. An installed app must not create `Builds` on ordinary launch. After explicit consent to `devtools install`, it shows and creates the selected workspace `Builds` folder, installs the unified SDK at `Builds/Toolchains/`, and remembers the destination. The installed application reuses the shared workspace VM and does not create a second copy; runtime logs use Steam when installed through Steam, otherwise the OS user log directory.
 
 In repository development mode—when using `./Cinter` or an explicit repository/VS Code development launch—the **sibling `Builds`** holds development logs, caches and toolchains. The live Server tab reports the log path chosen for its own launch context. This distinction is based on how Terminal was launched, not whether VS Code happens to be open elsewhere.
 

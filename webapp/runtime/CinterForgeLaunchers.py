@@ -72,7 +72,7 @@ def _launcher_guest_env(kind: str) -> list[str]:
         # Match the guest's existing MSYS2 Bash environment and prefix, not
         # the separate builder-only Wine PREFIX or a second Windows image.
         result += ['-e', 'HOME=/tmp', '-e', 'WINEPREFIX=/tmp/.wine',
-                   '-e', 'CINTER_WINE_GUEST=1']
+                   '-e', 'CINTER_WINE_GUEST=1', '-e', r'CINTERFORGE_ROOT=Z:\run\cinterforge']
     return result
 
 
@@ -253,12 +253,12 @@ def _launcher_staged_app(kind: str) -> Path:
     from runtime import CinterForgeSettings as _CinterForgeSettings
     if kind not in ('mac', 'linux', 'win'):
         raise ValueError('Unknown CinterForge Terminal launcher platform')
-    steam = _CinterForgeSessions._steam_library_for_installed_root(_CinterForgeSettings.ASSETS.parent)
+    steam = _CinterForgeSessions._installed_application_root(_CinterForgeSettings.ASSETS.parent)
     if steam is None:
         raise RuntimeError('No installed CinterForge Steam library for staged application')
     release = _CinterForgeDevTools._devtools_release()
     platform_folder = {'mac': 'macOS', 'linux': 'Linux', 'win': 'Windows'}[kind]
-    root = (steam / 'common/CinterForge/Applications' / platform_folder /
+    root = (steam / 'Applications' / platform_folder /
             'CinterForge Terminal' / release)
     receipt = root / 'stage-receipt.json'
     executable = root / ('CinterForge Terminal.app/Contents/MacOS/CinterForgeTerminal'
@@ -368,7 +368,7 @@ def _launcher_launch(kind: str, app: str, server=None) -> dict:
         # headers. Check the staged official loader and Fixed Runtime before
         # waiting for Wine/X11, so the user sees a useful immediate error.
         required = (staged.parent / 'WebView2Loader.dll',
-                    staged.parent / 'Builds/CinterForgeTerminal/Dependencies/WebView2FixedRuntime/msedgewebview2.exe')
+                    staged.parent / 'Builds/Applications/CinterForgeTerminal/Dependencies/WebView2FixedRuntime/msedgewebview2.exe')
         for path in required:
             valid = path.is_file() and not path.is_symlink()
             if valid:
@@ -433,7 +433,7 @@ def _launcher_launch(kind: str, app: str, server=None) -> dict:
                 raise RuntimeError('Windows guest launch requires its owning Terminal server for persistent logs')
             runtime_logs = _CinterForgeSessions._runtime_logs_root(server.mutable_builds)
             # Developer mode: Builds/Logs/CinterForgeTerminal/Runtime;
-            # installed mode: steamapps/common/CinterForge/Logs/CinterForgeTerminal.
+            # Installed mode: CinterForge/Logs/CinterForgeTerminal.
             logs_root = runtime_logs.parent if runtime_logs.name == 'Runtime' else runtime_logs
             launch_logs = logs_root / 'Guests' / 'Launch'
             for folder in (logs_root, launch_logs.parent, launch_logs):

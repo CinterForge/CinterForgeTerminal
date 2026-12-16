@@ -79,8 +79,8 @@ def codeoss_web_root(repo_root: Path | None = None) -> Path:
     return codeoss_build_root(repo_root) / "Web"
 
 
-# Code runs on its own static resource origin. Reuse the exact Terminal-owned
-# Setup pins, but force the UMD browser-global branch without touching Code's
+# Code runs on its own static resource origin. Reuse the Server-owned Babylon
+# libraries and Terminal consumer pins, but force the UMD browser-global branch without touching Code's
 # AMD/CommonJS globals. Suppress the optional upstream source-map directive
 # (the static consumer intentionally does not ship debug maps).
 _BABYLON_PREVIEW_PREFIX = b"(function(define,module,exports){\n"
@@ -110,10 +110,8 @@ def _validate_preview_babylon(vendor: Path) -> None:
 
 
 def _stage_preview_babylon(builds: Path, vendor: Path) -> None:
-    from host.lifecycle.assets_dependency import _pins, PIN_FILES, asset_dependencies_ready
-    if not asset_dependencies_ready(builds):
-        raise RuntimeError("Run Setup to acquire Terminal's pinned Babylon browser libraries")
-    source = builds / "Dependencies/Babylon" / _pins()["version"]
+    from host.lifecycle.assets_dependency import PIN_FILES, provision_asset_dependencies
+    source = provision_asset_dependencies(builds)
     vendor.mkdir(parents=True, exist_ok=True)
     for name in PIN_FILES:
         (vendor / name).write_bytes(_preview_babylon_bytes((source / name).read_bytes()))

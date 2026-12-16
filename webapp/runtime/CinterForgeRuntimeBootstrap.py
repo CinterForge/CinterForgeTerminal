@@ -8,6 +8,8 @@ DEPENDENCIES: Standard library and directly imported runtime owners; no host/lif
 All function bodies and HTTP/CLI interfaces are retained from the Phase 4 source.
 """
 from __future__ import annotations
+
+from runtime.CinterForgePaths import application_root
 import base64
 import hashlib
 import ctypes
@@ -58,7 +60,7 @@ from runtime import CinterForgeSettings as _CinterForgeSettings
 
 
 def sdk_root() -> Path | None:
-    """Select one Setup-owned SDK at Builds/Toolchains, never scan fallbacks.
+    """Select one Setup-owned SDK at CinterForge/Toolchains, never scan fallbacks.
 
     None means only that no Source was selected. Any incomplete/incorrect
     selected installation is a diagnostic failure, not "not installed".
@@ -99,7 +101,7 @@ def sdk_root() -> Path | None:
         if not public_install and not devtools._setup_receipt_verifies_toolchains(builds):
             raise RuntimeError('Selected Builds lacks the completed Setup all toolchain receipt: ' +
                                str(builds / 'Intermediates/CinterForgeTerminal/SetupCache/all.json'))
-    sdk = builds / 'Toolchains'
+    sdk = application_root() / 'Toolchains'
     if sdk.is_symlink() or not sdk.is_dir():
         raise RuntimeError('Selected Toolchains missing or redirected: ' + str(sdk))
     needed = ('mac/env/bin/colima', 'mac/env/bin/docker', 'mac/lima/bin/limactl',
@@ -195,22 +197,16 @@ def _image_archive(sdk: Path, kind: str) -> tuple[Path, str]:
 
 def _lima_boot_log_directory() -> Path | None:
     """Store native Colima boot evidence beside the user's other Terminal logs."""
-    from runtime import CinterForgeSessions as _CinterForgeSessions
-    from runtime import CinterForgeService as _CinterForgeService
-    app = _CinterForgeService._server
-    if app is not None:
-        root = _CinterForgeSessions._runtime_logs_root(app.mutable_builds)
-        if root.name == 'Runtime':  # Developer run, not installed Steam app.
-            root = root.parent
-    else:
-        configured = os.environ.get('CINTER_BUILDS_ROOT', '')
-        if not configured or Path(configured).name != 'Builds':
-            return None
-        root = Path(configured) / 'Logs/CinterForgeTerminal'
-    directory = root / 'VM' / 't' / (
-        'boot-' + time.strftime('%Y%m%d-%H%M%S') + '-' +
-        str(os.getpid()) + '-' + secrets.token_hex(3))
-    directory.mkdir(parents=True, exist_ok=False)
+    root = application_root() / 'Logs/CinterForgeTerminal'
+    directory = root / 'VM' / 't' / 'Boot'
+    if directory.is_symlink():
+        raise RuntimeError('Unsafe VM boot log directory: ' + str(directory))
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in ('serial.log', 'serialv.log', 'ha.stderr.log', 'ha.stdout.log'):
+        path = directory / name
+        if path.is_symlink():
+            raise RuntimeError('Unsafe VM boot log: ' + str(path))
+        path.unlink(missing_ok=True)
     return directory
 
 

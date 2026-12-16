@@ -12,7 +12,7 @@ Builds Working, Missing Features, Known Blockers
 - [Windows — x64](https://cinterforge.ucreg.io/CinterForgeTerminal/Distribution/beta/CinterForgeTerminal-win-msi.zip)
 - [Linux — x64](https://cinterforge.ucreg.io/CinterForgeTerminal/Distribution/beta/CinterForgeTerminal-linux.zip)
 
-The [release manifest](https://cinterforge.ucreg.io/CinterForgeTerminal/Distribution/2026.11.23/four-artifacts.json) contains checksums for the historical application release. New application publications exclude DevTools; the independent SDK has its own `devtools-artifacts.json` manifest. `./Cinter publish public` updates these links after public download verification; if CDN propagation is delayed, `./Cinter verify public` completes the update once verification succeeds.
+The [release manifest](https://cinterforge.ucreg.io/CinterForgeTerminal/Distribution/2026.11.23/four-artifacts.json) contains checksums for the historical application release. New application publications exclude DevTools; the independent SDK components have their own `devtools-<component>-artifacts.json` manifests. `./Cinter publish public` updates these links after public download verification; if CDN propagation is delayed, `./Cinter verify public` completes the update once verification succeeds.
 
 Build Status Details can be found here:
 [CinterForgeTerminal Beta Checklist](docs/CinterForgeTerminal%20Beta%20Checklist.md)
@@ -61,9 +61,36 @@ Type `code` to open the Code-OSS development workbench without DevTools or a gue
 
 ### Build and distribute across platforms
 
-For developers, `./Cinter` manages **Setup → Build → Stage → Test** for the macOS, Windows and Linux applications and the separate optional DevTools package. For application Setup, reuse compatible `Builds/Toolchains` or download the independently published DevTools SDK. Publish the SDK separately with `./Cinter all devtools publish <channel>`; application publication does not build or upload it. Setup provisions application-specific inputs and performs preflight checks; lifecycle results are written to persistent logs. Publishing is a **separate explicit command** and can use Cloudflare R2/CDN to distribute versioned application releases and selected content.
+For developers, `./Cinter` manages **Setup → Build → Stage → Test** for the macOS, Windows and Linux applications and the separate optional DevTools component packages. For application Setup, reuse compatible `CinterForge/Toolchains` or download the independently published DevTools components. Publish the SDK separately with `./Cinter all devtools publish <channel>`; application publication does not build or upload it. Setup provisions application-specific inputs and performs preflight checks; lifecycle results are written to persistent logs. Publishing is a **separate explicit command** and can use Cloudflare R2/CDN to distribute versioned application releases and selected content.
 
 Successful Cloudflare publication purges the entire CDN hostname for the destination bucket. In the existing external `cfdev/config.json` R2 provider, set `cache_zone_id` and `cache_api_token` (a Cloudflare API token with **Cache Purge** permission for that zone), or supply `CLOUDFLARE_ZONE_ID` and `CLOUDFLARE_API_TOKEN` in the environment. The existing public `cinterforge` and internal `cdn-assets-dev` buckets map to `cinterforge.ucreg.io` and `cdn-dev.ucreg.io` respectively. Other buckets must explicitly configure `cache_hostnames` (comma-separated CDN hostnames in the selected zone). Publish refuses missing purge configuration before upload and reports failed purges; dry runs and downloads do not purge. Never commit tokens.
+
+### Synchronize private authored Projects, Assets and Builds content
+
+Run from the Terminal checkout (no CraftMaster checkout, Build or Stage required):
+
+```sh
+./Cinter publish assets internal
+./Cinter publish stories internal
+./Cinter setup assets internal
+./Cinter setup stories internal
+./Cinter publish content internal
+./Cinter setup content internal
+```
+
+`content internal` synchronizes only sibling Builds `Templates`, `SharedCode`, `Lagomorph`, `Research`, `Registry` and `RAG` (including file permissions and empty directories), never SDKs or generated applications. All six source folders must exist when publishing. The entire Registry and RAG trees are included, including Registry UCReg, Input, RawData and Output. Operational logs (Logs subdirectories and .log files, including rotated .log files) are excluded from these two trees; native logs belong under the application root Logs. `Builds/Intermediates/RAG` is excluded; `Templates/RAG` is included via Templates. Publish the expanded private content manifest before running consumer Setup.
+
+Publish uploads local changes; Setup downloads remote changes. Assets and Stories use the native
+`CinterForge/Assets` and `CinterForge/Projects` directories (or the explicit
+`CINTERFORGE_PROJECTS_ROOT`), the existing private `cdn-assets-dev` R2 bucket and
+CraftMaster-compatible file manifests and sync receipts. The existing external
+`cfdev/config.json` must grant appropriate private R2 access. Neither command
+implicitly publishes to a public channel. Use `./Cinter report assets internal`
+or `./Cinter report stories internal` to inspect changes and conflicts; the
+commands preserve both versions when they conflict. `--select RESOURCE` narrows
+the operation; `--replace` explicitly mirrors the selected source and should only
+be used when intentional. Switching between the Terminal and CraftMaster CLI on
+the same author machine uses the same existing Builds-owned sync receipts.
 
 ### Reuse the application foundation
 
@@ -132,7 +159,7 @@ At runtime Terminal serves the same manifest-verified CraftMaster 0.2.0 Atlas/re
 
 ### Native RuntimeEnv iteration
 
-Server owns the independent RuntimeEnv lifecycle (`./Cinter setup runtimeenv mac`, `./Cinter build runtimeenv mac`, `./Cinter stage runtimeenv mac`). Terminal uses its ordinary `./Cinter setup mac`, `./Cinter build mac`, `./Cinter stage mac` commands. Setup uses `../Builds/CinterForgeServer/Environments/mac/arm64/RuntimeEnv.zip` if present, otherwise downloads the verified published RuntimeEnv into that exact location. Build reads the latest owner archive offline, whether built locally or downloaded, and Stage copies the verified unpacked runtime into the existing Steam TerminalState. After a local Server rebuild, ordinary Terminal Build and Stage pick up the changed archive without rerunning Setup or contacting Cloudflare for RuntimeEnv. Windows and Linux use their own platform/architecture cache paths on their native hosts. A macOS cross-build does not download, extract, copy or test the independent foreign RuntimeEnv installations; Linux archives contain case-sensitive filenames and must be installed on a Linux filesystem. RuntimeEnv remains separately published; a standalone Terminal on each target host can acquire it using `code install`. There is no extra Terminal lifecycle target, CinterEnv change or Inform compiler migration in this drop.
+Server owns the independent RuntimeEnv lifecycle (`./Cinter setup runtimeenv mac`, `./Cinter build runtimeenv mac`, `./Cinter stage runtimeenv mac`). Terminal uses its ordinary `./Cinter setup mac`, `./Cinter build mac`, `./Cinter stage mac` commands. Setup uses `../Builds/Applications/CinterForgeServer/Environments/mac/arm64/RuntimeEnv.zip` if present, otherwise downloads the verified published RuntimeEnv into that exact location. Build reads the latest owner archive offline, whether built locally or downloaded, and Stage copies the verified unpacked runtime into the native CinterForge root under `Applications/Runtime/<platform>/<arch>/RuntimeEnv`. After a local Server rebuild, ordinary Terminal Build and Stage pick up the changed archive without rerunning Setup or contacting Cloudflare for RuntimeEnv. Windows and Linux use their own platform/architecture cache paths on their native hosts. A macOS cross-build does not download, extract, copy or test the independent foreign RuntimeEnv installations; Linux archives contain case-sensitive filenames and must be installed on a Linux filesystem. RuntimeEnv remains separately published; a standalone Terminal on each target host can acquire it using `code install`. There is no extra Terminal lifecycle target, CinterEnv change or Inform compiler migration in this drop.
 
 ### Story source previews (Code - OSS)
 
@@ -145,3 +172,9 @@ Normal Terminal Build and Stage refresh the workbench/extension; the native Test
 ### Preview design and customization
 
 See [PreviewStyles](docs/PreviewStyles.md) for the shared preview stylesheet, project-owned Play and Website overrides, offline dependencies, and installed visual/interactive acceptance.
+
+### DevTools component publication
+
+The existing Setup, Build, Stage and Test phases are unchanged. After a successful Test, `./Cinter publish devtools beta` publishes seven separate packages. `./Cinter publish devtools <component> beta` publishes only the named package. `./Cinter install devtools <component>` acquires only that package from beta (or the explicitly selected distribution). Installed Terminal accepts `devtools install <path/to/source> <component>`. Omit the component to operate on all packages.
+
+Components: `mac` (existing native Conda prefix, including Colima/Docker), `win` (MSYS2 and Windows SDK/runtime tools), `linux` (existing standalone Linux tools, currently HFS assembly), `vm-mac` (Lima/QEMU/LinuxKit), `vm-guests` (existing shared Linux/Windows cross-build OCI archive), `68k` (Retro68), and `shared` (WebView and other existing shared SDK inputs). The existing archive contents are partitioned, not duplicated. VM host tooling uses the native Mac prefix; the guest OCI image is not a standalone native Linux SDK. No live VM disks are packaged.

@@ -20,6 +20,8 @@ Uses the verified MSYS2 UCRT64 closure, CMake/Ninja, and one authored C++ source
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import argparse
 import hashlib
 import json
@@ -71,7 +73,7 @@ def run(builds: Path, *, repository: Path | None = None) -> dict:
     for binary in (cmake, ninja, compiler, bash):
         if not binary.is_file():
             raise RuntimeError(f'Staged Windows UCRT64 dependency missing: {binary}')
-    logs = builds / 'Logs/CinterForgeTerminal'
+    logs = application_root() / 'Logs/CinterForgeTerminal'
     logs.mkdir(parents=True, exist_ok=True)
     log = logs / 'windows-native-webview.log'
     log.write_text('Native Windows CinterForgeTerminal WebView acceptance\n', encoding='utf-8')
@@ -92,6 +94,7 @@ def run(builds: Path, *, repository: Path | None = None) -> dict:
               '-DCMAKE_BUILD_TYPE=Release', '-DFETCHCONTENT_FULLY_DISCONNECTED=ON',
               '-DCPH_BUILD_APPLICATION_SHELL=ON', '-DCPH_BUILDS_ROOT=' + str(builds),
               '-DCPH_WEBVIEW_SOURCE_DIR=' + str(source),
+              '-DCPH_TOOLCHAINS_ROOT=' + str(application_root() / 'Toolchains'),
               '-DMSWebView2_ROOT=' + str(sdk),
               '-DCMAKE_C_COMPILER=' + str(root / 'ucrt64/bin/gcc.exe'),
               '-DCMAKE_CXX_COMPILER=' + str(compiler),
@@ -106,7 +109,7 @@ def run(builds: Path, *, repository: Path | None = None) -> dict:
                 raise RuntimeError(f'Windows PE missing or invalid: {exe}')
         from host.windows.windows_runtime_dlls import stage_native
         report['runtime_dlls'] = stage_native(builds, root, out)
-        work = builds / 'Run/CinterForgeTerminal/win/working-directory'
+        work = builds / 'Servers/Run/CinterForgeTerminal/win/working-directory'
         work.mkdir(parents=True, exist_ok=True)
         (work / 'windows-native-marker.txt').write_text('Native Windows test\n')
         probe = _run([str(sample), '--probe'], cwd=work, env=env, log=log, timeout=90)

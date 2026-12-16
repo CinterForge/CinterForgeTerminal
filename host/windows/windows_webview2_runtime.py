@@ -20,6 +20,8 @@ The offline universal distribution still requires its own sealed runtime closure
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
+from webapp.runtime.CinterForgePaths import application_root
+
 import json
 import hashlib
 import os
@@ -64,7 +66,7 @@ def ensure(builds: Path) -> dict:
     if not (folder / 'msedgewebview2.exe').is_file():
         raise RuntimeError('Microsoft WebView2 Fixed Runtime is not actually staged')
     os.environ['WEBVIEW2_BROWSER_EXECUTABLE_FOLDER'] = str(folder)
-    log = builds / 'Logs/CinterForgeTerminal/windows-webview2-runtime.json'
+    log = application_root() / 'Logs/CinterForgeTerminal/windows-webview2-runtime.json'
     log.parent.mkdir(parents=True, exist_ok=True)
     result = {'schema': 'cinterforge.terminal.windows-webview2-fixed.v2',
               'status': 'passed', 'version': VERSION, 'runtime_path': str(folder),

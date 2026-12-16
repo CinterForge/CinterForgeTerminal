@@ -1,5 +1,24 @@
 # CinterForgeTerminal — Lifecycle-only testing instructions
 
+**Plan checkpoint: December 16, 2026 (Drop 83 delivered; Drop 84 unfinished).** The target contracts below supersede conflicting older design text. They are not release certification. Current native evidence: Terminal compiled on macOS; Stories published; Plugins built, staged and tested before R2 publication failed; Assets sync conflict, UCReg separation, end-to-end Plugins publication and installed Terminal launch remain open. Do not publish or expose unfinished features as available.
+
+### Current release sequence
+
+1. Finish Registry separation and newest-file-wins synchronization; verify Kevin's clean Setup without Registry.
+2. Complete Assets/Content private publication and Plugins native publication/consumer acceptance.
+3. Restore Converter WebApp integration, build integrated Website/WebApp, stage and launch Terminal on macOS; verify free features and actual Catalog/installer runtime.
+4. Finish hosted accounts, entitlements and cash register (real test Checkout, signed webhooks, grants, refund/revocation), then release Terminal. Companion follows; Code, Creative Suite I (Forge/Voxel), scoped Converter, IF/RuntimeSDK/Minecraft/Publisher and Candlewood, remaining Creative Suite, Identifire and Lagomorph follow the agreed phased roadmap. No unapproved release dates.
+
+Native build success alone is not shipping acceptance. Clean workspace and installed-app tests, source/receipt continuity, supported UI, independent data install, offline Cinter, actual error reporting and rights checks are release gates.
+
+### Independent UCReg lifecycle (planned; candidate not accepted)
+
+Run from `CinterForgePlugins`: `./Cinter setup UCReg`, `./Cinter build UCReg`, `./Cinter stage UCReg`, `./Cinter test UCReg`, `./Cinter publish UCReg`, or `./Cinter all UCReg`. The source warehouse `Builds/Registry/UCReg` and Registry inputs remain private. Publish only reviewed, validated public artifacts from `Builds/Registry/Output` through the existing live Registry destination; preserve the existing manifest, ZIP/index and public consumer contracts. No Registry files in private Content distribution, standard Plugins distribution, Terminal or Installer Card payloads. Registry-related Magic, Pokémon and Yu-Gi-Oh! RAG production must be opt-in with explicit inputs. Kevin must be able to run the entire ordinary Plugins lifecycle without `Builds/Registry`, with no implicit Registry downloads. Identifire is Coming Soon; when released, its authorized Packs install required Registry data on demand. Existing local Registry data is not deleted. Do not run the new UCReg commands against Drop 83 as though already implemented.
+
+### Rebuild boundary (current engineering rule)
+
+Changes to maintainer-only build/publish scripts do not require rebuilding RuntimeEnv. Plugins consumes shared R2 publishing code directly from Server source. Terminal Card Service stages current application source separately from the tested Python environment. Catalog metadata changes do not rebuild Server; an actual consumer interface change requires restaging the affected application, not a blanket native environment rebuild. SDK changes rebuild the affected SDK only; native dependencies rebuild the affected environment only. RuntimeEnv currently includes overly broad tooling directories; narrowing packaging inputs and invalidation remains outstanding. Preserve shared runtime transport consumers and tested environment receipts. Drop 82's R2 timeout fix is source-consumed for Plugins, with no immediate Server rebuild.
+
 **Updated:** 10 November 2026. This is part of the cumulative repository.
 
 **The builder should run only the normal `./Cinter` lifecycle.** There are no
@@ -29,8 +48,8 @@ Bedrock acceptance uses a disposable Builds workspace, never a player's world.
 Missing setup inputs cause Test to fail; Test must not acquire dependencies.
 
 Linux/Windows guest acceptance and its complete VM cleanup report are under
-`Builds/Logs/CinterForgeTerminal/guest-connections-test.{json,log}`. The Bedrock
-acceptance receipt remains at `Builds/Logs/CinterForgeTerminal/linuxkit-bedrock-acceptance.json`.
+`CinterForge/Logs/CinterForgeTerminal/guest-connections-test.{json,log}`. The Bedrock
+acceptance receipt remains at `CinterForge/Logs/CinterForgeTerminal/linuxkit-bedrock-acceptance.json`.
 **A PASS requires the real Mac lifecycle**; source syntax checks performed
 elsewhere cannot establish that guest VMs or native signing work.
 
@@ -62,7 +81,7 @@ Test copies the verified fixture to a disposable Builds directory, uses an isola
 Bedrock package cache and unique Steam Run directory, and executes the real native
 server smoke. The playable world and its Bedrock conversion are not acceptance inputs.
 The normal server must be stopped before native acceptance to avoid a port conflict.
-Acceptance logs remain under `Builds/Logs/CinterForgeTerminal/BedrockAcceptance`.
+Acceptance logs remain under `CinterForge/Logs/CinterForgeTerminal/BedrockAcceptance`.
 
 The Code-OSS reuse gate checks the existing source/adapter key and required Web
 runtime rather than comparing a recursive output metadata inventory. Windows compiler
@@ -87,8 +106,8 @@ change release contents, publication requirements, or stage receipts.
 
 **Builder action:** only the normal `./Cinter all all` lifecycle or the
 existing `./Cinter build all` phase. The entire decision and final PASS/FAIL
-appear automatically in `Builds/Logs/CinterForgeTerminal/Lifecycle/`.
-If Build fails, provide the dated `.log` named by `latest-build-all.json`;
+appear automatically in `CinterForge/Logs/CinterForgeTerminal/Lifecycle/`.
+If Build fails, provide the current `.log` named by `build-all.json`;
 a prior successful Build log cannot explain a new failure.
 
 ## Automatic macOS Stage recovery (restart-safe-v2)
@@ -126,7 +145,7 @@ already built ZIPs, the builder runs only:
 ```
 
 Alternatively, `./Cinter all all` repeats Setup → Build → Stage → Test.
-The Stage log and `latest-stage-all.json` must show PASS on the real Mac
+The Stage log and `stage-all.json` must show PASS on the real Mac
 before considering this fix host-accepted. Container tests alone are not native
 macOS acceptance.
 
@@ -135,13 +154,13 @@ macOS acceptance.
 The mode of execution is authoritative. Invoking `./Cinter` lifecycle commands
 or launching Terminal explicitly in repository/VS Code development mode uses the
 sibling workspace `Builds` for developer artifacts, dependencies, caches,
-and `Builds/Logs/CinterForgeTerminal/Runtime/` for development server logs.
+and `CinterForge/Logs/CinterForgeTerminal/Runtime/` for development server logs.
 
 The shared Xcode **Run/Debug** scheme passes `--developer`; the native
 launcher resolves the workspace's sibling `Builds` from its Xcode build product
 path (under `Builds/Xcode/Products`) **before** starting the Python server.
-Its runtime logs are at `Builds/Logs/CinterForgeTerminal/Runtime/`, and its
-managed `t` guest state is under `Builds/CFTVM/T`. Xcode Debug is not sandboxed
+Its runtime logs are at `CinterForge/Logs/CinterForgeTerminal/Runtime/`, and its
+managed `t` guest state is under `CinterForge/CFTVM/T`. Xcode Debug is not sandboxed
 so its already-verified developer toolchains can run in the sibling workspace;
 Release signing and installed-app mode remain unchanged. No files inside
 `Contents/Resources/Builds` are used as writable developer state.
@@ -164,7 +183,7 @@ streams the same authenticated log and displays its exact disk location.
 The native **Terminal → Open Logs Folder** command opens the active host log
 folder (not a browser download, a VM disk or the signed app Resources):
 
-- Repository lifecycle and Xcode developer runs: `Builds/Logs/CinterForgeTerminal/`
+- Repository lifecycle and Xcode developer runs: `CinterForge/Logs/CinterForgeTerminal/`
 - Installed native app: `<selected-steamapps>/common/CinterForge/Logs/CinterForgeTerminal/`
 
 The root contains `Lifecycle/`, `Runtime/` (developer Server Log and sessions),
@@ -182,21 +201,20 @@ or the Steam Bedrock server installation.
 ## Where all results are stored
 
 ```text
-<workspace>/Builds/Logs/CinterForgeTerminal/Lifecycle/
-    YYYYMMDD-HHMMSS-ffffff-PID-setup-all.log
-    YYYYMMDD-HHMMSS-ffffff-PID-setup-all.json
-    latest-setup-all.json
-    YYYYMMDD-HHMMSS-ffffff-PID-build-all.log
-    latest-build-all.json
-    YYYYMMDD-HHMMSS-ffffff-PID-stage-all.log
-    latest-stage-all.json
-    YYYYMMDD-HHMMSS-ffffff-PID-test-mac.log
-    latest-test-mac.json
-    YYYYMMDD-HHMMSS-ffffff-PID-all-all.log
-    latest-all-all.json
+CinterForge/Logs/CinterForgeTerminal/Lifecycle/
+    setup-all.log
+    setup-all.json
+    build-all.log
+    build-all.json
+    stage-all.log
+    stage-all.json
+    test-mac.log
+    test-mac.json
+    all-all.log
+    all-all.json
 ```
 
-Log names include unique UTC timestamps and process IDs. Nested phases each
+Log names are stable per operation and target; each invocation replaces its previous log and JSON result. Nested phases each
 write a log, and `all all` keeps a complete parent transcript. Each JSON result
 records the command, UTC start/finish, exit code, duration, PASS/FAIL and exact
 log location. An interrupted invocation records INTERRUPTED. `status all` is
@@ -241,3 +259,6 @@ preflight or independent `python`/`node` commands are required of the builder.
   native Linux WebKitGTK, live beta publish or first-boot cold acceptance.
 
 Only update acceptance statuses from actual lifecycle logs.
+
+
+**Native host storage (December 15, 2026):** `Toolchains`, `CFTVM` (U and T), and all first-party `Logs` live directly under the native `CINTERFORGE_ROOT`, never under developer Builds. Builds remains the owner of produced application artifacts and disposable build intermediates. The pinned Endstone wheel cache is `Builds/Applications/CinterForgeCraftMaster/Endstone`; the public CDN object prefix is unchanged. CinterForgeOS remains out of scope.

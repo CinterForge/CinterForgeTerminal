@@ -8,7 +8,7 @@ PURPOSE
     VM driver, a new daemon, or an alternate architecture.
 
 CLASS / METHODS
-    CinterForgeVM.state_root: the single shared Builds/CFTVM/T state for both
+    CinterForgeVM.state_root: the single shared CinterForge/CFTVM/T state for both
         developer and installed runtime, plus safe short Lima socket paths.
     environment: construct the process-local HOME, COLIMA_HOME, LIMA_HOME,
         Docker socket and pinned Setup toolchain PATH for the owned profile.
@@ -41,6 +41,8 @@ CRITICAL INVARIANTS
 """
 from __future__ import annotations
 
+from runtime.CinterForgePaths import application_root
+
 from contextlib import contextmanager
 import json
 import os
@@ -62,38 +64,23 @@ class CinterForgeVM:
         self.real_login_home = real_login_home
 
     def state_root(self) -> Path:
-        """Use the one selected Builds/CFTVM/T for developer and installed apps.
+        """Use the one selected CinterForge/CFTVM/T for developer and installed apps.
 
         The installed app resolves the Source folder explicitly selected by
         ``devtools install`` (or the verified Setup workspace). It must never
         clone a second VM into ~/Library/Caches or create a Builds folder on
         ordinary lightweight launch. The caller requires a verified SDK first.
         """
-        installed = os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'installed'
-        if installed:
-            if platform.system() != 'Darwin':
-                raise RuntimeError('Managed macOS guest VM requires a macOS runtime')
-            from runtime import CinterForgeDevTools as devtools
-            builds = devtools._devtools_builds_root()
-        else:
-            configured = os.environ.get('CINTER_BUILDS_ROOT', '')
-            if not configured:
-                raise RuntimeError('Developer VM state requires explicit CINTER_BUILDS_ROOT')
-            builds = Path(configured).expanduser()
-        if (not builds.is_absolute() or builds.name != 'Builds' or
-                builds.is_symlink() or not builds.is_dir()):
-            raise RuntimeError('Managed VM requires an existing selected Builds directory')
-        builds = builds.resolve(strict=True)
-        root = builds / 'CFTVM/T'
+        root = application_root() / 'CFTVM/T'
         tail = '/l/colima-t/ssh.sock.1234567890123456'
-        if len(os.fsencode(str(root) + tail)) >= 96:
-            raise RuntimeError('Shared Builds/CFTVM/T path is too long for Lima sockets: ' + str(root))
-        vm_parent = builds / 'CFTVM'
+        if len(os.fsencode(str(root) + tail)) >= 104:
+            raise RuntimeError('Shared CinterForge/CFTVM/T path is too long for Lima sockets: ' + str(root))
+        vm_parent = application_root() / 'CFTVM'
         if (vm_parent.is_symlink() or (vm_parent.exists() and not vm_parent.is_dir()) or
                 root.is_symlink() or (root.exists() and not root.is_dir())):
             raise RuntimeError('Unsafe managed VM state: ' + str(root))
         if not root.is_dir():
-            raise RuntimeError('Missing Setup-owned Builds/CFTVM/T; run ./Cinter setup all')
+            raise RuntimeError('Missing Setup-owned CinterForge/CFTVM/T; run ./Cinter setup all')
         profile = root / 'c' / self.profile / 'colima.yaml'
         lima = root / 'l' / ('colima-' + self.profile)
         if (profile.is_symlink() or not profile.is_file() or
@@ -114,7 +101,7 @@ class CinterForgeVM:
                 raise RuntimeError('Missing Setup-owned managed VM directory: ' + str(path))
         lima_home = root / 'l'
         socket = lima_home / ('colima-' + self.profile) / 'ssh.sock.1234567890123456'
-        if len(os.fsencode(socket)) >= 100:
+        if len(os.fsencode(socket)) >= 104:
             raise RuntimeError('Managed VM socket path too long within developer Builds or user cache: ' + str(socket))
         env = dict(os.environ)
         for key in ('DOCKER_CONTEXT', 'DOCKER_HOST', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH'):
@@ -124,7 +111,7 @@ class CinterForgeVM:
         # including when an installed app reuses the shared VM.  DOCKER_CONTEXT would override
         # DOCKER_HOST and fail with `context colima-t not found` despite a healthy VM.
         socket_url = 'unix://' + str(root / 'c' / self.profile / 'docker.sock')
-        env.update(HOME=str(root/'h'), COLIMA_HOME=str(root/'c'),
+        env.update(CINTERFORGE_ROOT=str(application_root()), HOME=str(root/'h'), COLIMA_HOME=str(root/'c'),
                    LIMA_HOME=str(lima_home), COLIMA_CACHE_HOME=str(root/'cache/colima'),
                    DOCKER_CONFIG=str(root/'d'), XDG_CONFIG_HOME=str(root/'config'),
                    XDG_CACHE_HOME=str(root/'cache'), TMPDIR=str(root/'tmp'),
@@ -140,7 +127,7 @@ class CinterForgeVM:
         """Serialize Colima changes across Setup and every Terminal runtime.
 
         Stage no longer replaces VM directories, so all owners lock the same
-        stable file in the shared Builds/CFTVM/T/c state.
+        stable file in the shared CinterForge/CFTVM/T/c state.
         """
         home = Path(env['COLIMA_HOME'])
         lock_file = home / 'CinterForgeTerminalGuestVM.lock'

@@ -49,6 +49,7 @@ if os.name != 'nt':
     import select
     import struct
     import termios
+from runtime.CinterForgePaths import owner_resources
 from runtime.CinterForgeVM import CinterForgeVM
 from runtime.CinterForgeLogging import CinterForgeRuntimeLog
 from runtime.CinterForgeCode import CinterForgeCodeWorkspace
@@ -493,7 +494,7 @@ class CinterForgeHTTPRoutes:
             # static server must resolve them to the compiled .js files.
             # Keep all resolution inside the staged dist tree, not the source repo.
             rel = unquote(path[len('/zmachine/'):])
-            root = self.server.builds / 'CinterForgeTerminal/Dependencies/ZMachine/0.3.2/dist'
+            root = owner_resources(self.server.builds, 'CinterForgeTerminal') / 'Dependencies/ZMachine/0.3.2/dist'
             member = Path(rel)
             if (not rel or '\\' in rel or member.is_absolute() or
                     any(part in ('', '.', '..') for part in rel.split('/'))):

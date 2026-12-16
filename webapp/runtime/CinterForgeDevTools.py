@@ -8,6 +8,8 @@ DEPENDENCIES: Standard library and directly imported runtime owners; no host/lif
 All function bodies and HTTP/CLI interfaces are retained from the Phase 4 source.
 """
 from __future__ import annotations
+
+from runtime.CinterForgePaths import application_root, DEVTOOLS_COMPONENTS, devtools_component
 import base64
 import hashlib
 import ctypes
@@ -76,18 +78,15 @@ def _devtools_builds_pin() -> Path | None:
     """One installed-app Source selection, never a home-cache fallback.
 
     The developer command uses CINTER_BUILDS_ROOT directly and has no pin.
-    Installed Terminal requires its actual Steam library's one selection file.
+    Installed Terminal uses one selection file in its native Settings folder.
     No lookup or copying of alternate DevTools/Toolchains installations.
     """
     if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer':
         return None
     from runtime import CinterForgeSessions as _CinterForgeSessions
     from runtime import CinterForgeSettings as _CinterForgeSettings
-    steam = _CinterForgeSessions._steam_library_for_installed_root(_CinterForgeSettings.ASSETS.parent)
-    if steam is None:
-        raise RuntimeError('Installed DevTools require the actual Steam application library; '
-                           'no alternate user-cache installation is supported')
-    return steam / 'common/CinterForge/Applications/TerminalState/devtools-builds.json'
+    root = _CinterForgeSessions._installed_application_root(_CinterForgeSettings.ASSETS.parent)
+    return root / 'Settings/Terminal/devtools-builds.json'
 
 
 def _devtools_builds_root() -> Path:
@@ -141,8 +140,8 @@ def _builds_from_source(source_path: str) -> Path:
     builds = source / 'Builds'
     if builds.is_symlink() or (builds.exists() and not builds.is_dir()):
         raise ValueError('Unsafe existing Builds directory: ' + str(builds))
-    if (builds / 'Toolchains').is_symlink():
-        raise ValueError('Unsafe Toolchains redirect: ' + str(builds / 'Toolchains'))
+    if (application_root() / 'Toolchains').is_symlink():
+        raise ValueError('Unsafe Toolchains redirect: ' + str(application_root() / 'Toolchains'))
     return builds
 
 
@@ -168,7 +167,7 @@ def _setup_receipt_verifies_toolchains(builds: Path) -> bool:
                 record.get('builds') != str(builds.resolve(strict=True)) or
                 not isinstance(outputs, dict)):
             return False
-        return all((builds / name).is_dir() and not (builds / name).is_symlink() and
+        return all((application_root() / name).is_dir() and not (application_root() / name).is_symlink() and
                    isinstance(outputs.get(name), dict) and
                    isinstance(outputs[name].get('fingerprint'), str) and
                    len(outputs[name]['fingerprint']) == 64 and
@@ -180,7 +179,7 @@ def _setup_receipt_verifies_toolchains(builds: Path) -> bool:
 
 def _devtools_destination(release: str) -> Path:
     """Small installation receipt; tools themselves go in canonical Builds."""
-    root = _devtools_builds_root() / 'CinterForgeTerminal/DevTools'
+    root = _devtools_builds_root() / 'Applications/CinterForgeTerminal/DevTools'
     current = root / 'current'
     legacy = root / release
     return legacy if not current.exists() and (legacy / 'stage-receipt.json').is_file() else current
@@ -213,49 +212,52 @@ def _save_devtools_builds_root(builds: Path) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def _public_manifest(release: str, *, distribution: str | None = None) -> tuple[dict, str]:
-    """Read the public release manifest, tolerating short CDN visibility delays.
+def _devtools_distribution(distribution: str | None = None) -> str:
+    """Use the same beta distribution as developer Setup and Install."""
+    public = _CinterForgeSettings.PUBLIC_DISTRIBUTION
+    base = distribution or os.environ.get('CINTER_DEVTOOLS_DISTRIBUTION') or public + '/beta'
+    if base not in (public, public + '/beta'):
+        raise ValueError('DevTools requires the approved public Distribution or beta channel')
+    return base
+
+
+def _public_manifest(release: str, *, distribution: str | None = None, component: str = 'mac') -> tuple[dict, str]:
+    """Read the public release manifest once; report the actual failure.
 
     The user has not approved a download at this point: this GET is only a
     small release manifest. It never fetches the multi-GB DevTools archive.
     """
     from runtime import CinterForgeSettings as _CinterForgeSettings
     import re
-    import time
     from urllib.request import Request, urlopen
     from urllib.error import HTTPError, URLError
-    url = f'{distribution or _CinterForgeSettings.PUBLIC_DISTRIBUTION}/devtools-artifacts.json'
+    if component not in DEVTOOLS_COMPONENTS:
+        raise ValueError('Unknown DevTools component: ' + component)
+    target = 'devtools-' + component
+    url = f'{_devtools_distribution(distribution)}/{target}-artifacts.json'
     headers = {'Accept': 'application/json', 'Cache-Control': 'no-cache',
                'User-Agent': ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
                               'AppleWebKit/537.36 (KHTML, like Gecko) '
                               'Chrome/131.0.0.0 Safari/537.36')}
-    retry_delays = (2, 4, 8, 12, 12)
-    for index in range(len(retry_delays) + 1):
-        try:
-            with urlopen(Request(url, headers=headers), timeout=40) as stream:
-                if getattr(stream, 'status', 200) != 200:
-                    raise RuntimeError('Public DevTools manifest did not return HTTP 200')
-                raw = stream.read(1024 * 1024 + 1)
-            break
-        except (HTTPError, URLError, TimeoutError, OSError, RuntimeError) as exc:
-            if index == len(retry_delays):
-                raise RuntimeError(f'Public DevTools manifest unavailable at {url} after '
-                                   f'{index + 1} checks: {exc}') from exc
-            print(f'[DEVTOOLS] Public manifest not ready ({exc}); retrying in '
-                  f'{retry_delays[index]}s, no package downloaded', flush=True)
-            time.sleep(retry_delays[index])
+    try:
+        with urlopen(Request(url, headers=headers), timeout=40) as stream:
+            if getattr(stream, 'status', 200) != 200:
+                raise RuntimeError('Public DevTools manifest did not return HTTP 200')
+            raw = stream.read(1024 * 1024 + 1)
+    except (HTTPError, URLError, TimeoutError, OSError, RuntimeError) as exc:
+        raise RuntimeError(f'Public DevTools manifest unavailable at {url}: {exc}') from exc
     if len(raw) > 1024 * 1024:
         raise RuntimeError('Public release manifest is unexpectedly large')
     data = json.loads(raw)
-    name = 'CinterForgeTerminal-devtools.zip'
+    name = 'CinterForgeTerminal-' + target + '.zip'
     sdk_release = data.get('release')
     if (data.get('schema') != 'cinterforge.terminal.scoped-distribution.v1' or
-            data.get('target') != 'devtools' or
+            data.get('target') != target or
             not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', str(sdk_release or '')) or
             not isinstance(data.get('artifacts'), dict) or
             set(data['artifacts']) != {name} or not isinstance(data['artifacts'][name], dict)):
         raise RuntimeError('Independent DevTools manifest is invalid')
-    entry = dict(data['artifacts'][name], filename=name, release=sdk_release)
+    entry = dict(data['artifacts'][name], filename=name, release=sdk_release, component=component)
     if (not isinstance(entry.get('bytes'), int) or entry['bytes'] <= 0 or
             not re.fullmatch(r'[0-9a-f]{64}', str(entry.get('sha256', '')))):
         raise RuntimeError('Public DevTools release manifest is invalid')
@@ -272,10 +274,10 @@ def _file_sha256(path):
 
 
 def _devtools_download_partial(builds: Path, release: str, filename: str) -> Path:
-    """One download location inside selected Builds/Toolchains, never OS cache."""
+    """One download location inside selected CinterForge/Toolchains, never OS cache."""
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', filename):
         raise ValueError('Unsafe DevTools download filename')
-    return builds / 'Toolchains/Downloads' / release / (filename + '.partial')
+    return application_root() / 'Toolchains/Downloads' / release / (filename + '.partial')
 
 
 def _download_public_devtools(url: str, partial, *, length: int, digest: str):
@@ -396,7 +398,10 @@ def _stage_devtools_zip(archive_path, destination, release: str, artifact: dict)
     import zipfile
     if destination.is_symlink():
         raise RuntimeError('Unsafe DevTools destination redirect')
-    builds = destination.parents[2]
+    component = artifact['component']
+    if component not in DEVTOOLS_COMPONENTS or destination.name != component:
+        raise RuntimeError('Invalid DevTools component destination')
+    builds = destination.parents[4]
     if builds.name != 'Builds' or builds.is_symlink():
         raise RuntimeError('DevTools must be extracted into the developer Builds directory')
     installed_members = {}
@@ -410,6 +415,8 @@ def _stage_devtools_zip(archive_path, destination, release: str, artifact: dict)
                 meta.get('target') != 'devtools' or meta.get('root') != 'DevTools' or
                 not isinstance(files, dict) or set(contents) != set(files) | {'release-manifest.json'}):
             raise RuntimeError('DevTools ZIP member manifest invalid')
+        if not files or any(devtools_component(name) != component for name in files):
+            raise RuntimeError('DevTools ZIP contains a different component')
         for name, info in files.items():
             parts = PurePosixPath(name).parts
             # README is an authored root-level member of the published ZIP,
@@ -434,8 +441,8 @@ def _stage_devtools_zip(archive_path, destination, release: str, artifact: dict)
             # The published ZIP has a portable DevTools/Builds wrapper.
             # Strip it: the real destination is <workspace>/Builds/<source path>.
             parts = PurePosixPath(name).parts
-            item = (destination / 'README.txt' if name == 'DevTools/README.txt' else
-                    builds.joinpath(*parts[2:]))
+            item = (destination.parent / 'README.txt' if name == 'DevTools/README.txt' else
+                    application_root().joinpath(*parts[2:]))
             for parent in [builds, destination, *reversed(list(item.parents)[:-1])]:
                 # Every parent in the final destination must remain real.
                 if parent.is_symlink():
@@ -486,8 +493,10 @@ def _stage_devtools_zip(archive_path, destination, release: str, artifact: dict)
                 last = now
     # Do not publish an installation receipt for an SDK whose host-native
     # binaries cannot execute. Runtime readiness must never trust that state.
-    if not _verify_native_devtools(destination):
-        raise RuntimeError('DevTools native binary verification failed')
+    if ((component == 'mac' and platform.system() == 'Darwin') or
+            (component == 'win' and platform.system() == 'Windows')):
+        if not _verify_native_devtools(destination):
+            raise RuntimeError('DevTools native binary verification failed')
     destination.mkdir(parents=True, exist_ok=True)
     receipt = {'schema': _CinterForgeSettings.FOUR_SCHEMA, 'release': release, 'target': 'devtools',
                'artifact': artifact, 'source': 'public', 'files': installed_members,
@@ -503,7 +512,7 @@ def _verify_native_devtools(destination) -> bool:
     import platform
     import subprocess
     targets = []
-    root = destination.parents[2] / 'Toolchains'
+    root = application_root() / 'Toolchains'
     if platform.system() == 'Darwin':
         for name in ('cmake', 'ninja', 'python3', 'node'):
             targets.append(root / 'mac/env/bin' / name)
@@ -550,16 +559,16 @@ def _verify_installed_members(builds: Path, destination: Path, record: dict) -> 
     for name, expected_sha in files.items():
         parts = PurePosixPath(name).parts
         if name == 'DevTools/README.txt':
-            path = destination / 'README.txt'
+            path = (destination.parent if destination.name == 'shared' else destination) / 'README.txt'
         elif (len(parts) >= 4 and parts[:3] == ('DevTools', 'Builds', 'Toolchains') and
               '..' not in parts and '.' not in parts and '\\' not in name):
-            path = builds.joinpath(*parts[2:])
+            path = application_root().joinpath(*parts[2:])
         else:
             return False
         if not isinstance(expected_sha, str) or len(expected_sha) != 64:
             return False
         parent = path.parent
-        while parent != builds.parent:
+        while parent not in (builds.parent, application_root().parent):
             if parent.is_symlink():
                 return False
             if parent == parent.parent:
@@ -605,7 +614,11 @@ def _server_environment_target(target: str | None = None) -> tuple[str, str]:
 
 def _server_environment_root(builds: Path, target: str | None = None) -> Path:
     system, arch = _server_environment_target(target)
-    root = builds / 'CinterForgeServer' / 'Installed' / system / arch / 'RuntimeEnv'
+    # Setup/Build owns the developer environment; Stage and native runtime
+    # share the independent installed closure. Neither is inside Terminal.
+    parent = (builds / 'Applications/CinterForgeServer/Installed'
+              if builds.name == 'Builds' else builds / 'Applications/Runtime')
+    root = parent / system / arch / 'RuntimeEnv'
     for path in (root, *root.parents):
         if path.is_symlink():
             raise RuntimeError('Unsafe Server environment path: ' + str(path))
@@ -869,7 +882,7 @@ def _install_server_environment(builds: Path, artifact: dict) -> None:
         return
     # A maintainer may already have the exact owner archive from Server Build.
     # Reuse it without modifying its producer-owned file or receipt.
-    owner_archive = (builds / 'CinterForgeServer' / 'Environments' / artifact['platform'] /
+    owner_archive = (builds / 'Applications/CinterForgeServer' / 'Environments' / artifact['platform'] /
                      artifact['arch'] / 'RuntimeEnv.zip')
     if (owner_archive.is_file() and
             not any(path.is_symlink() for path in (owner_archive, *owner_archive.parents)) and
@@ -887,7 +900,7 @@ def _install_server_environment(builds: Path, artifact: dict) -> None:
 
 def _code_environment_state() -> Path:
     """Use the runtime owner's existing writable root, not the DevTools Source pin."""
-    raw = os.environ.get('CINTER_TERMINAL_STATE_ROOT', '')
+    raw = os.environ.get('CINTER_TERMINAL_WRITABLE_ROOT', '')
     root = Path(raw)
     if not raw or not root.is_absolute() or not root.is_dir() or any(p.is_symlink() for p in (root, *root.parents)):
         raise RuntimeError('RuntimeEnv requires an active local Terminal session')
@@ -989,7 +1002,17 @@ def runtime_if_context(root: Path, storage: Path) -> tuple[Path, Path, dict]:
     if not (server / 'cf/ifserver/maintenance/story_build.py').is_file() or not any(p.is_dir() for p in home.rglob('Internal')):
         raise RuntimeError('RuntimeEnv has no headless Inform toolchain; run code update')
     executable(home, ('inform7', 'ni'))
-    inform6 = executable(home, ('inform6',))
+    executable(home, ('inform6',))  # Matched backend for Inform 7 only.
+    compiler_platform = {'mac': 'macos-arm64', 'win': 'windows-x64', 'linux': 'linux-x64'}[system]
+    inform6 = tools / 'Inform' / compiler_platform / ('inform6' + suffix)
+    compiler_receipt = tools / 'Inform/inform.json'
+    compiler_records = json.loads(compiler_receipt.read_text()).get('tools', []) if compiler_receipt.is_file() else []
+    if (not inform6.is_file() or (system != 'win' and not os.access(inform6, os.X_OK)) or
+            not any(entry.get('kind') == 'inform6' and
+                    entry.get('file') == inform6.relative_to(tools/'Inform').as_posix() and
+                    re.search(r'(?<![\d.])6\.44(?![\d.])', entry.get('probe', '')) and
+                    entry.get('probe_returncode') == 0 for entry in compiler_records)):
+        raise RuntimeError('RuntimeEnv is missing standalone Inform 6.44; update the Server-owned RuntimeEnv')
     executable(home, ('inblorb', 'cBlorb'))
     dot = executable(tools / 'bin', ('dot',))
     env = dict(os.environ)
@@ -1010,7 +1033,7 @@ def runtime_if_context(root: Path, storage: Path) -> tuple[Path, Path, dict]:
 
 def _runtime_owner_archive(builds: Path, target: str | None = None) -> Path:
     system, arch = _server_environment_target(target)
-    path = builds / 'CinterForgeServer' / 'Environments' / system / arch / 'RuntimeEnv.zip'
+    path = builds / 'Applications/CinterForgeServer' / 'Environments' / system / arch / 'RuntimeEnv.zip'
     if any(p.is_symlink() for p in (path, *path.parents)):
         raise RuntimeError('Unsafe RuntimeEnv owner archive: ' + str(path))
     return path
@@ -1038,7 +1061,7 @@ def _cached_runtime_candidate(builds: Path, target: str | None = None):
         if len(names) != len(set(names)) or set(names) != set(files) | {'manifest.json'}:
             raise RuntimeError('RuntimeEnv owner archive inventory mismatch')
     if (builds.parent / 'CinterForgeServer').is_dir():
-        staged = builds / 'CinterForgeServer' / 'Staged' / version / 'Environments' / system / arch / 'RuntimeEnv.zip'
+        staged = builds / 'Applications/CinterForgeServer' / 'Staged' / version / 'Environments' / system / arch / 'RuntimeEnv.zip'
         test_path = staged.with_suffix('.test.json')
         if not all(p.is_file() and not any(q.is_symlink() for q in (p, *p.parents)) for p in (staged, test_path)):
             raise RuntimeError(f'Local Server RuntimeEnv not staged/tested; run Server ./Cinter all {target}')
@@ -1120,75 +1143,77 @@ def stage_runtime_environment(builds: Path, installed_state: Path, target: str, 
     return root
 
 
-def install_devtools(source_path: str | None = None, *, update: bool = False) -> int:
-    """Explicit workspace install or pinned-workspace update from Cloudflare."""
-    from runtime import CinterForgeSettings as _CinterForgeSettings
+def _install_devtools_components(builds: Path, *, component: str = 'all',
+                                 distribution: str | None = None, confirm: bool = True) -> int:
+    """Use the existing downloader/extractor once per selected ZIP."""
+    if component not in (*DEVTOOLS_COMPONENTS, 'all'):
+        raise ValueError('Unknown DevTools component: ' + component)
+    selected = DEVTOOLS_COMPONENTS if component == 'all' else (component,)
     release = _devtools_release()
+    destination = builds / 'Applications/CinterForgeTerminal/DevTools/current'
+    base = _devtools_distribution(distribution)
+    artifacts = [_public_manifest(release, distribution=base, component=name)[0]
+                 for name in selected]
+    if confirm:
+        for artifact in artifacts:
+            print(f'[DEVTOOLS] {artifact["component"]}: {artifact["bytes"] / 1073741824:.2f} GiB', flush=True)
+        if input('Type INSTALL to confirm: ').strip() != 'INSTALL':
+            print('[DEVTOOLS] canceled; no files changed', flush=True)
+            return 1
+    for artifact in artifacts:
+        name = artifact['component']
+        root = destination / name
+        receipt = root / 'stage-receipt.json'
+        if receipt.is_file() and not receipt.is_symlink():
+            record = json.loads(receipt.read_text())
+            if (record.get('artifact') == artifact and
+                    _verify_installed_members(builds, root, record)):
+                print(f'[DEVTOOLS] {name} already installed and verified', flush=True)
+                continue
+        pending = _devtools_download_partial(builds, artifact['release'], artifact['filename'])
+        _download_public_devtools(base + '/' + artifact['filename'], pending,
+                                  length=artifact['bytes'], digest=artifact['sha256'])
+        _stage_devtools_zip(pending, root, artifact['release'], artifact)
+        pending.unlink(missing_ok=True)
+    if component == 'all':
+        # Keep the existing full-SDK readiness contract for the guest launcher.
+        # Individual packages do not claim a complete guest environment.
+        records = [json.loads((destination / name / 'stage-receipt.json').read_text())
+                   for name in selected]
+        if not _verify_native_devtools(destination):
+            raise RuntimeError('DevTools native binary verification failed')
+        merged = {key: value for record in records for key, value in record['files'].items()}
+        receipt = {'schema': _CinterForgeSettings.FOUR_SCHEMA, 'release': release,
+                   'target': 'devtools', 'source': 'public', 'files': merged,
+                   'artifact': {'components': artifacts},
+                   'bedrock': 'excluded-until-app-eula-acceptance'}
+        pending = destination / 'stage-receipt.pending'
+        pending.write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
+        pending.replace(destination / 'stage-receipt.json')
+    return 0
+
+
+def install_devtools(source_path: str | None = None, *, update: bool = False,
+                     component: str = 'all', distribution: str | None = None) -> int:
+    """Explicit selected-component install or pinned-workspace update."""
     if update:
         if source_path is not None:
             raise ValueError('devtools update uses the previously installed Source directory')
-        if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'developer':
-            pin = _devtools_builds_pin()
-            if pin is None or not pin.is_file() or pin.is_symlink():
-                raise RuntimeError('No selected Source directory; first run devtools install <path/to/source>')
         builds = _devtools_builds_root()
     else:
         if not source_path:
-            raise ValueError('Usage: devtools install <path/to/source>')
+            raise ValueError('Usage: devtools install <path/to/source> [component]')
         builds = _builds_from_source(source_path)
-    destination = builds / 'CinterForgeTerminal/DevTools' / 'current'
-    receipt_file = destination / 'stage-receipt.json'
-    # An existing successful ./Cinter setup all IS an installed local SDK.
-    # Selecting it must not require a separate DevTools download/receipt.
-    if (not update and _setup_receipt_verifies_toolchains(builds) and
-            _verify_native_devtools(destination)):
+    if (component == 'all' and not update and _setup_receipt_verifies_toolchains(builds)
+            and _verify_native_devtools(builds)):
         _save_devtools_builds_root(builds)
-        print('[DEVTOOLS] selected existing Setup-verified toolchains: ' +
-              str(builds / 'Toolchains'), flush=True)
         _activate_selected_devtools()
         return 0
-    # Always check published metadata on explicit update; no install is
-    # considered current merely because the receipt file exists.
-    artifact, manifest = _public_manifest(release)
-    url = f'{_CinterForgeSettings.PUBLIC_DISTRIBUTION}/{artifact["filename"]}'
-    previous = {}
-    if receipt_file.is_file() and not receipt_file.is_symlink():
-        try:
-            previous = json.loads(receipt_file.read_text(encoding='utf-8'))
-        except (OSError, ValueError, TypeError):
-            previous = {}
-    previous_artifact = previous.get('artifact')
-    if (isinstance(previous_artifact, dict) and
-            previous_artifact.get('sha256') == artifact['sha256'] and
-            previous.get('source') == 'public' and
-            (builds / 'Toolchains').is_dir() and
-            _verify_installed_members(builds, destination, previous) and
-            _verify_native_devtools(destination)):
+    result = _install_devtools_components(builds, component=component, distribution=distribution)
+    if result == 0 and component == 'all':
         _save_devtools_builds_root(builds)
-        print(f'[DEVTOOLS] current: {builds / "Toolchains"} ({release})', flush=True)
         _activate_selected_devtools()
-        return 0
-    print(f'[DEVTOOLS] {"Update" if update else "Install"} unified macOS/Linux/Windows toolchains:', flush=True)
-    print(f'  Source: {builds.parent}', flush=True)
-    print(f'  Toolchains: {builds / "Toolchains"}', flush=True)
-    print(f'  Public manifest: {manifest}', flush=True)
-    print(f'  Package: {url}', flush=True)
-    print(f'  Transfer size: {artifact["bytes"] / 1073741824:.2f} GiB', flush=True)
-    if input('Type INSTALL to confirm: ').strip() != 'INSTALL':
-        print('[DEVTOOLS] canceled; no files changed', flush=True)
-        return 1
-    pending = _devtools_download_partial(builds, artifact['release'], artifact['filename'])
-    try:
-        _download_public_devtools(url, pending, length=artifact['bytes'], digest=artifact['sha256'])
-        _stage_devtools_zip(pending, destination, artifact['release'], artifact)
-    except (OSError, RuntimeError, ValueError, zipfile.BadZipFile) as error:
-        print(f'[DEVTOOLS] install failed: {error}; verified download retained for repair', flush=True)
-        return 1
-    _save_devtools_builds_root(builds)
-    pending.unlink(missing_ok=True)
-    print(f'[DEVTOOLS] ready: {builds / "Toolchains"}', flush=True)
-    _activate_selected_devtools()
-    return 0
+    return result
 
 
 def _selected_devtools_receipt() -> tuple[Path, Path, dict]:
@@ -1198,7 +1223,7 @@ def _selected_devtools_receipt() -> tuple[Path, Path, dict]:
     if receipt.is_symlink() or not receipt.is_file():
         if _setup_receipt_verifies_toolchains(builds):
             return builds, destination, {'source': 'setup', 'release': _devtools_release()}
-        raise RuntimeError('DevTools installation missing at ' + str(builds / 'Toolchains'))
+        raise RuntimeError('DevTools installation missing at ' + str(application_root() / 'Toolchains'))
     record = json.loads(receipt.read_text(encoding='utf-8'))
     if record.get('target') != 'devtools':
         raise RuntimeError('Invalid DevTools receipt: ' + str(receipt))
@@ -1209,14 +1234,14 @@ def version_devtools() -> int:
     builds, _destination, record = _selected_devtools_receipt()
     print('DevTools: ' + str(record.get('release', 'unknown')))
     print('Source: ' + str(record.get('source', 'unknown')))
-    print('Toolchains: ' + str(builds / 'Toolchains'))
+    print('Toolchains: ' + str(application_root() / 'Toolchains'))
     print('SHA-256: ' + str(record.get('artifact', {}).get('sha256', 'Setup-verified')))
     return 0
 
 
 def _media_tool_inventory(builds: Path) -> list[tuple[str, str, str]]:
     """Read-only inventory of staged developer tools, never launches a guest."""
-    tools = builds / 'Toolchains'
+    tools = application_root() / 'Toolchains'
     mac = tools / 'mac/env/bin'
     windows = tools / 'Windows/MSYS2/ucrt64/bin'
     entries = []
@@ -1255,9 +1280,9 @@ def list_devtools() -> int:
 
 
 def report_devtools() -> int:
-    """Write the explicit selected toolchain inventory into Builds/Logs."""
+    """Write the explicit selected toolchain inventory into CinterForge/Logs."""
     builds, _destination, record = _selected_devtools_receipt()
-    tools = builds / 'Toolchains'
+    tools = application_root() / 'Toolchains'
     names = ('mac/env/bin/colima', 'mac/env/bin/docker',
              'mac/env/bin/cmake', 'mac/env/bin/ninja',
              'Windows/MSYS2/usr/bin/bash.exe', 'WindowsCross')
@@ -1278,7 +1303,7 @@ def report_devtools() -> int:
         lines.append(f'| {platform_name} | {label} | `{state}` |')
     lines.append('')
     lines.append('Managed archive members: ' + str(len(record.get('files', {}))))
-    location = builds / 'Logs/CinterForgeTerminal/DevToolsReport.md'
+    location = application_root() / 'Logs/CinterForgeTerminal/DevToolsReport.md'
     if location.parent.is_symlink():
         raise RuntimeError('Unsafe toolchain report directory')
     location.parent.mkdir(parents=True, exist_ok=True)
@@ -1309,7 +1334,7 @@ def uninstall_devtools() -> int:
     if (record.get('source') != 'public' or not isinstance(files, dict) or
             not files or record.get('target') != 'devtools'):
         raise RuntimeError('No complete managed-file inventory; refusing unsafe uninstall')
-    toolchains = builds / 'Toolchains'
+    toolchains = application_root() / 'Toolchains'
     if toolchains.is_symlink():
         raise RuntimeError('Unsafe shared Toolchains redirect')
     print(f'[DEVTOOLS] Remove {len(files)} verified managed files from {toolchains}', flush=True)
@@ -1324,13 +1349,13 @@ def uninstall_devtools() -> int:
             target = destination / 'README.txt'
         elif (len(parts) >= 4 and parts[:3] == ('DevTools', 'Builds', 'Toolchains') and
               '..' not in parts and '.' not in parts and '\\' not in name):
-            target = builds.joinpath(*parts[2:])
+            target = application_root().joinpath(*parts[2:])
         else:
             raise RuntimeError('Unsafe managed member: ' + name)
         if not isinstance(sha, str) or len(sha) != 64:
             raise RuntimeError('Invalid managed SHA-256: ' + name)
         for ancestor in target.parents:
-            if ancestor == builds.parent:
+            if ancestor in (builds.parent, application_root().parent):
                 break
             if ancestor.is_symlink():
                 raise RuntimeError('Unsafe managed-file parent: ' + str(ancestor))

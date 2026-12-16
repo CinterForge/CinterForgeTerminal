@@ -69,15 +69,9 @@ def interactive_fiction_root() -> Path:
 
 
 def story_root() -> Path:
-    """One source/project authority: the workspace sibling Builds tree.
-
-    Collaborative IF Projects are build inputs, not per-Steam-install user saves.
-    Installed games are published Play closures; user progress is persisted in
-    CONV cards under the shared Cards library instead.
-    """
-    from cf.io.CinterIO import cinterforgeBuildsRootPath
-
-    return Path(cinterforgeBuildsRootPath()).resolve() / "InteractiveFiction" / "Projects"
+    """Editable Projects are outside the generated Builds tree."""
+    from runtime.CinterForgePaths import projects_root
+    return projects_root()
 
 
 def copy_installed_projects_into_builds(source: Path, destination: Path) -> list[tuple[Path, Path]]:
@@ -155,9 +149,9 @@ def migrate_legacy_projects() -> list[tuple[Path, Path]]:
     moved: list[tuple[Path, Path]] = []
     # Import the previous per-Steam-install project location without deleting
     # any source. Treat conflicts as errors instead of discarding authored data.
-    from cf.io.CinterIO import cinterforgeSteamAppInstallRootPath
+    from cf.io.CinterIO import cinterforgeApplicationRootPath
 
-    installed_root = cinterforgeSteamAppInstallRootPath()
+    installed_root = cinterforgeApplicationRootPath()
     if installed_root:
         moved.extend(copy_installed_projects_into_builds(
             Path(installed_root) / "InteractiveFiction" / "Projects", projects

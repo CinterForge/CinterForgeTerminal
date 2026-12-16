@@ -64,7 +64,10 @@ def _guest_name(kind: str) -> str:
 def _guest_host_binds(sdk: Path, kind: str, workspace: Path | None) -> list[str]:
     """All accessible Mac drives, not a sandbox/allowlist; stable startup cwd."""
     from runtime import CinterForgeRuntimeBootstrap as _CinterForgeRuntimeBootstrap
-    binds = ['--mount', 'type=bind,src=/host/mac,dst=/host/mac']
+    from runtime.CinterForgePaths import application_root
+    product = application_root(create=True)
+    binds = ['--mount', 'type=bind,src=/host/mac,dst=/host/mac',
+             '--mount', 'type=bind,src=/host/mac' + str(product) + ',dst=/run/cinterforge']
     mounts = _CinterForgeRuntimeBootstrap._CINTERFORGE_VM.mac_host_mounts()
     for _, guest in mounts[1:]:
         binds += ['--mount', 'type=bind,src=' + guest + ',dst=' + guest]
@@ -179,7 +182,7 @@ def _start_guest_locked(sdk: Path, env: dict[str, str], docker: str,
                 raise RuntimeError(str(error) + '; ' + evidence) from error
             return
         _stop_owned_guests_locked_one(docker, env, name)
-    environment = ['-e', 'MSYSTEM=UCRT64', '-e', 'CHERE_INVOKING=1',
+    environment = ['-e', 'CINTERFORGE_ROOT=/run/cinterforge', '-e', 'MSYSTEM=UCRT64', '-e', 'CHERE_INVOKING=1',
                    '-e', 'HOME=/tmp', '-e', 'TMPDIR=/tmp', '-e', 'TMP=/tmp', '-e', 'TEMP=/tmp']
     # Both loopback VNC endpoints belong to ONE persistent guest container.
     # Setup includes GUI dependencies; the two displays remain independent.
