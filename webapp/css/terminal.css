@@ -810,3 +810,42 @@ html[data-html-menus="hide"] #terminal-overlay > .terminal-titlebar { display:no
 #cinter-native-workspaces #terminal-tabs[hidden] { display: none; }
 #cinter-native-workspaces .terminal-footer { display: none; }
 html[data-cinter-desktop] [data-workspace-switcher].is-collapsed .native-session-close { display: none; }
+
+/* Browser development only: reuse the existing application menu above the
+   shared workspace switcher. Native WebViews retain their OS menus. */
+html[data-cinter-browser-debug] {
+   --cinter-browser-menu-offset: 0px;
+}
+html[data-cinter-browser-debug][data-html-menus="show"] {
+   --cinter-browser-menu-offset: var(--cinter-browser-menu-height, 30px);
+}
+#cinter-browser-menu {
+   position: fixed;
+   inset: 0 0 auto;
+   z-index: 6000;
+   min-height: 28px;
+}
+html[data-html-menus="hide"] #cinter-browser-menu { display: none; }
+html[data-cinter-browser-debug] [data-workspace-switcher][data-workspace-switcher-style="label-group"] {
+   top: calc(4px + var(--cinter-browser-menu-offset));
+}
+html[data-cinter-browser-debug] :is(#ProfileButton, #ProfileIdentity, #HelpButton) {
+   top: calc(1rem + var(--cinter-browser-menu-offset));
+}
+html[data-cinter-browser-debug] #CinterButton {
+   top: calc(.5rem + var(--cinter-browser-menu-offset));
+}
+html[data-cinter-browser-debug] #workspace[data-workspace-container] {
+   top: var(--cinter-browser-menu-offset);
+}
+html[data-cinter-browser-debug] #cinter-native-workspaces {
+   top: calc(3.5rem + var(--cinter-browser-menu-offset));
+}
+html[data-cinter-browser-debug] :is(#ThreeDContainerMaster, #ZoomifyContainerMaster) {
+   top: var(--cinter-browser-menu-offset);
+   height: calc(100dvh - var(--cinter-browser-menu-offset));
+}
+html[data-cinter-browser-debug] #HTMLTargetFrame {
+   top: calc(4rem + var(--cinter-browser-menu-offset));
+   height: calc(100dvh - 6rem - var(--cinter-browser-menu-offset));
+}

@@ -42,7 +42,8 @@ def test_registry():
 
 
 @pytest.mark.parametrize('platform', ['mac', 'win', 'linux'])
-def test_one_desktop_document(tmp_path, platform):
+@pytest.mark.parametrize('browser_debug', [False, True])
+def test_one_desktop_document(tmp_path, platform, browser_debug):
     # The actual Hugo template determines the shell's mounts. The fixture is
     # only its document boundary; no application code or runtime is replaced.
     template = (WEBAPP / 'layouts/_default/index.html').read_text()
@@ -51,7 +52,8 @@ def test_one_desktop_document(tmp_path, platform):
     (tmp_path / 'index.html').write_text('<html><head><script src="/Code/CinterForge.js"></script></head>'
         '<body id="mainBody"><div data-workspace-switcher></div><div id="workspace" '
         'data-workspace-container></div></body></html>')
-    document = DESKTOP.compose_desktop(tmp_path, REPO / 'webapp', 'test&token', platform).decode()
+    document = DESKTOP.compose_desktop(tmp_path, REPO / 'webapp', 'test&token', platform,
+                                       browser_debug=browser_debug).decode()
     assert document.count('<html') == 1 and document.count('<body') == 1
     assert document.count('data-workspace-switcher') == 1
     assert document.count('id="terminal-output"') == 1
@@ -60,6 +62,122 @@ def test_one_desktop_document(tmp_path, platform):
     assert document.index('id="workspace"') < document.index('id="cinter-native-workspaces"')
     assert 'data-cph-token="test&amp;token"' in document
     assert f'data-cinter-platform="{platform}"' in document
+    assert ('data-cinter-browser-debug="true"' in document) is browser_debug
+    assert document.count('id="code-menu-zone"') == 1
+
+
+@pytest.mark.parametrize('browser_debug', [False, True])
+def test_desktop_menu_default(tmp_path, monkeypatch, browser_debug):
+    # Exercise the actual server constructor and GET route, without probing
+    # credentials, starting a guest, binding the production port or writing
+    # outside the temporary developer root.
+    from runtime import CinterForgeHTTP as http, CinterForgeSessions as sessions
+    from runtime import CinterForgeAuthentication as auth, CinterForgeCapabilities as capabilities
+    from runtime import CinterForgeHTTPRoutes as routes
+    import runtime
+    # The map route imports a staged ServerSDK, unrelated to HTML menus.
+    monkeypatch.setattr(runtime, 'CinterForgeCraftMasterMap', SimpleNamespace(
+        serve_code_zoomify=lambda *_: False, serve_map_asset=lambda *_: False), raising=False)
+    builds = tmp_path / 'Builds'
+    builds.mkdir()
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path / 'CinterForge'))
+    monkeypatch.setenv('CINTER_TERMINAL_RUNTIME_MODE', 'developer')
+    monkeypatch.setenv('CINTER_BUILDS_ROOT', str(builds))
+    monkeypatch.setattr(sessions, 'target_platform', lambda: 'mac')
+    monkeypatch.setattr(sessions, '_runtime_logs_root', lambda _: tmp_path / 'Logs')
+    monkeypatch.setattr(auth, 'LAN_HTTP_PORT', 0)
+    monkeypatch.setattr(capabilities, 'detect', lambda: {'assets': False, 'discord': False})
+    def no_bedrock():
+        raise RuntimeError('No Bedrock fixture')
+    monkeypatch.setattr(sessions, '_load_bedrock_manager', no_bedrock)
+    server = http.CinterForgeHTTPServer(builds, browser_debug=browser_debug)
+    try:
+        class Request(routes.CinterForgeHTTPRoutes):
+            path = '/api/ui/html-menus'
+            def _local(self): return True
+            def _lan_logged_in(self): return True
+            def _authorized(self): return True
+            def _serve_artifact(self, path): return False
+            def _json(self, status, body): self.response = (status, body)
+        request = Request()
+        request.server = server
+        request.do_GET()
+        assert request.response == (200, {'show': browser_debug})
+    finally:
+        server.server_close()
+        server.log.close()
+
+
+def test_browser_debug_menu_survives_workspace_switch(tmp_path):
+    # Optional rendered-browser check using the real Terminal markup, adapter,
+    # menu catalog and CSS. The WebApp shell and backend are fixture boundaries.
+    import re
+    import shutil
+    playwright = pytest.importorskip('playwright.sync_api')
+    executable = shutil.which('chromium') or shutil.which('chromium-browser')
+    if not executable:
+        pytest.skip('Chromium not installed')
+    (tmp_path / 'index.html').write_text('''<html><head></head><body id="mainBody">
+        <div data-workspace-switcher data-workspace-switcher-style="label-group"></div>
+        <div id="workspace" data-workspace-container></div></body></html>''')
+    terminal = REPO / 'webapp'
+    catalog = json.loads((terminal / 'data/application_menus.json').read_text())
+    css = terminal / 'css/terminal.css'
+    with playwright.sync_playwright() as engine:
+        browser = engine.chromium.launch(executable_path=executable, args=['--no-sandbox'])
+        try:
+            page = browser.new_page(viewport={'width': 1200, 'height': 800})
+            # Do not execute unrelated full-stack session startup in this fixture.
+            for debug in (False, True):
+                html = DESKTOP.compose_desktop(tmp_path, terminal, 'fixture', 'mac', browser_debug=debug).decode()
+                html = re.sub(r'<script\b[^>]*>.*?</script>|<link\b[^>]*>', '', html, flags=re.S | re.I)
+                page.goto('about:blank')
+                page.set_content(html)
+                page.evaluate('catalog => { window.fetch = async () => new Response(JSON.stringify(catalog)); }', catalog)
+                page.add_style_tag(content='[data-workspace-switcher]{position:fixed;top:4px;height:48px} '
+                                           '#workspace{position:absolute;top:0;bottom:2rem}')
+                page.add_style_tag(path=css)
+                page.add_script_tag(path=terminal / 'client/CinterForgeDesktopBootstrap.js')
+                page.add_script_tag(path=terminal / 'client/CinterForgeDesktop.js')
+                page.evaluate("""() => { window.CinterForgeClientState = {
+                    $: id => document.getElementById(id), platform: 'mac',
+                    CODE_MENU_NAMES: [], titleMenus: [], nativeEvent: async () => {},
+                    api: async () => ({folders_ready: true})
+                }; }""")
+                page.add_script_tag(path=terminal / 'client/CinterForgeMenus.js')
+                page.evaluate('CinterForgeClientState.initializeApplicationMenus()')
+                menu = page.locator('#code-menu-zone')
+                assert menu.locator(':scope > details > summary').all_text_contents() == [row['name'] for row in catalog]
+                assert page.locator('#code-menu-zone').count() == 1
+                if not debug:
+                    assert page.locator('#cinter-native-workspaces #code-menu-zone').count() == 1
+                    assert page.locator('#cinter-browser-menu').count() == 0
+                    assert not menu.is_visible()
+                    continue
+                assert page.locator('#cinter-browser-menu #code-menu-zone').count() == 1
+                assert menu.is_visible()
+                page.evaluate("window.CinterMenuDispatch = action => { window.lastMenuAction = action; }")
+                for width in (1200, 480):
+                    page.set_viewport_size({'width': width, 'height': 800})
+                    page.wait_for_function("""() => document.querySelector('[data-workspace-switcher]').getBoundingClientRect().top >=
+                        document.querySelector('#cinter-browser-menu').getBoundingClientRect().bottom""")
+                    page.evaluate('CinterForgeDesktop.setVisible(false)')
+                    assert menu.is_visible()
+                    menu.locator(':scope > details > summary').first.click()
+                    panel = menu.locator(':scope > details[open] > .terminal-menu-list').first
+                    assert panel.is_visible()
+                    panel.get_by_role('button', name='Open Folder…', exact=True).click()
+                    assert page.evaluate('window.lastMenuAction') == 'code:cinterforge.openFolder'
+                    page.evaluate('CinterForgeClientState.closeApplicationMenus()')
+                    page.evaluate('CinterForgeDesktop.setVisible(true)')
+                    assert menu.is_visible()
+                page.evaluate("document.documentElement.dataset.htmlMenus = 'hide'")
+                assert not menu.is_visible()
+                page.wait_for_function("document.querySelector('[data-workspace-switcher]').getBoundingClientRect().top === 4")
+                page.evaluate("document.documentElement.dataset.htmlMenus = 'show'")
+                assert menu.is_visible()
+        finally:
+            browser.close()
 
 
 class Handler:

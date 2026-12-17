@@ -73,7 +73,8 @@ class _TerminalDocument(HTMLParser):
             self.body.append(f'&#{name};')
 
 
-def compose_desktop(site: Path, terminal: Path, token: str, platform: str) -> bytes:
+def compose_desktop(site: Path, terminal: Path, token: str, platform: str, *,
+                    browser_debug: bool = False) -> bytes:
     """Compose the actual owner artifacts, with the original session script order."""
     document = (site / 'index.html').read_text(encoding='utf-8')
     parsed = _TerminalDocument()
@@ -89,6 +90,8 @@ def compose_desktop(site: Path, terminal: Path, token: str, platform: str) -> by
     attributes = (' data-cinter-desktop="true" data-html-menus="show" data-cph-token="' +
                   html.escape(token, quote=True) + '" data-cinter-platform="' +
                   html.escape(platform, quote=True) + '"')
+    if browser_debug:
+        attributes += ' data-cinter-browser-debug="true"'
     document = document[:opening.end()-1] + attributes + document[opening.end()-1:]
     head = re.search(r'<head\b[^>]*>', document, re.I)
     bootstrap = '<script src="/client/CinterForgeDesktopBootstrap.js"></script>'
@@ -123,7 +126,8 @@ def serve_desktop(handler, path, terminal, resolve_static):
     site = desktop_site(handler.server.builds)
     if path in ('/', '/index.html'):
         try:
-            data = compose_desktop(site, terminal, handler.server.token, handler.server.system)
+            data = compose_desktop(site, terminal, handler.server.token, handler.server.system,
+                                   browser_debug=getattr(handler.server, 'browser_debug', False))
         except (OSError, ValueError, RuntimeError) as error:
             handler.server.log_event(f'Desktop shell: {error}')
             handler._json(503, {'error': str(error)})

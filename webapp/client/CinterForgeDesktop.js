@@ -6,6 +6,22 @@
     "use strict";
     if (window.CINTERFORGE_DESKTOP_HOST !== true) return;
 
+    // The external debug browser has no OS menu. Reparent the original
+    // titlebar before Terminal initializes its existing menu catalog. Keep
+    // one menu mount outside the session surface so workspace changes cannot
+    // hide it, including Code's full-workbench mode.
+    const root = document.documentElement;
+    if (root?.dataset.cinterBrowserDebug === "true") {
+        const menu = document.querySelector("#terminal-overlay > .terminal-titlebar");
+        if (!menu) throw new Error("Application menu mount missing");
+        menu.id = "cinter-browser-menu";
+        document.body.prepend(menu);
+        const measure = () => root.style.setProperty("--cinter-browser-menu-height",
+            `${menu.getBoundingClientRect().height}px`);
+        new ResizeObserver(measure).observe(menu);
+        measure();
+    }
+
     const permanent = new Set(["Terminal", "Code", "Voxel", "Converter", "Publisher"]);
     let home = null;
     let selecting = false;
