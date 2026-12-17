@@ -875,6 +875,42 @@ class CinterForgeHTTPRoutes:
                 return
         self._json(404, {'error': 'Unknown DELETE route'})
 
+    def _browser_debug_log(self):
+        from runtime.CinterForgeDesktop import native_request
+        owner = self.server
+        if not (getattr(owner, 'browser_debug', False) and native_request(self) and
+                self.headers.get('Origin') == owner.origin and self._authorized()):
+            self._json(403, {'error': 'Authenticated development browser required'})
+            return
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 8192 or self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
+                raise ValueError('Invalid diagnostic envelope')
+            event = json.loads(self.rfile.read(length))
+            if (not isinstance(event, dict) or set(event) != {'level', 'kind', 'message', 'sequence'} or
+                    event['level'] not in ('log', 'info', 'warn', 'error') or
+                    event['kind'] not in ('console', 'exception', 'rejection', 'resource', 'csp', 'fetch', 'xhr', 'startup') or
+                    not isinstance(event['message'], str) or len(event['message']) > 1800 or
+                    type(event['sequence']) is not int or not 0 < event['sequence'] <= 2**31-1):
+                raise ValueError('Invalid diagnostic event')
+        except (ValueError, TypeError, UnicodeError, KeyError):
+            self._json(400, {'error': 'Invalid browser diagnostic'})
+            return
+        with owner.browser_log_lock:
+            now = time.monotonic()
+            if now - owner.browser_log_window >= 60:
+                owner.browser_log_window = now
+                owner.browser_log_count = 0
+            owner.browser_log_count += 1
+            count = owner.browser_log_count
+        if count > 240:
+            if count == 241:
+                owner.log_event('[Browser] diagnostic rate limit reached; further events omitted for this minute')
+            self._json(429, {'error': 'Diagnostic rate limit'})
+            return
+        owner.log_event(f"[Browser {event['level'].upper()} {event['kind']} #{event['sequence']}] {event['message']}")
+        self._json(200, {'ok': True})
+
     def do_POST(self) -> None:
         from runtime import CinterForgeAuthentication as _CinterForgeAuthentication
         from runtime import CinterForgeCraftMasterMap as _CinterForgeCraftMasterMap
@@ -889,6 +925,9 @@ class CinterForgeHTTPRoutes:
         from runtime import CinterForgeSettings as _CinterForgeSettings
         from runtime import CinterForgeVMOperations as _CinterForgeVMOperations
         route = urlsplit(self.path).path
+        if route == '/api/dev/browser-log':
+            self._browser_debug_log()
+            return
         if getattr(self.server, 'browser_debug', False) and not self._lan_logged_in():
             self._json(403, {'error': 'Development browser authentication required'})
             return

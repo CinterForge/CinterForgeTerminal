@@ -307,12 +307,21 @@ def _launch_management(server):
             raise RuntimeError('Stop the existing Java Terminal session before opening CraftMaster Admin.')
     if manager.status().get('running'):
         raise RuntimeError('Stop the existing Bedrock Terminal session before opening CraftMaster Admin.')
+    debug = getattr(server, 'browser_debug', False)
     with path.open('wb') as log:
-        process = subprocess.Popen([sys.executable, '-I', '-B', str(controller),
+        process = subprocess.Popen([sys.executable, '-u', '-I', '-B', str(controller),
             '--state', str(state), '--servers', str(manager.root.parent),
             '--java-saves', str(manager._java_saves_destination())], cwd=package, env=env,
-            stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE if debug else log, stderr=subprocess.STDOUT,
             start_new_session=(os.name != 'nt'))
+    if debug:
+        def stream_management():
+            with path.open('ab') as log, process.stdout:
+                for line in iter(process.stdout.readline, b''):
+                    log.write(line)
+                    log.flush()
+                    server.log_event('[CraftMaster] ' + line.decode('utf-8', errors='replace').rstrip())
+        threading.Thread(target=stream_management, name='cinter-craftmaster-output', daemon=True).start()
     server.craftmaster_admin_process = process
     server.craftmaster_admin_log = path
     server.log_event('Starting installed CraftMaster Admin: ' + str(path))

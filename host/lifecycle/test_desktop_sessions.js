@@ -31,6 +31,10 @@ const path = require("node:path");
         { window, document: { getElementById: () => surface, activeElement: null } });
     const adapter = window.CinterForgeDesktop;
     adapter.synchronize();
+    for (const name of ["Publish", "Convert", "Voxel", "Publisher", "Converter", "Collection", "Forge", "Cinter"])
+        assert.equal(adapter.isNativeWorkspace(name), false, name + " belongs to WebApp");
+    assert.equal(adapter.isNativeWorkspace("Terminal"), true);
+    assert.equal(adapter.isNativeWorkspace("Code"), true);
     assert.deepEqual([...controls.keys()], ["Session-2", "Session-3"]);
     assert.equal(adapter.allowedSession(code), false);
     await assert.rejects(adapter.select("Code"), /not entitled/);

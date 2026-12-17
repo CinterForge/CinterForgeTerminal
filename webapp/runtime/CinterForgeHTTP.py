@@ -78,6 +78,9 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
             raise ValueError('Browser development service must be loopback-only')
         self.lan = lan
         self.browser_debug = browser_debug
+        self.browser_log_lock = threading.Lock()
+        self.browser_log_window = 0.0
+        self.browser_log_count = 0
         self.lan_id = uuid.uuid4().hex
         self.discovery = None
         self.sidecars = None  # Same owner; HTTP viewer ports + browser WS ports.
@@ -211,6 +214,14 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
         self.log_event('external capabilities: assets=' + str(self.capabilities['assets'])
                        + ' discord=' + str(self.capabilities['discord']))
         self.log_event('backend ready; platform=' + self.system + ' port=' + str(self.server_port))
+        if self.browser_debug:
+            from runtime.CinterForgeDesktop import desktop_site
+            site = desktop_site(self.builds)
+            index = site / 'index.html'
+            fingerprint = hashlib.sha256(index.read_bytes()).hexdigest() if index.is_file() else 'missing'
+            self.log_event(f'debug host=Terminal policy=Full pid={os.getpid()} builds={self.builds} '
+                           f'web_root={site} host_root={_CinterForgeSettings.ASSETS} '
+                           f'index_sha256={fingerprint} server_log={self.log.path}')
         # One guest supervisor belongs to this server owner, not to each tab
         # or remote browser. It delegates to the already-existing runtime.
         self.guest_supervisor = CinterForgeGuestSupervisor(
@@ -223,7 +234,13 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
             check_owned_guest_vnc=_CinterForgeGuestShells._check_owned_guest_vnc)
 
     def log_event(self, message: str) -> None:
+        if self.browser_debug:
+            from runtime.CinterForgeLogging import redact_debug_message
+            message = redact_debug_message(message, (self.token, self.native_cookie,
+                self.native_grant, self.cli_token, self.lan_cookie))
         self.log.append(message)
+        if self.browser_debug:
+            print(time.strftime('%Y-%m-%dT%H:%M:%S') + ' [Terminal] ' + message, flush=True)
 
     def serve_forever(self, poll_interval: float = 0.5) -> None:
         self._http_serving.set()

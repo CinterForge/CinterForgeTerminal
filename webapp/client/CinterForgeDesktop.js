@@ -22,7 +22,7 @@
         measure();
     }
 
-    const permanent = new Set(["Terminal", "Code", "Voxel", "Converter", "Publisher"]);
+    const permanent = new Set(["Terminal", "Code"]);
     let home = null;
     let selecting = false;
     let lastActive = null;
@@ -114,8 +114,6 @@
                 if (home) await owner.activateTab(home);
             } else if (name === "Code") {
                 await window.CinterTerminalNewTab("code");
-            } else if (permanent.has(name)) {
-                throw new Error(name + " is not yet connected to the desktop session owner");
             } else {
                 const tab = lookup(name);
                 if (!tab || !allowedSession(tab)) throw new Error("Session is not available: " + name);

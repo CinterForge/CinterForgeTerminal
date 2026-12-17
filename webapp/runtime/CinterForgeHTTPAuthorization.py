@@ -201,7 +201,7 @@ class CinterForgeHTTPAuthorization:
                 "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'" + script_eval + "; "
                 "worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
                 "img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: data:; "
-                "connect-src 'self' data: blob: ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330; "
+                "connect-src 'self' data: blob: ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330 https://candlewood.ucreg.io https://cinterforge.ucreg.io; "
                 "object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
         else:
             self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; " + images + "connect-src 'self' ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330; object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
@@ -389,7 +389,7 @@ class CinterForgeHTTPAuthorization:
         # Log useful errors/terminal lifecycle without recording private bodies,
         # bearer tokens, query strings or every Server tab poll.
         route = urlsplit(self.path).path
-        if route.startswith('/code/preview/') or route in ('/api/server/log', '/api/terminal/poll'):
+        if route.startswith('/code/preview/') or route in ('/api/server/log', '/api/terminal/poll', '/api/dev/browser-log'):
             return
         status = str(args[1]) if len(args) > 1 else ''
         if status.startswith(('4', '5')) or route in ('/api/terminal/open', '/api/terminal/close'):

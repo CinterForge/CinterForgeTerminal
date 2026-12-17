@@ -2426,7 +2426,11 @@ def test_dev_build_only_invokes_xcode(tmp_path, monkeypatch):
     binary = builds / dev.APP / 'Contents/MacOS/CinterForgeTerminal'
     commands = []
     monkeypatch.setattr(dev, 'require_dev_prerequisites', lambda *args, **kwargs: None)
+    managed = tmp_path / 'managed/bin/python3'
+    build_env = {'SSL_CERT_FILE': str(tmp_path / 'managed/ssl/cacert.pem')}
+    monkeypatch.setattr(dev, 'managed_build_environment', lambda *_: (managed, build_env))
     def xcode(cwd, *args, **kwargs):
+        assert kwargs['env'] == build_env
         commands.append(args)
         binary.parent.mkdir(parents=True)
         binary.write_text('fixture')
@@ -2439,6 +2443,45 @@ def test_dev_build_only_invokes_xcode(tmp_path, monkeypatch):
     assert len(commands) == 1
     assert commands[0][0] == '/usr/bin/xcodebuild'
     assert commands[0][-1] == 'build'
+    assert 'CINTER_DEV_PYTHON=' + str(managed) in commands[0]
+
+
+@pytest.mark.parametrize('mode', ['relocated', 'explicit', 'missing'])
+def test_dev_managed_python_and_tls_bundle(tmp_path, monkeypatch, mode):
+    from host.lifecycle import development as dev
+    native = tmp_path / 'Application Support/CinterForge'
+    prefix = native / 'Toolchains/mac/env'
+    python = prefix / 'bin/python3'
+    python.parent.mkdir(parents=True)
+    python.touch()
+    python.chmod(0o755)
+    ca = prefix / 'ssl/cacert.pem'
+    if mode == 'explicit':
+        ca = tmp_path / 'private-ca.pem'
+    if mode != 'missing':
+        ca.parent.mkdir(parents=True, exist_ok=True)
+        ca.write_text('fixture CA')
+    parent = {'PATH': '/personal/bin:/usr/bin', 'PYTHONHOME': '/personal',
+              'PYTHONPATH': '/personal/lib', 'VIRTUAL_ENV': '/personal/venv'}
+    if mode == 'explicit':
+        parent['SSL_CERT_FILE'] = str(ca)
+    probes = []
+    def probe(args, *, env, check):
+        assert args[:3] == [str(python), '-I', '-B']
+        assert check and env['SSL_CERT_FILE'] == str(ca)
+        assert env['PATH'].split(os.pathsep)[0] == str(python.parent)
+        assert not {'PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'} & env.keys()
+        probes.append(args)
+    monkeypatch.setattr(dev.subprocess, 'run', probe)
+    if mode == 'missing':
+        with pytest.raises(RuntimeError, match='CA bundle is missing'):
+            dev.managed_build_environment(native, parent)
+        assert not probes
+    else:
+        executable, env = dev.managed_build_environment(native, parent)
+        assert executable == python and env['SSL_CERT_FILE'] == str(ca)
+        assert len(probes) == 1
+    assert parent['PYTHONHOME'] == '/personal'
 
 
 def test_dev_native_owner_environment_isolates_xcode_search_paths(tmp_path, monkeypatch):
@@ -2699,6 +2742,78 @@ def test_debug_browser_requires_private_session(tmp_path, monkeypatch):
     assert not _is_authorized(owner, headers, '192.168.1.2', TERMINAL_PORT)
     assert not _viewer_authorized(owner, {}, '127.0.0.1')
     assert _viewer_authorized(owner, {'Cookie': 'cinter_native=private-cookie'}, '127.0.0.1')
+
+
+@pytest.mark.parametrize('scenario,expected', [
+    ('valid', 200), ('production', 403), ('no_cookie', 403),
+    ('no_token', 403), ('no_origin', 403), ('foreign_origin', 403),
+    ('remote_peer', 403), ('wrong_type', 400), ('oversize', 400),
+    ('invalid_event', 400), ('rate_limit', 429),
+])
+def test_browser_diagnostic_authorization(monkeypatch, scenario, expected):
+    import threading
+    import time
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.CinterForgeHTTPAuthorization import CinterForgeHTTPAuthorization
+    from runtime.CinterForgeHTTPRoutes import CinterForgeHTTPRoutes
+    events = []
+    owner = SimpleNamespace(browser_debug=scenario != 'production', lan=False,
+        server_port=20300, origin='http://127.0.0.1:20300', native_cookie='native-cookie',
+        token='api-token', cli_token='cli-token', log_event=events.append,
+        browser_log_lock=threading.Lock(), browser_log_window=time.monotonic(),
+        browser_log_count=240 if scenario == 'rate_limit' else 0)
+    class Request(CinterForgeHTTPRoutes, CinterForgeHTTPAuthorization):
+        server = owner
+        client_address = ('192.168.1.2' if scenario == 'remote_peer' else '127.0.0.1', 0)
+        def _json(self, status, body):
+            self.response = (status, body)
+    request = Request()
+    event = {'level': 'error', 'kind': 'exception', 'message': 'safe test exception', 'sequence': 1}
+    if scenario == 'invalid_event':
+        event['sequence'] = True
+    raw = json.dumps(event).encode()
+    request.rfile = io.BytesIO(raw)
+    request.headers = {'Host': '127.0.0.1:20300', 'Origin': owner.origin,
+        'Cookie': 'cinter_native=native-cookie', 'X-CPH-Token': owner.token,
+        'Content-Type': 'application/json', 'Content-Length': str(len(raw))}
+    for case, header in [('no_cookie', 'Cookie'), ('no_token', 'X-CPH-Token'), ('no_origin', 'Origin')]:
+        if scenario == case:
+            del request.headers[header]
+    if scenario == 'foreign_origin':
+        request.headers['Origin'] = 'https://foreign.example'
+    if scenario == 'wrong_type':
+        request.headers['Content-Type'] = 'text/plain'
+    if scenario == 'oversize':
+        request.headers['Content-Length'] = '8193'
+    request._browser_debug_log()
+    assert request.response[0] == expected
+    assert sum('safe test exception' in line for line in events) == (1 if expected == 200 else 0)
+
+
+def test_debug_log_redacts_and_mirrors(monkeypatch, tmp_path, capsys):
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.CinterForgeHTTP import CinterForgeHTTPServer
+    from runtime.CinterForgeLogging import CinterForgeRuntimeLog
+    log = CinterForgeRuntimeLog(tmp_path)
+    owner = SimpleNamespace(browser_debug=True, token='private-value', native_cookie='native-cookie',
+        native_grant='grant-value', cli_token='cli-value', lan_cookie='lan-value', log=log)
+    try:
+        CinterForgeHTTPServer.log_event(owner, 'failed http://127.0.0.1/a?key=hidden data:abc private-value')
+        CinterForgeHTTPServer.log_event(owner, 'password=do-not-print')
+        console = capsys.readouterr().out
+        disk = log.path.read_text()
+        for output in (console, disk):
+            assert 'failed http://127.0.0.1/a?[query omitted]' in output
+            assert '[data/blob URL omitted]' in output
+            assert '[sensitive diagnostic omitted]' in output
+            for secret in ('hidden', 'data:abc', 'private-value', 'do-not-print'):
+                assert secret not in output
+        owner.browser_debug = False
+        CinterForgeHTTPServer.log_event(owner, 'installed log')
+        assert capsys.readouterr().out == ''
+        assert 'installed log' in log.path.read_text()
+    finally:
+        log.close()
 
 
 @pytest.mark.parametrize('method,route', [

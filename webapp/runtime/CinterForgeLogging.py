@@ -19,9 +19,28 @@ from __future__ import annotations
 from collections import deque
 from pathlib import Path
 import os
+import re
 import secrets
 import threading
 import time
+
+def redact_debug_message(message, private_values=()):
+    """Bound diagnostics and remove known credentials, query strings and payloads.
+
+    Browser instrumentation sends metadata, not request bodies or objects.
+    Treat text as untrusted; omit sensitive-content messages rather than serialize them.
+    """
+    value = str(message)
+    for secret in private_values:
+        if secret:
+            value = value.replace(secret, '[redacted]')
+    if re.search(r'(?i)\b(?:authorization|bearer|cookie|password|passwd|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|secret|prompt|conversation|card contents)\b', value):
+        return '[sensitive diagnostic omitted]'
+    value = re.sub(r'(?i)(?:data:|blob:)[^\s<>"\']+', '[data/blob URL omitted]', value)
+    value = re.sub(r'([^\s<>"\'?]+)\?[^\s<>"\']*', r'\1?[query omitted]', value)
+    value = re.sub(r'[\x00-\x1f\x7f]', ' ', value)
+    return value[:1800]
+
 
 class CinterForgeRuntimeLog:
     """Thread-safe, bounded live Server tab with a persistent session log."""

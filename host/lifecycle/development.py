@@ -357,6 +357,45 @@ def environment_current(archive, server, profile):
         return False
 
 
+def managed_build_environment(native_root, parent):
+    """Bind developer Build to the installed Python and relocated CA bundle.
+
+    Conda/OpenSSL may retain its producer's compiled-in CA path after the
+    toolchain is copied to another Mac. Use the installed bundle explicitly;
+    honor a caller-supplied CA file for environments with private trust roots.
+    Check the trust store locally, not with a network request on every Build.
+    """
+    prefix = Path(native_root) / 'Toolchains/mac/env'
+    python = prefix / 'bin/python3'
+    if not python.is_file() or not os.access(python, os.X_OK):
+        raise RuntimeError(f'Managed developer Python is missing: {python}')
+    env = dict(parent)
+    for name in ('PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'):
+        env.pop(name, None)
+    env['PATH'] = str(prefix / 'bin') + os.pathsep + env.get('PATH', '')
+    supplied = env.get('SSL_CERT_FILE')
+    if supplied:
+        ca = Path(supplied).expanduser().resolve()
+    else:
+        candidates = (prefix / 'ssl/cacert.pem', prefix / 'ssl/cert.pem',
+                      prefix / 'lib/python3.11/site-packages/certifi/cacert.pem')
+        ca = next((p.resolve() for p in candidates if p.is_file()
+                   and p.resolve().is_relative_to(prefix.resolve())), None)
+        if ca is None:
+            raise RuntimeError(f'Managed DevTools CA bundle is missing under {prefix}; '
+                               'repair the native Mac DevTools component before building')
+    if not ca.is_file():
+        raise RuntimeError(f'Developer TLS certificate bundle is missing: {ca}')
+    env['SSL_CERT_FILE'] = str(ca)
+    subprocess.run([str(python), '-I', '-B', '-c',
+                    'import os, ssl; c=ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"]); '
+                    'assert c.cert_store_stats()["x509_ca"] > 0, "Empty CA trust store"'],
+                   env=env, check=True)
+    report(f'Managed Build Python: {python}')
+    report(f'Developer TLS CA bundle: {ca}')
+    return python, env
+
+
 def native_owner_environment(parent):
     """Keep Xcode target-specific search paths out of independent producers.
 
@@ -503,8 +542,10 @@ def assemble(repo, builds, destination):
                CINTERFORGE_SETUP_DISABLE_UPLOADS='1')
     env.pop('CINTER_MAC_SIGN_IDENTITY', None)
     env.pop('CINTER_MAC_NOTARY_PROFILE', None)
+    _, env = managed_build_environment(native_root, env)
+    # In-process owner helpers use urllib too; this affects only the build process.
+    os.environ['SSL_CERT_FILE'] = env['SSL_CERT_FILE']
     mac_bin = native_root / 'Toolchains/mac/env/bin'
-    env['PATH'] = str(mac_bin) + os.pathsep + env.get('PATH', '')
     def owner(root, *args, entry='Cinter'):
         run(root, root / entry, *args, env=env)
     def phases(root, target, *steps, entry='Cinter'):
@@ -739,11 +780,13 @@ def command(repo, builds, argv):
         raise RuntimeError('Development application Build/Run/Debug requires macOS')
     if argv[0] == 'build':
         require_dev_prerequisites(repo, builds, allow_install=True)
+        from webapp.runtime.CinterForgePaths import application_root
+        python, build_env = managed_build_environment(application_root(), os.environ)
         run(repo, '/usr/bin/xcodebuild', '-project', repo / 'app/CinterForgeTerminal.xcodeproj',
             '-scheme', 'CinterForge Terminal', '-configuration', 'Debug',
             '-destination', 'platform=macOS,arch=arm64',
             'CONFIGURATION_BUILD_DIR=' + str(builds / APP.parent),
-            'CINTER_DEV_PYTHON=' + sys.executable, 'build')
+            'CINTER_DEV_PYTHON=' + str(python), 'build', env=build_env)
         if not (builds / APP / 'Contents/MacOS/CinterForgeTerminal').is_file():
             raise RuntimeError('Xcode did not produce the development application')
         stage_development_app(builds, builds / APP)
