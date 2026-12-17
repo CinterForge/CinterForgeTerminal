@@ -441,7 +441,18 @@ html:not([data-cinter-desktop]) a,
    z-index: 6
 }
 
-.computer-view iframe[hidden] {
+.computer-view #codeoss-frame {
+   position: absolute;
+   inset: 0;
+   display: block;
+   width: 100%;
+   height: 100%;
+   min-width: 0;
+   min-height: 0;
+}
+
+.computer-view iframe[hidden],
+.computer-view #codeoss-frame[hidden] {
    display: none;
 }
 

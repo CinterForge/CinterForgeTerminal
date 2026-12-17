@@ -86,6 +86,9 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
         self.sidecars = None  # Same owner; HTTP viewer ports + browser WS ports.
         self.card_service = None
         self.card_service_lock = threading.Lock()
+        self.converter_service_lock = threading.Lock()
+        self.converter_service = None
+        self.converter_service_error = None
         self.builds = builds
         self.mutable_builds = _CinterForgeSessions._terminal_mutable_root(builds)
         self.system = _CinterForgeSessions.target_platform()
@@ -287,6 +290,16 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
                 finally:
                     self.card_service = None
         try:
+            with self.converter_service_lock:
+                if self.converter_service is not None:
+                    try:
+                        self.converter_service.stop()
+                    except Exception as error:
+                        self.log_event(f'Converter shutdown failed: {error}')
+                        if card_error is None:
+                            card_error = error
+                    finally:
+                        self.converter_service = None
             if self.discovery is not None:
                 self.discovery.close()
             for item in list(self.sessions.values()):

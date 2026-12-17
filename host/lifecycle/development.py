@@ -374,6 +374,7 @@ def managed_build_environment(native_root, parent):
         env.pop(name, None)
     env['PATH'] = str(prefix / 'bin') + os.pathsep + env.get('PATH', '')
     supplied = env.get('SSL_CERT_FILE')
+    managed = not supplied or supplied == env.get('CINTERFORGE_MANAGED_CA_FILE')
     if supplied:
         ca = Path(supplied).expanduser().resolve()
     else:
@@ -387,6 +388,10 @@ def managed_build_environment(native_root, parent):
     if not ca.is_file():
         raise RuntimeError(f'Developer TLS certificate bundle is missing: {ca}')
     env['SSL_CERT_FILE'] = str(ca)
+    if managed:
+        env['CINTERFORGE_MANAGED_CA_FILE'] = str(ca)
+    else:
+        env.pop('CINTERFORGE_MANAGED_CA_FILE', None)
     subprocess.run([str(python), '-I', '-B', '-c',
                     'import os, ssl; c=ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"]); '
                     'assert c.cert_store_stats()["x509_ca"] > 0, "Empty CA trust store"'],

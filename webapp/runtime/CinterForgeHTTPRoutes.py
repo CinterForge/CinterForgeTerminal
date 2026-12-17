@@ -246,6 +246,9 @@ class CinterForgeHTTPRoutes:
             except (OSError, ValueError, RuntimeError) as error:
                 self._json(500, {'error': str(error)})
             return
+        from runtime.CinterForgeDesktop import proxy_development_converter
+        if proxy_development_converter(self, 'GET'):
+            return
         if proxy_card_service(self, 'GET'):
             return
         if path in ('/', '/index.html') and serve_desktop(self, path, _CinterForgeSettings.ASSETS, _webapp_static_file):
@@ -931,7 +934,9 @@ class CinterForgeHTTPRoutes:
         if getattr(self.server, 'browser_debug', False) and not self._lan_logged_in():
             self._json(403, {'error': 'Development browser authentication required'})
             return
-        from runtime.CinterForgeDesktop import proxy_card_service
+        from runtime.CinterForgeDesktop import proxy_card_service, proxy_development_converter
+        if proxy_development_converter(self, 'POST'):
+            return
         if proxy_card_service(self, 'POST'):
             return
         from runtime.CinterForgePreview import serve_site_talk

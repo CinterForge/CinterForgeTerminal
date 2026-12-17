@@ -171,6 +171,31 @@ def test_browser_debug_menu_survives_workspace_switch(tmp_path):
                     page.evaluate('CinterForgeClientState.closeApplicationMenus()')
                     page.evaluate('CinterForgeDesktop.setVisible(true)')
                     assert menu.is_visible()
+                # Exercise actual native Code mount geometry at both widths.
+                # The editor content is a fixture; this tests its enclosing iframe.
+                page.evaluate("""() => {
+                    document.getElementById('terminal-screen').hidden = true;
+                    document.getElementById('terminal-keys').hidden = true;
+                    const view = document.getElementById('computer-view');
+                    view.hidden = false;
+                    document.getElementById('computer-frame').hidden = true;
+                    const frame = document.createElement('iframe');
+                    frame.id = 'codeoss-frame';
+                    frame.srcdoc = '<html><body style="margin:0">Code layout fixture</body></html>';
+                    view.appendChild(frame);
+                }""")
+                for width in (1200, 480):
+                    page.set_viewport_size({'width': width, 'height': 800})
+                    page.wait_for_function("""() => {
+                        const a = document.getElementById('computer-view').getBoundingClientRect();
+                        const b = document.getElementById('codeoss-frame').getBoundingClientRect();
+                        return a.width > 0 && a.height > 0 && Math.abs(a.width-b.width) < 1 &&
+                            Math.abs(a.height-b.height) < 1 && Math.abs(a.top-b.top) < 1 && Math.abs(a.left-b.left) < 1;
+                    }""")
+                page.evaluate("CinterForgeDesktop.setVisible(false)")
+                assert not page.locator('#codeoss-frame').is_visible()
+                page.evaluate("CinterForgeDesktop.setVisible(true)")
+                assert page.locator('#codeoss-frame').is_visible()
                 page.evaluate("document.documentElement.dataset.htmlMenus = 'hide'")
                 assert not menu.is_visible()
                 page.wait_for_function("document.querySelector('[data-workspace-switcher]').getBoundingClientRect().top === 4")
@@ -2480,6 +2505,7 @@ def test_dev_managed_python_and_tls_bundle(tmp_path, monkeypatch, mode):
     else:
         executable, env = dev.managed_build_environment(native, parent)
         assert executable == python and env['SSL_CERT_FILE'] == str(ca)
+        assert env.get('CINTERFORGE_MANAGED_CA_FILE') == (str(ca) if mode == 'relocated' else None)
         assert len(probes) == 1
     assert parent['PYTHONHOME'] == '/personal'
 
@@ -2876,3 +2902,64 @@ def test_native_collection_asset_owner(tmp_path, monkeypatch):
     outside.write_bytes(b'private')
     (card.parent / 'linked.jpg').symlink_to(outside)
     assert native_collection_asset_path(native, 'Catalog/Packs/linked.jpg') is None
+
+
+def test_development_converter_real_owner_http(tmp_path, monkeypatch):
+    """Real staged Python HTTP service; a synthetic CLI verifies transport only."""
+    import shutil
+    import threading
+    import urllib.request
+    import urllib.error
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    converter = REPO.parent / 'CinterForgeConverter'
+    builds = tmp_path / 'Builds'
+    product = builds / 'CreativeSuite/Built/cfconverter/web/2026'
+    (product / 'frontend').mkdir(parents=True)
+    (product / 'frontend/index.html').write_text('fixture')
+    for name in ('ConverterLocalServer.py', 'ConverterAPI.py'):
+        shutil.copy2(converter / name, product / name)
+    executable = builds / 'CreativeSuite/Built/cfconverter/mac/2026/Output/Converter'
+    executable.parent.mkdir(parents=True)
+    executable.write_text('#!/bin/sh\necho \'{"formats":[],"counts":{},"errors":{}}\'\n')
+    executable.chmod(0o755)
+    owner = SimpleNamespace(builds=builds, browser_debug=True, server_port=20300,
+        converter_service_lock=threading.Lock(), converter_service=None,
+        converter_service_error=None, _stopping=False, log_event=lambda _: None)
+    class Request:
+        server = owner
+        headers = {'Host': '127.0.0.1:20300'}
+        authenticated = True
+        def _native_if_display(self):
+            return self.authenticated
+        def _json(self, code, body):
+            self.response = code, body
+        def _send(self, code, body, content_type):
+            assert content_type.startswith('application/json')
+            self.response = code, json.loads(body)
+    request = Request()
+    try:
+        request.path = DESKTOP.CONVERTER_API + '/health'
+        request.authenticated = False
+        assert DESKTOP.proxy_development_converter(request, 'GET') and request.response[0] == 403
+        assert owner.converter_service is None
+        request.authenticated = True
+        assert DESKTOP.proxy_development_converter(request, 'GET')
+        assert request.response[0] == 200 and request.response[1]['converter'] is True
+        service = owner.converter_service
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(f'http://127.0.0.1:{service.port}' + request.path)
+        assert caught.value.code == 403
+        request.path = DESKTOP.CONVERTER_API + '/formats'
+        assert DESKTOP.proxy_development_converter(request, 'GET')
+        assert request.response == (200, {'formats': [], 'counts': {}, 'errors': {}})
+        assert owner.converter_service is service
+        assert DESKTOP.proxy_development_converter(request, 'POST') and request.response[0] == 403
+        request.path = DESKTOP.CONVERTER_API + '/jobs'
+        assert DESKTOP.proxy_development_converter(request, 'GET') and request.response[0] == 403
+        request.path = DESKTOP.CONVERTER_API + '/health'
+        owner.browser_debug = False
+        assert DESKTOP.proxy_development_converter(request, 'GET') and request.response[0] == 403
+    finally:
+        if owner.converter_service:
+            owner.converter_service.stop()
+            assert owner.converter_service.process.poll() == 0

@@ -7,13 +7,18 @@ No public/LAN page receives the native Card service credential or private UI.
 from __future__ import annotations
 
 import html
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException
+from concurrent.futures import Future, TimeoutError
 from html.parser import HTMLParser
 import json
 import mimetypes
 import os
 from pathlib import Path
 import re
+import secrets
+import subprocess
+import sys
+import threading
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 SITE = Path('WebApps/CinterForgeWebApp/2026/websites/dev')
@@ -146,6 +151,133 @@ def serve_desktop(handler, path, terminal, resolve_static):
                   desktop_shell=file.suffix.lower() == '.html')
     return True
 
+
+
+CONVERTER_API = '/creative-suite/media-encoder/api'
+
+
+class DevelopmentConverter:
+    """The staged Converter owner, with an ephemeral authenticated loopback port.
+
+    No public listener, source imports, or user-selected process/URL. This
+    read-only integration does not enable conversion jobs or Pack mutations.
+    """
+    def __init__(self, owner):
+        builds = owner.builds.resolve(strict=True)
+        product = builds / 'CreativeSuite/Built/cfconverter/web/2026'
+        script = product / 'ConverterLocalServer.py'
+        frontend = product / 'frontend'
+        executable = builds / 'CreativeSuite/Built/cfconverter/mac/2026/Output/Converter'
+        for path in (script, frontend / 'index.html', executable):
+            if not path.is_file() or not path.resolve().is_relative_to(builds):
+                raise FileNotFoundError(f'Missing staged Converter input: {path}')
+        if not os.access(executable, os.X_OK):
+            raise PermissionError(f'Converter is not executable: {executable}')
+        from runtime.CinterForgePaths import application_root
+        env = dict(os.environ, PYTHONNOUSERSITE='1', PYTHONDONTWRITEBYTECODE='1')
+        for name in ('PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'):
+            env.pop(name, None)
+        env['PATH'] = str(application_root() / 'Toolchains/mac/env/bin') + os.pathsep + env.get('PATH', '')
+        self.grant = secrets.token_urlsafe(36)
+        self.ready = Future()
+        self.process = subprocess.Popen([sys.executable, '-u', str(script),
+            '--frontend', str(frontend), '--builds', str(builds), '--cli', str(executable),
+            '--port', '0', '--owner-stdin'], cwd=product, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding='utf-8', errors='replace', bufsize=1)
+        self.reader = threading.Thread(target=self._read, args=(owner.log_event,), daemon=True)
+        self.reader.start()
+        try:
+            self.process.stdin.write(self.grant + '\n')
+            self.process.stdin.flush()
+            self.port = self.ready.result(timeout=15)
+            if self.process.poll() is not None:
+                raise RuntimeError('Converter owner exited during startup')
+        except BaseException:
+            self.stop()
+            raise
+
+    def _read(self, log):
+        for line in self.process.stdout:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                record = None
+            if not self.ready.done() and isinstance(record, dict) and 'converter_url' in record:
+                port = record.get('port')
+                if type(port) is int and 0 < port < 65536 and record['converter_url'] == f'http://127.0.0.1:{port}/':
+                    self.ready.set_result(port)
+                else:
+                    self.ready.set_exception(RuntimeError('Invalid Converter owner readiness address'))
+            else:
+                # The HTTP owner already records request status; avoid logging query strings.
+                if not re.search(r'"(?:GET|HEAD|POST) ', line):
+                    log('[Converter] ' + line.rstrip().replace(self.grant, '[redacted]')[:1800])
+        if not self.ready.done():
+            self.ready.set_exception(RuntimeError('Converter owner exited before readiness'))
+
+    def stop(self):
+        self.process.stdin.close()
+        try:
+            self.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+            raise RuntimeError('Converter owner did not stop after its ownership pipe closed')
+        finally:
+            self.reader.join(timeout=2)
+            if not self.reader.is_alive():
+                self.process.stdout.close()
+
+    def request(self, method, route):
+        if self.process.poll() is not None:
+            raise RuntimeError('Converter owner exited; restart debug dev')
+        connection = HTTPConnection('127.0.0.1', self.port, timeout=30)
+        try:
+            connection.request(method, route, headers={'X-Cinter-Converter-Owner': self.grant})
+            response = connection.getresponse()
+            body = response.read(4 * 1024 * 1024 + 1)
+            if len(body) > 4 * 1024 * 1024:
+                raise RuntimeError('Converter inventory exceeds response limit')
+            return response.status, response.getheader('Content-Type', 'application/json'), body
+        finally:
+            connection.close()
+
+
+def proxy_development_converter(handler, method):
+    route = urlsplit(handler.path)
+    if route.path != CONVERTER_API and not route.path.startswith(CONVERTER_API + '/'):
+        return False
+    owner = handler.server
+    if not getattr(owner, 'browser_debug', False) or not native_request(handler):
+        handler._json(403, {'error': 'Converter requires authenticated browser development mode'})
+        return True
+    if method != 'GET' or route.path not in (CONVERTER_API + '/health', CONVERTER_API + '/formats') or route.query:
+        handler._json(403, {'error': 'Only Converter health and format inventory are connected in Terminal Dev mode'})
+        return True
+    try:
+        with owner.converter_service_lock:
+            if owner._stopping:
+                raise RuntimeError('Terminal is stopping')
+            if owner.converter_service is None:
+                if owner.converter_service_error:
+                    raise RuntimeError(owner.converter_service_error)
+                try:
+                    owner.converter_service = DevelopmentConverter(owner)
+                    owner.log_event(f'Converter owner ready on private loopback port {owner.converter_service.port}')
+                except (OSError, RuntimeError, ValueError, TimeoutError) as error:
+                    owner.converter_service_error = str(error) or 'Converter owner readiness timed out'
+                    raise RuntimeError(owner.converter_service_error) from error
+            service = owner.converter_service
+        status, content_type, body = service.request(method, route.path)
+        # Only the two JSON read endpoints are exposed here. Do not relay redirects.
+        if not content_type.startswith('application/json') or 300 <= status < 400:
+            raise RuntimeError('Unexpected Converter owner response')
+        handler._send(status, body, content_type)
+    except (OSError, RuntimeError, ValueError, HTTPException) as error:
+        owner.log_event(f'Converter request {route.path}: {error}')
+        handler._json(503, {'error': str(error)})
+    return True
 
 def desktop_project_catalog(owner):
     """Expose native project identities, not filesystem paths or VM titles."""
