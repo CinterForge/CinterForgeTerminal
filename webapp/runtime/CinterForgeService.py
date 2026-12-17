@@ -162,14 +162,18 @@ def handle(method: str, params: dict) -> dict:
         # Opening a second native window should reuse the running local Host,
         # rather than trying to bind a second listener to the reserved port.
         guest_http = os.environ.get('CINTER_GUEST_APP_HTTP') == '1'
-        existing = None if guest_http else _CinterForgeAuthentication._existing_lan_owner(builds)
+        browser_debug = params.get('browser_debug') is True
+        if browser_debug and (guest_http or os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'developer'):
+            raise ValueError('Browser debug requires explicit local development mode')
+        existing = None if guest_http or browser_debug else _CinterForgeAuthentication._existing_lan_owner(builds)
         if existing is not None:
             return {'url': f'http://127.0.0.1:{_CinterForgeAuthentication.LAN_HTTP_PORT}/',
                     'native_grant': existing['native_grant'], 'attached': True}
         try:
-            _server = _CinterForgeHTTP.CinterForgeHTTPServer(builds, lan=not guest_http)
+            _server = (_CinterForgeHTTP.CinterForgeHTTPServer(builds, browser_debug=True)
+                       if browser_debug else _CinterForgeHTTP.CinterForgeHTTPServer(builds, lan=not guest_http))
         except OSError as error:
-            if guest_http or getattr(error, 'errno', None) not in (48, 98, 10048):
+            if browser_debug or guest_http or getattr(error, 'errno', None) not in (48, 98, 10048):
                 raise
             # On abrupt native/Xcode exit a previous worker can survive past
             # the old four-second grace period. Ask only an authenticated,
@@ -216,11 +220,21 @@ def handle(method: str, params: dict) -> dict:
                 if steam is not None:
                     os.environ['CINTERFORGE_ROOT'] = str(steam)
             os.environ['CINTER_CODE_WORKSPACE'] = str(Path(_server.code_workspace.details()['cwd']))
+            if browser_debug or (not guest_http and os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'installed'):
+                from runtime.CinterForgeDesktop import card_service_launch_contract
+                from runtime.CinterForgeCardService import CinterForgeCardService
+                from runtime.CinterForgePaths import repair_application_from_bundle
+                interpreter, entrypoint = card_service_launch_contract(_server)
+                _server.card_service = CinterForgeCardService.launch(
+                    builds, interpreter, entrypoint, writable, log=_server.log_event)
+                if not browser_debug:
+                    repair_application_from_bundle(builds, log=_server.log_event)
             if not guest_http:
                 from runtime.CinterForgeWebSockets import CinterForgeSidecarPorts
                 _server.sidecars = CinterForgeSidecarPorts(_server)
                 _server.sidecars.start()
-                _CinterForgeAuthentication._write_lan_owner(_server)
+                if not browser_debug:
+                    _CinterForgeAuthentication._write_lan_owner(_server)
             _server_thread = threading.Thread(target=_server.serve_forever, name='cinter-http', daemon=True)
             _server_thread.start()
             # DevTools are optional: merely opening the Terminal never boots
@@ -244,7 +258,8 @@ def handle(method: str, params: dict) -> dict:
             if owner._stopping:
                 raise RuntimeError('Terminal is stopping')
             if owner.card_service is not None:
-                raise RuntimeError('CinterCore already started')
+                owner.card_service.check_running()
+                return {'ready': True, 'port': CinterForgeCardService.PORT}
             owner.card_service = CinterForgeCardService.launch(
                 owner.builds, params['interpreter'], params['entrypoint'],
                 owner.mutable_builds, log=owner.log_event)
@@ -287,6 +302,47 @@ def handle(method: str, params: dict) -> dict:
             closing.stop()
         return {'stopped': True}
     raise ValueError(f'Unsupported CinterForgeTerminal host method: {method}')
+
+
+def debug_browser_main(argv: list[str] | None = None) -> int:
+    """Run the real local development HTTP owner with the OS browser as client."""
+    import argparse
+    from urllib.parse import urlencode
+
+    parser = argparse.ArgumentParser(description='CinterForge Terminal browser development')
+    parser.add_argument('--builds', required=True, type=Path)
+    args = parser.parse_args(argv)
+    builds = args.builds.resolve(strict=True)
+    if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'developer':
+        raise RuntimeError('Use ./Cinter debug dev from the source checkout')
+    stopped = threading.Event()
+    def request_stop(_signum, _frame):
+        stopped.set()
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, request_stop)
+    started = False
+    try:
+        reply = handle('start', {'builds': str(builds), 'browser_debug': True})
+        started = True
+        if reply.get('attached'):
+            raise RuntimeError('Close the existing Terminal before browser debugging')
+        if stopped.is_set():
+            return 0
+        url = reply['url']
+        # Pass the private launcher grant directly to the browser, never log it.
+        result = subprocess.run(['/usr/bin/open', url + '_native_open?' +
+                                 urlencode({'key': reply['native_grant']})],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode:
+            raise RuntimeError(f'Cannot open development browser (exit {result.returncode})')
+        print(f'[DEV] Browser development service ready: {url} (Ctrl-C to stop)', flush=True)
+        while not stopped.wait(0.5):
+            if not handle('service_health', {}).get('alive'):
+                raise RuntimeError('Development HTTP service stopped unexpectedly')
+    finally:
+        if started:
+            handle('stop', {})
+    return 0
 
 
 def bootstrap_smoke_main(argv: list[str] | None = None) -> int:

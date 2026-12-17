@@ -70,7 +70,7 @@
         // Do not let PTY creation or saved-session restoration change the
         // application default before the Desktop initialization handshake.
         const startup = window.CinterForgeDesktopStartup;
-        if ((!startup || startup.isReady) && !selecting && (isVisible() || changed) &&
+        if ((!startup || startup.isReady) && !selecting && changed &&
             owner.activeTab && allowedSession(owner.activeTab)) {
             const name = sessionName(owner.activeTab);
             if (name !== window.Cinter.gCurrentWorkspace &&

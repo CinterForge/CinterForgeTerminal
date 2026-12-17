@@ -14,21 +14,26 @@ import tempfile
 import zipfile
 
 
-def stage_card_catalog(builds: Path, destination: Path) -> None:
-    """Consume the current Plugins products, never a retired DLC depot.
+def stage_card_catalog(builds: Path, destination: Path, *, local_manifest: Path | None = None) -> None:
+    """Bundle verified full Output Cards and staged Packs once, in Catalog.
 
-    Pack masters are listing faces, not purchased payloads. Use the full SVG
-    generation report so retired JPEGs cannot become runtime templates.
+    Raw provider databases and optional model weights are never copied here.
+    The native runtime reconciles its mutable installed content from this catalog.
     """
     builds = builds.resolve()
     generation = json.loads((builds / 'Templates/Manifest/template_generation_report.json').read_text(encoding='utf-8'))
     packs = json.loads((builds / 'Packs/Manifest/pack_dlc_manifest.json').read_text(encoding='utf-8'))
-    manifest = builds / 'Packs/Manifest/plugins_distribution.json'
+    manifest = local_manifest if local_manifest is not None else builds / 'Packs/Manifest/plugins_distribution.json'
     if not manifest.is_file():
         raise RuntimeError('Publish or Setup Plugins before staging the Card service catalog')
     distribution = json.loads(manifest.read_text(encoding='utf-8'))
+    if bool(distribution.get('local_development')) != (local_manifest is not None):
+        raise RuntimeError('Local Catalog must not enter the release lifecycle')
     if distribution.get('schema') != 'cinterforge.plugins.distribution.v2':
         raise RuntimeError('Card service requires the current Plugins distribution manifest')
+    if (generation.get('payload_format') != 'template-svg-rendered-v3' or
+            distribution.get('catalog', {}).get('template_payload_format') != 'template-svg-rendered-v3'):
+        raise RuntimeError('Card service requires current native Card Templates; rebuild and publish Plugins')
     records = {row['path']: row for row in distribution['files']}
     svg_root = builds / 'Templates/SVG'
     if not svg_root.is_dir():
@@ -37,58 +42,81 @@ def stage_card_catalog(builds: Path, destination: Path) -> None:
                 if not any(part.startswith('.') or part == '__MACOSX'
                            for part in path.relative_to(svg_root).parts)}
     templates = generation['templates']
+    if 'CONV-CINTER' in expected and not distribution.get('catalog', {}).get('builtin_model'):
+        raise RuntimeError('Plugins publication is missing bundled Cinter model metadata; publish Plugins beta')
     if (not expected or len(templates) != len(expected)
             or {entry['template'] for entry in templates} != expected):
         raise RuntimeError('Card service requires the full current Plugins template generation report')
     if packs.get('schema') != 'cinterforge.pack_dlc_manifest.v1' or not packs.get('packs'):
         raise RuntimeError('Card service requires the current Plugins Pack manifest')
 
-    def copy_face(source, folder, identity):
-        if not identity or Path(identity).name != identity or identity.startswith('.'):
-            raise ValueError(f'Invalid Card identity: {identity!r}')
-        if (source.name != identity + '.jpg' or not source.is_file()
-                or source.is_symlink() or not source.resolve().is_relative_to(builds)):
+    def copy_card(source, relative):
+        if (not source.is_file() or source.is_symlink()
+                or not source.resolve().is_relative_to(builds)):
             raise RuntimeError(f'Missing or invalid generated Card: {source}')
         with source.open('rb') as stream:
             if stream.read(3) != b'\xff\xd8\xff':
                 raise RuntimeError(f'Generated Card is not JPEG: {source}')
-        relative = ('Templates/' if folder == 'BundledTemplates' else 'Catalog/' + folder + '/') + source.name
         record = records.get(relative)
         with source.open('rb') as stream:
             checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
         if not record or record['bytes'] != source.stat().st_size or record['sha256'] != checksum:
             raise RuntimeError(f'Generated Card differs from published Plugins manifest: {source}')
-        target = (destination.parent / 'PlugIns/Templates' if folder == 'BundledTemplates' else destination / folder) / source.name
+        parts = relative.split('/')
+        if (len(parts) != 3 or parts[0] != 'Catalog' or parts[1] not in ('Packs', 'Templates')
+                or Path(parts[2]).name != parts[2] or parts[2].startswith('.') or not parts[2].endswith('.jpg')):
+            raise RuntimeError(f'Invalid Catalog member: {relative}')
+        target = destination.joinpath(*parts[1:])
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
-            raise RuntimeError(f'Duplicate generated Card: {identity}')
+            raise RuntimeError(f'Duplicate generated Card: {relative}')
         shutil.copy2(source, target)
+
+    def require_full(relative):
+        full = records.get(relative.removeprefix('Catalog/'))
+        catalog = records.get(relative)
+        if not full or not catalog or any(full[key] != catalog[key] for key in ('bytes', 'sha256')):
+            raise RuntimeError(f'Catalog must contain the complete payload Card: {relative}; publish Plugins beta')
 
     for entry in templates:
         name = entry['template']
-        if entry.get('status') not in ('generated', 'unchanged'):
+        if (Path(name).name != name or name.startswith('.') or
+                entry.get('status') not in ('generated', 'unchanged')):
             raise RuntimeError(f'Unsuccessful template generation: {name}')
         source = builds / 'Templates/Output' / (name + '.jpg')
         if Path(entry['output']).resolve() != source.resolve():
             raise RuntimeError(f'Unexpected template output: {entry["output"]}')
-        copy_face(builds / 'Templates/Installers' / (name + '.jpg'), 'Templates', name)
-        # Existing base templates remain bundled full Cards, separate from Catalog.
-        copy_face(source, 'BundledTemplates', name)
-    # The verified distribution also includes intentionally payload-free
-    # products, unavailable content and independent raw-data installers.
+        relative = f'Catalog/Templates/{name}.jpg'
+        require_full(relative)
+        copy_card(source, relative)
     pack_faces = {Path(relative).stem for relative in records if relative.startswith('Catalog/Packs/')}
-    if not {entry['content_id'] for entry in packs['packs']}.issubset(pack_faces):
-        raise RuntimeError('Card service catalog is missing staged Pack faces')
+    full_packs = {entry['content_id'] for entry in packs['packs']}
+    if not full_packs.issubset(pack_faces):
+        raise RuntimeError('Card service catalog is missing staged Pack payloads')
     for identity in sorted(pack_faces):
-        if not identity.startswith('PACK-'):
+        if not identity.startswith('PACK-') or Path(identity).name != identity:
             raise RuntimeError(f'Invalid Pack content ID: {identity}')
-        source = builds / 'Intermediates/Packs/PackMasters' / (identity + '.jpg')
-        copy_face(source, 'Packs', identity)
+        relative = f'Catalog/Packs/{identity}.jpg'
+        if identity in full_packs:
+            require_full(relative)
+            source = builds / 'Packs/Staged' / (identity + '.jpg')
+        else:
+            source = builds / 'Intermediates/Packs/PackMasters' / (identity + '.jpg')
+        copy_card(source, relative)
     shutil.copy2(manifest, destination / 'cinterforge_catalog_metadata.json')
-    print(f'[Card service] staged {len(templates)} canonical Cards and {len(pack_faces)} Pack listing faces')
+    print(f'[Card service] bundled {len(templates)} complete Templates and {len(full_packs)} complete Packs ({len(pack_faces)} catalog Pack Cards)')
 
 
-def stage_card_service(builds: Path, target: str, arch: str, destination: Path) -> Path:
+def stage_card_application(source: Path, destination: Path) -> None:
+    """Stage just the current Server Python source using the existing owner layout."""
+    destination.mkdir(parents=True)
+    shutil.copy2(source / 'CinterCore.py', destination / 'CinterCore.py')
+    for directory in ('cf', 'ServerSDK'):
+        shutil.copytree(source / directory, destination / directory, ignore=shutil.ignore_patterns(
+            '.git', '.DS_Store', '._*', '__pycache__', '*.pyc', '.env', '.env.*', 'tests', '*.pem', '*.key'))
+
+
+def stage_card_service(builds: Path, target: str, arch: str, destination: Path, *, local_manifest: Path | None = None) -> Path:
     if (target, arch) not in {('mac', 'arm64'), ('win', 'x64'), ('linux', 'x64')}:
         raise ValueError(f'Unsupported Card service target: {target}/{arch}')
     archive_path = (builds / 'Applications/CinterForgeServer/Staged/0.1.0/Environments'
@@ -137,13 +165,8 @@ def stage_card_service(builds: Path, target: str, arch: str, destination: Path) 
             entrypoint = manifest.get('entrypoint') or ('python/python.exe' if target == 'win' else 'python/bin/python')
             if entrypoint not in files:
                 raise RuntimeError(f'Missing Server interpreter: {entrypoint}')
-        app = stage / 'Application'
-        app.mkdir()
-        shutil.copy2(source / 'CinterCore.py', app / 'CinterCore.py')
-        for directory in ('cf', 'ServerSDK'):
-            shutil.copytree(source / directory, app / directory, ignore=shutil.ignore_patterns(
-                '.git', '.DS_Store', '._*', '__pycache__', '*.pyc', '.env', '.env.*', 'tests', '*.pem', '*.key'))
-        stage_card_catalog(builds, stage / 'Catalog')
+        stage_card_application(source, stage / 'Application')
+        stage_card_catalog(builds, stage / 'Catalog', local_manifest=local_manifest)
         (stage / 'launch.json').write_text(json.dumps({
             'schema': 'cinterforge.desktop-card-service.v1', 'target': target, 'arch': arch,
             'interpreter': 'CardService/' + entrypoint,

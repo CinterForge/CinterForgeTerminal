@@ -980,7 +980,7 @@ def _runtime_if_resources(root: Path, storage: Path, operation: str, source: Pat
 
 
 def runtime_if_context(root: Path, storage: Path) -> tuple[Path, Path, dict]:
-    """Resolve only the staged Server-owned compiler and its packaged Python."""
+    """Resolve staged native tools and, in development, current Server code."""
     receipt = _server_environment_receipt(root)
     if not receipt or not _verify_server_environment(root, receipt):
         raise RuntimeError('Verified native RuntimeEnv required; run code install or code update')
@@ -989,6 +989,12 @@ def runtime_if_context(root: Path, storage: Path) -> tuple[Path, Path, dict]:
         raise RuntimeError('RuntimeEnv is not native to this Terminal host')
     bundle = root / 'python/iftoolchain'
     server = bundle / 'CinterForgeServer'
+    browser = server / 'cf/ifserver/resources/Code'
+    if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer':
+        builds = os.environ.get('CINTER_BUILDS_ROOT')
+        if not builds:
+            raise RuntimeError('Development RuntimeEnv requires CINTER_BUILDS_ROOT')
+        server = Path(builds).resolve().parent / 'CinterForgeServer'
     tools = bundle / 'Tools'
     home = tools / 'Inform7'
     launcher = root / ('python/python.exe' if system == 'win' else 'python/bin/cinter-python')
@@ -1021,7 +1027,7 @@ def runtime_if_context(root: Path, storage: Path) -> tuple[Path, Path, dict]:
         env.pop(key, None)
     env.update(PYTHONPATH=str(server), PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1',
                CINTERFORGE_IF_TOOLCHAIN_ROOT=str(bundle), CINTERFORGE_STORAGE_ROOT=str(storage.resolve()),
-               CINTERFORGE_IF_BROWSER_CODE_ROOT=str(server/'cf/ifserver/resources/Code'),
+               CINTERFORGE_IF_BROWSER_CODE_ROOT=str(browser),
                CINTERFORGE_IF_RUNTIME_ROOT=str(tools), CINTERFORGE_INFORM_HOME=str(home),
                CINTERFORGE_INFORM6=str(inform6), CINTERFORGE_GRAPHVIZ_DOT=str(dot),
                CINTERFORGE_IF_ZMACHINE_BACKEND='javascript', CINTERFORGE_UPDATE_DATA_PIPELINE='1',
@@ -1063,13 +1069,15 @@ def _cached_runtime_candidate(builds: Path, target: str | None = None):
     if (builds.parent / 'CinterForgeServer').is_dir():
         staged = builds / 'Applications/CinterForgeServer' / 'Staged' / version / 'Environments' / system / arch / 'RuntimeEnv.zip'
         test_path = staged.with_suffix('.test.json')
-        if not all(p.is_file() and not any(q.is_symlink() for q in (p, *p.parents)) for p in (staged, test_path)):
+        local_dev = system == 'mac' and os.environ.get('CINTERFORGE_LOCAL_DEV') == '1'
+        required = (staged,) if local_dev else (staged, test_path)
+        if not all(p.is_file() and not any(q.is_symlink() for q in (p, *p.parents)) for p in required):
             raise RuntimeError(f'Local Server RuntimeEnv not staged/tested; run Server ./Cinter all {target}')
-        test = json.loads(test_path.read_text('utf-8'))
+        test = {} if local_dev else json.loads(test_path.read_text('utf-8'))
         expected = {'schema': 'cinterforge.python-environment.test.v1', 'version': version,
                     'platform': system, 'arch': arch, 'profile': 'RuntimeEnv', 'result': 'pass',
                     'archive_sha256': artifact['sha256'], 'bytes': artifact['bytes']}
-        if (not isinstance(test, dict) or any(test.get(k) != v for k,v in expected.items()) or staged.stat().st_size != artifact['bytes']
+        if ((not local_dev and (not isinstance(test, dict) or any(test.get(k) != v for k,v in expected.items()))) or staged.stat().st_size != artifact['bytes']
                 or _file_sha256(staged) != artifact['sha256']):
             raise RuntimeError(f'Local Server RuntimeEnv Build/Stage/Test mismatch; run Server ./Cinter all {target}')
     return archive, artifact

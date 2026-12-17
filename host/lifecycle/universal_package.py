@@ -875,6 +875,18 @@ exec "$HERE/CinterForge Terminal" --builds "$BUILDS" --python "$BUILDS/Python/En
     if any('/Servers/Bedrock/' in k or k.endswith('/bedrock_server') or k.endswith('/bedrock_server.exe')
            for k in assets):
         raise RuntimeError('Bedrock server must never ship in Setup/Build/Stage')
+    if target != 'mac':
+        files = []
+        for name, value in sorted(assets.items()):
+            if not name.startswith(prefix + '/'):
+                raise RuntimeError(f'Invalid native application member: {name}')
+            files.append({'path': name[len(prefix) + 1:],
+                          'sha256': hashlib.sha256(value).hexdigest() if isinstance(value, bytes) else _hash(value),
+                          'bytes': len(value) if isinstance(value, bytes) else value.stat().st_size,
+                          'mode': _release_file_mode(name, value)})
+        assets[prefix + '/InstallManifest.json'] = (json.dumps({
+            'schema': 'cinterforge.native-install.v1', 'release': release,
+            'platform': target, 'files': files}, indent=2, sort_keys=True) + '\n').encode()
     return assets
 
 

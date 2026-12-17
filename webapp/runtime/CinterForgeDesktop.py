@@ -7,16 +7,24 @@ No public/LAN page receives the native Card service credential or private UI.
 from __future__ import annotations
 
 import html
+from http.client import HTTPException
 from html.parser import HTMLParser
 import json
 import mimetypes
 import os
 from pathlib import Path
 import re
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 SITE = Path('WebApps/CinterForgeWebApp/2026/websites/dev')
 SERVICE_PREFIX = '/card-service/'
+DEV_ROOT = Path('Intermediates/CinterForgeTerminal/Dev')
+
+def desktop_site(builds):
+    if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer':
+        return Path(builds) / DEV_ROOT / 'WebApp/websites/dev'
+    return Path(builds) / SITE
+
 
 
 class _TerminalDocument(HTMLParser):
@@ -112,7 +120,7 @@ def native_request(handler) -> bool:
 def serve_desktop(handler, path, terminal, resolve_static):
     if not native_request(handler):
         return False
-    site = handler.server.builds / SITE
+    site = desktop_site(handler.server.builds)
     if path in ('/', '/index.html'):
         try:
             data = compose_desktop(site, terminal, handler.server.token, handler.server.system)
@@ -135,11 +143,28 @@ def serve_desktop(handler, path, terminal, resolve_static):
     return True
 
 
+def desktop_project_catalog(owner):
+    """Expose native project identities, not filesystem paths or VM titles."""
+    workspace = getattr(owner, 'code_workspace', None)
+    if workspace is not None:
+        with workspace.lock:
+            projects = workspace._story_projects()
+    else:
+        from runtime.CinterForgeState import _if_local_projects
+        projects = _if_local_projects(getattr(owner, 'mutable_builds', None))
+    rows = {}
+    for project in projects:
+        rows.setdefault(project.name, {'story_id': project.name,
+                        'title': project.name[6:].replace('-', ' '),
+                        'alias': project.name.casefold()})
+    return {'projects': sorted(rows.values(), key=lambda row: row['title'].casefold())}
+
+
 def card_service_launch_contract(owner):
     """Resolve the one staged CardService for the explicit native runtime mode.
 
     Xcode/developer hosts run from sibling Builds, while the Mac producer
-    stages the service inside its canonical release application. Installed
+    stages the service in its local development intermediates. Installed
     applications use their own embedded Builds. Never search for a second
     environment or use an old service as a recovery path.
     """
@@ -148,8 +173,7 @@ def card_service_launch_contract(owner):
         configured = os.environ.get('CINTER_BUILDS_ROOT')
         if not configured or Path(configured).resolve() != root.resolve():
             raise RuntimeError('Developer Card service requires the explicit sibling Builds root')
-        root = (root / 'Applications/CinterForgeTerminal/Applications/mac/arm64/Release'
-                / 'CinterForge Terminal.app/Contents/Resources/Builds')
+        root = root / DEV_ROOT
     manifest = root / 'CardService/launch.json'
     launch = json.loads(manifest.read_text(encoding='utf-8'))
     if launch.get('schema') != 'cinterforge.desktop-card-service.v1':
@@ -164,14 +188,65 @@ def card_service_launch_contract(owner):
     return inputs
 
 
+VIRTUAL_FOLDERS = '/api/v1/virtual-folders'
+
+
+def collection_file_target(handler, target):
+    """Normalize actual Collection metadata references, not arbitrary host paths."""
+    parameters = parse_qs(urlsplit(target).query, keep_blank_values=True)
+    if set(parameters) not in ({'ref'}, {'path'}):
+        raise ValueError('Expected one Collection file reference')
+    key = next(iter(parameters))
+    if len(parameters[key]) != 1:
+        raise ValueError('Expected one Collection file reference')
+    ref = parameters[key][0]
+    if '\\' in ref or '\x00' in ref:
+        raise ValueError('Invalid Collection file reference')
+    if key == 'path':
+        from runtime.CinterForgePaths import application_root
+        path = Path(ref)
+        if not path.is_absolute() or '..' in path.parts:
+            raise ValueError('Invalid Collection file path')
+        # Native gallery responses can contain absolute paths. Convert only
+        # paths inside the declared native data root to canonical references.
+        root = application_root()
+        try:
+            ref = path.relative_to(root).as_posix()
+        except ValueError:
+            raise ValueError('Collection file path is outside native data') from None
+    else:
+        if ref.startswith('repo:'):
+            ref = ref[5:]
+        if ref.startswith('Builds/'):
+            ref = ref[7:]
+    parts = ref.split('/')
+    if (':' in ref or any(not part or part in ('.', '..') or part.startswith('.') for part in parts)
+            or len(parts) < 2):
+        raise ValueError('Invalid Collection file reference')
+    # Catalog faces and metadata are not installed Pack payloads. Both are
+    # readable through the same private file gateway.
+    allowed = (ref.startswith(('PlugIns/', 'DLC/Packs/', 'Registry/'))
+               or ref == 'Catalog/cinterforge_catalog_metadata.json'
+               or (ref.startswith(('Catalog/Packs/', 'Catalog/Templates/', 'Cards/'))
+                   and Path(ref).suffix.lower() in ('.jpg', '.jpeg', '.png', '.webp')))
+    if not allowed:
+        raise ValueError('Only installed Card/Pack/Registry references are available')
+    return '/cinter/file?' + urlencode({'ref': ref})
+
+
 def proxy_card_service(handler, method):
     """Native-only access to the established local Server API, not a LAN proxy."""
     path = urlsplit(handler.path).path
-    aliases = {'/automation/installed-plugins', '/cinter/file', '/cinter/plugin-script'}
-    if not path.startswith(SERVICE_PREFIX) and path not in aliases:
+    conversation_routes = {'/cinter.conversation.list', '/cinter.conversation.load',
+                           '/cinter.conversation.create', '/cinter.conversation.save',
+                           '/cinter.feedback.vote', '/cinter.feedback.correct',
+                           '/cinter.models.list', '/rag.status', '/rag.pack.list', '/cinter.chat'}
+    aliases = {'/automation/installed-plugins', '/cinter/file', '/cinter/plugin-script', '/user'} | conversation_routes
+    virtual_folder = path == VIRTUAL_FOLDERS or path.startswith(VIRTUAL_FOLDERS + '/')
+    if not path.startswith(SERVICE_PREFIX) and path not in aliases and not virtual_folder:
         return False
     if not native_request(handler):
-        if path in aliases:
+        if path in aliases and path not in conversation_routes:
             return False
         handler._json(403, {'error': 'Native Desktop authorization required'})
         return True
@@ -179,7 +254,7 @@ def proxy_card_service(handler, method):
     if method != 'GET' and handler.headers.get('Origin') != 'http://' + handler.headers.get('Host', ''):
         handler._json(403, {'error': 'Same-origin Desktop request required'})
         return True
-    target = handler.path if path in aliases else handler.path[len(SERVICE_PREFIX)-1:]
+    target = handler.path if path in aliases or virtual_folder else handler.path[len(SERVICE_PREFIX)-1:]
     decoded = unquote(target)
     if ('\\' in decoded or '\x00' in decoded or
             any(part == '..' for part in decoded.split('?')[0].split('/'))):
@@ -190,26 +265,31 @@ def proxy_card_service(handler, method):
     # are not granted by the browser tab registry.
     route = urlsplit(target).path
     reads = {'/Code/Workspaces/app_mode.json', '/gallery', '/user', '/nextControlCardUCI',
-             '/api/v1/virtual-folders', *aliases}
-    writes = {'/saveCard', '/lastLoadedCard', '/api/v1/virtual-folders'}
-    if route not in (reads if method == 'GET' else writes) and not route.startswith('/api/v1/virtual-folders/'):
+             '/api/v1/virtual-folders', '/native/feature-inventory',
+             '/automation/installed-plugins', '/cinter/file', '/cinter/plugin-script'}
+    writes = {'/saveCard', '/lastLoadedCard', '/api/v1/virtual-folders'} | conversation_routes
+    folder_item = route.startswith(VIRTUAL_FOLDERS + '/')
+    folder_route = route == VIRTUAL_FOLDERS or folder_item
+    folder_allowed = (method == 'GET' or
+                      (method == 'POST' and (route == VIRTUAL_FOLDERS or
+                       route.endswith(('/cards', '/metadata')))) or
+                      (method == 'DELETE' and folder_item))
+    if not ((folder_route and folder_allowed) or
+            (not folder_route and method == 'GET' and route in reads) or
+            (not folder_route and method == 'POST' and route in writes)):
         handler._json(403, {'error': f'Card route not available in Desktop: {route}'})
+        return True
+    if route in conversation_routes and urlsplit(target).query:
+        handler._json(400, {'error': 'Conversation routes accept request bodies, not query commands'})
         return True
     if route == '/automation/installed-plugins' and urlsplit(target).query:
         handler._json(403, {'error': 'Only read-only installed plugin inventory is available'})
         return True
     if route == '/cinter/file':
-        parameters = parse_qs(urlsplit(target).query)
-        refs = parameters.get('ref', [])
-        ref = refs[0] if len(refs) == 1 else ''
-        if ref.startswith('repo:'):
-            ref = ref[5:]
-        if ref.startswith('Builds/'):
-            ref = ref[7:]
-        if (set(parameters) != {'ref'} or not ref.startswith(('PlugIns/', 'DLC/Packs/', 'Registry/'))
-                or any(part in ('', '.', '..') for part in ref.split('/'))
-                or '\\' in ref or ':' in ref or '\x00' in ref):
-            handler._json(403, {'error': 'Only installed Card/Pack/Registry references are available'})
+        try:
+            target = collection_file_target(handler, target)
+        except ValueError as error:
+            handler._json(403, {'error': str(error)})
             return True
     if route == '/user':
         query = unquote(urlsplit(target).query).split('?')[0].split('&')[0]
@@ -217,6 +297,15 @@ def proxy_card_service(handler, method):
                 any(part in ('.', '..') for part in query.split('/')) or '\\' in query or ':' in query):
             handler._json(403, {'error': 'Invalid Collection asset path'})
             return True
+        if query.startswith(('/Cards/', '/Templates/')):
+            ref = query.lstrip('/')
+            if ref.startswith('Templates/'):
+                ref = 'PlugIns/' + ref
+            try:
+                target = collection_file_target(handler, '/cinter/file?' + urlencode({'ref': ref}))
+            except ValueError as error:
+                handler._json(403, {'error': str(error)})
+                return True
     owner = handler.server
     if route == '/Code/Workspaces/app_mode.json' and owner.card_service is None:
         from runtime.CinterForgeCardService import CinterForgeCardService
@@ -242,10 +331,30 @@ def proxy_card_service(handler, method):
         if length < 0 or length > 64 * 1024 * 1024:
             raise ValueError('Card request exceeds size limit')
         body = handler.rfile.read(length) if method != 'GET' else None
+        if route == '/cinter.chat':
+            # Stream the actual Server-owned events. Once headers have been sent,
+            # a transport failure closes the response rather than emitting a second HTTP status.
+            with service.open_response(method, target, body=body,
+                    content_type=handler.headers.get('Content-Type'),
+                    accept=handler.headers.get('Accept'), timeout=120) as response:
+                handler.send_response(response.status)
+                handler.send_header('Content-Type', response.getheader('Content-Type') or 'text/plain')
+                handler.send_header('Cache-Control', 'no-store')
+                handler.send_header('X-Content-Type-Options', 'nosniff')
+                handler.send_header('Connection', 'close')
+                handler.close_connection = True
+                handler.end_headers()
+                try:
+                    while chunk := response.read1(65536):
+                        handler.wfile.write(chunk)
+                        handler.wfile.flush()
+                except (OSError, HTTPException) as error:
+                    handler.server.log_event(f'Desktop chat stream interrupted: {error}')
+            return True
         status, content_type, data = service.request(method, target, body=body,
             content_type=handler.headers.get('Content-Type'), accept=handler.headers.get('Accept'))
         handler._send(status, data, content_type or 'application/octet-stream')
-    except (OSError, RuntimeError, ValueError) as error:
+    except (OSError, HTTPException, RuntimeError, ValueError) as error:
         handler.server.log_event(f'Card service request failed: {error}')
         handler._json(502, {'error': str(error)})
     return True

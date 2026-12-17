@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import deque
 from concurrent.futures import Future, TimeoutError
+from contextlib import contextmanager
 from http.client import HTTPConnection
 import os
 from pathlib import Path
@@ -80,15 +81,15 @@ class CinterForgeCardService:
             env.pop(name, None)
         env['PYTHONDONTWRITEBYTECODE'] = '1'
         env['PYTHONNOUSERSITE'] = '1'
-        from runtime.CinterForgeDesktop import SITE
-        site = root / SITE
+        from runtime.CinterForgeDesktop import desktop_site
+        site = desktop_site(root)
         if not (site / 'index.html').is_file():
             raise FileNotFoundError(f'Missing installed WebApp: {site}')
         from runtime.CinterForgePaths import application_root
         user_root = application_root(create=True)
         product_root = storage if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer' else user_root
         env['CINTERFORGE_ROOT'] = str(user_root)
-        env['CINTERFORGE_BUILD_MODE'] = 'Release'
+        env['CINTERFORGE_BUILD_MODE'] = ('Debug' if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer' else 'Release')
         env['CINTERFORGE_STORAGE_ROOT'] = str(product_root)
         env['CINTERFORGE_INSTALL_STORAGE_ROOT'] = str(product_root)
         env['CINTERFORGE_DESKTOP_APP_ROOT'] = str(root)
@@ -96,7 +97,8 @@ class CinterForgeCardService:
         env['CINTERFORGE_DESKTOP_CATALOG_ROOT'] = str(script.parent.parent / 'Catalog')
         env['CINTERFORGE_DESKTOP_USER_DATA_ROOT'] = str(user_root)
         return cls([str(python), '-u', str(script), '--native-session',
-                    '--http_server', str(cls.PORT)], cwd=storage, env=env, log=log)
+                    '--http_server', str(cls.PORT)], cwd=storage, env=env,
+                   startup_timeout=900, log=log)
 
     def _startup_diagnostics(self):
         lines = list(self._startup_output)
@@ -144,6 +146,12 @@ class CinterForgeCardService:
         constrain its operation before invoking this transport. Redirects are
         returned, not followed; credentials never leave the fixed loopback port.
         """
+        with self.open_response(method, path, body=body, content_type=content_type, accept=accept) as response:
+            return response.status, response.getheader('Content-Type'), response.read()
+
+    @contextmanager
+    def open_response(self, method, path, *, body=None, content_type=None, accept=None, timeout=30):
+        """Own the authenticated upstream connection until the consumer finishes."""
         if method not in ('GET', 'POST', 'PUT', 'DELETE'):
             raise ValueError('Unsupported Card service request method')
         if (not path.startswith('/') or path.startswith('//') or '\\' in path
@@ -155,11 +163,14 @@ class CinterForgeCardService:
             headers['Content-Type'] = content_type
         if accept is not None:
             headers['Accept'] = accept
-        connection = HTTPConnection('127.0.0.1', self._port, timeout=30)
+        connection = HTTPConnection('127.0.0.1', self._port, timeout=timeout)
         try:
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()
-            return response.status, response.getheader('Content-Type'), response.read()
+            try:
+                yield response
+            finally:
+                response.close()
         finally:
             connection.close()
 

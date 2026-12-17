@@ -89,7 +89,7 @@ LIFECYCLE_LOG_DIRECTORY = application_root() / 'Logs' / 'CinterForgeTerminal' / 
 # Status is deliberately omitted: ./Cinter status all remains read-only.
 LOGGED_LIFECYCLE_ACTIONS = frozenset({
     'setup', 'build', 'stage', 'test', 'all', 'publish', 'verify', 'reboot',
-    'fetch', 'pull', 'toolchain', 'host', 'windows', 'install',
+    'fetch', 'pull', 'toolchain', 'host', 'windows', 'install', 'content', 'run',
 })
 # The worker marker prevents a second wrapper for the exact same command.
 LOGGED_WORKER_MARKER = 'CINTER_TERMINAL_LOG_WORKER_COMMAND'
@@ -262,7 +262,7 @@ def _temporary_build_services(argv: list[str]):
         ['publish', 'assets'], ['publish', 'stories'],
         ['setup', 'content'], ['publish', 'content'],
     )
-    owner = (bool(argv) and not content_only and argv[0] in ('setup', 'build', 'test', 'publish') and
+    owner = (bool(argv) and argv != ['build', 'dev'] and not content_only and argv[0] in ('setup', 'build', 'test', 'publish') and
              not os.environ.get('CINTER_LIFECYCLE_PARENT') and
              platform.system() == 'Darwin')
     if not owner:
@@ -405,6 +405,10 @@ def main(argv: list[str]) -> int:
     its application/channel rather than inferring targets or publishing in
     response to a general Setup/Build/Stage action.
     """
+    if argv in (['pull'], ['pull', 'dev'], ['content'], ['content', 'dev'],
+                ['build', 'dev'], ['run', 'dev'], ['debug', 'dev'], ['all', 'dev'], ['all']):
+        from host.lifecycle.development import command
+        return command(REPO, BUILDS, argv)
     if len(argv) >= 2 and argv[0] in ('report', 'setup', 'publish') and argv[1] in ('assets', 'stories', 'content'):
         from host.lifecycle.library_sync import command
         return command(BUILDS, argv)
@@ -499,6 +503,8 @@ def main(argv: list[str]) -> int:
         setup_restore_if_needed(BUILDS)
         from host.lifecycle.craftmaster_dependency import ensure_terminal_sources, setup_craftmaster
         ensure_terminal_sources(BUILDS, targets=('win',))
+        from host.lifecycle.craftmaster_dependency import refresh_craftmaster_java
+        refresh_craftmaster_java(BUILDS)
         _runtime_environment_for_apps('setup', ('win',))
         from host.lifecycle.craftmaster_dependency import prepare_server_test_fixture
         prepare_server_test_fixture(BUILDS)
@@ -552,10 +558,12 @@ def main(argv: list[str]) -> int:
         BUILDS.mkdir(parents=True, exist_ok=True)
         from host.lifecycle.unpacked_release import setup_restore_if_needed
         setup_restore_if_needed(BUILDS)
-        # Always refresh/verify the *internal* Lagomorph snapshot before deciding
-        # the local Setup cache is current; remote updates must invalidate HFS.
-        invoke(sys.executable, '-B', str(REPO / 'Cinter'),
-               'pull', 'lagomorph', 'source')
+        # Bootstrap a missing private source tree on a clean machine only.
+        # Existing authored source is local authority; explicit pull/publish
+        # commands synchronize it. Routine Setup must not resurrect deletions.
+        if not (BUILDS / 'Lagomorph').exists() and not os.environ.get('CINTER_LAGOMORPH_SOURCE'):
+            invoke(sys.executable, '-B', str(REPO / 'Cinter'),
+                   'pull', 'lagomorph', 'source')
         # Resolve local siblings or verified owner distributions in Setup.
         # Never create dependency source checkouts implicitly.
         from host.lifecycle.craftmaster_dependency import ensure_terminal_sources, setup_craftmaster
@@ -564,6 +572,8 @@ def main(argv: list[str]) -> int:
             raise RuntimeError('Invalid CraftMaster Setup target selection')
         craft_targets = ('mac', 'linux', 'win') if requested == 'all' else (requested,)
         ensure_terminal_sources(BUILDS, targets=craft_targets)
+        from host.lifecycle.craftmaster_dependency import refresh_craftmaster_java
+        refresh_craftmaster_java(BUILDS)
         _runtime_environment_for_apps('setup', craft_targets)
         from host.lifecycle.craftmaster_dependency import prepare_server_test_fixture
         prepare_server_test_fixture(BUILDS)
@@ -1110,7 +1120,10 @@ def main(argv: list[str]) -> int:
         print('[Cinter test] PASS Mac native UI/hosting, shared guest sessions, three verified '
               'native Build/Stage receipts and 68K disk; Windows/Linux native GUI/hosting separate', flush=True)
         return 0
-    raise ValueError('Usage: ./Cinter host <legacy-host-action> [options]\n'
+    raise ValueError('Usage: ./Cinter build|run|debug|all dev\n'
+                     '       ./Cinter debug dev # Build/Stage, local Full developer server and browser\n'
+                     '       ./Cinter pull|content [dev] # local repository/content refresh\n'
+                     '       ./Cinter host <legacy-host-action> [options]\n'
                      '       ./Cinter all devtools [publish <channel>] # independent SDK product\n'
                      '       ./Cinter setup|build|stage|test devtools\n'
                      '       ./Cinter setup all\n'
@@ -1135,7 +1148,7 @@ def main(argv: list[str]) -> int:
                      '       ./Cinter publish cfterminal [mac|win|linux|68k|devtools|all] [dryrun|internal|beta|public] # default dryrun\n'
                      '       ./Cinter verify beta|public # retry unsigned HTTP; no archive re-upload\n'
                      '       ./Cinter publish lagomorph public # public HFS media + private Builds/Lagomorph to internal CDN\n'
-                     '       ./Cinter pull lagomorph source # required internal folder pull (also in setup/all)\n'
+                     '       ./Cinter pull lagomorph source # explicit internal source refresh (Setup bootstraps missing tree)\n'
                      '       ./Cinter pull lagomorph    # private source + public HFS media into Builds\n'
                      '       ./Cinter fetch all       # fetch published ZIPs into Builds (Setup only)\n'
                      '       ./Cinter fetch public    # production R2 -> Builds Distribution\n'

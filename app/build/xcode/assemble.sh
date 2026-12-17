@@ -11,16 +11,13 @@
 # Steam library; do not change Lagomorph timings, user assets or guest
 # readiness without tracing their real callers and failure boundaries.
 # Xcode is a native UI front-end to the existing CinterForgeTerminal lifecycle.
-# This phase requires Setup to have provisioned all dependencies. It does not
-# download tools, install SDKs, run Setup, or mutate source files.
+# Local development may invoke owner Setup for missing or changed prerequisites.
+# Ordinary source edits reuse the prepared tools and environments.
 set -euo pipefail
 REPO=$(CDPATH= cd -- "${PROJECT_DIR:?}/.." && pwd -P)
 cd "$REPO"
 BUILDS="$REPO/../Builds"
-if [[ ! -d "$BUILDS" ]]; then
-  echo "error: CinterForgeTerminal Setup is missing: run ./Cinter setup all first" >&2
-  exit 1
-fi
+mkdir -p "$BUILDS"
 # Xcode does not inherit the interactive shell's PATH. Use the toolchain
 # installed by Setup for the native build and authored-resource refresh.
 CINTERFORGE_ROOT="${CINTERFORGE_ROOT:-$HOME/Library/Application Support/CinterForge}"
@@ -52,43 +49,8 @@ fi
 SOURCE="$BUILDS/Applications/CinterForgeTerminal/Applications/mac/arm64/Release/CinterForge Terminal.app"
 DEST="${TARGET_BUILD_DIR:?}/${WRAPPER_NAME:?}"
 if [[ "$XCODE_ARCHIVE" == 0 ]]; then
-  # Compile current C/C++ and restage current Python, JS, HTML, and CSS.
-  echo "[Xcode] Compiling native C/C++ with existing Host CMake target" >&2
-  ./Cinter host build --application-shell
-  echo "[Xcode] Refreshing staged Python/JS/HTML/CSS runtime" >&2
-  ./Cinter host stage
-  if [[ ! -f "$SOURCE/Contents/Resources/HostRelease.txt" ]]; then
-    echo 'error: Initial runtime closure missing; run ./Cinter all all once before Xcode Debug.' >&2
-    exit 1
-  fi
-  IFS= read -r HOST_RELEASE < "$SOURCE/Contents/Resources/HostRelease.txt"
-  case "$HOST_RELEASE" in
-    ''|*/*|*\\*) echo 'error: Invalid staged Host release identifier' >&2; exit 1 ;;
-  esac
-  HOST_STAGE="$BUILDS/Python/Host/mac/arm64/$HOST_RELEASE"
-  if [[ ! -f "$HOST_STAGE/bin/CinterForgeTerminal" ]]; then
-    echo 'error: Current native Host executable is missing after Build' >&2
-    exit 1
-  fi
-  # Existing Code-OSS was acquired by Setup. Refresh only our authored
-  # extension, which may also have changed since the last release build.
-  echo "[Xcode] Refreshing authored Code-OSS extension" >&2
-  python3 -B -c 'from pathlib import Path; from host.codeoss.producer import _stage_cinterforge_extension; import sys; _stage_cinterforge_extension(Path(sys.argv[1]))' \
-    "$BUILDS/InteractiveFiction/CodeOSS/Web"
-  echo "[Xcode] Updating local app bundle resources" >&2
-  mkdir -p "$DEST/Contents/MacOS" "$DEST/Contents/Resources"
-  /usr/bin/ditto "$SOURCE/Contents/Resources" "$DEST/Contents/Resources"
-  /usr/bin/ditto "$HOST_STAGE" "$DEST/Contents/Resources/Builds/Python/Host/mac/arm64/$HOST_RELEASE"
-  # The signed release app contains the last RELEASE Code-OSS snapshot. Debug
-  # must run the just-refreshed authored extension in the native Mac Code-OSS tab.
-  /usr/bin/ditto "$BUILDS/InteractiveFiction/CodeOSS/Web" "$DEST/Contents/Resources/Builds/CodeOSS"
-  if [[ "$REPO/app/build/resources/AppIcon.png" -nt "$DEST/Contents/Resources/AppIcon.icns" ]]; then
-    echo "[Xcode] Refreshing authored Mac application icon" >&2
-    python3 -B -c 'from pathlib import Path; from host.mac.mac_app import build_icns; import sys; build_icns(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))' \
-      "$REPO/app/build/resources/AppIcon.png" "$DEST/Contents/Resources/AppIcon.icns" "$BUILDS"
-  fi
-  /usr/bin/ditto "$HOST_STAGE/bin/CinterForgeTerminal" "$DEST/Contents/MacOS/CinterForgeTerminal"
-  echo "[Xcode] Build & Run refreshed macOS application sources only; Builds=$BUILDS"
+  # Both CLI and Xcode use this same local Build/Stage orchestration.
+  "${CINTER_DEV_PYTHON:-python3}" -B -m host.lifecycle.development --assemble "$BUILDS" "$DEST"
 else
   # Archive alone retains the existing signed Release Build producer.
   ./Cinter build mac

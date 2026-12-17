@@ -65,7 +65,7 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
     # Windows SO_REUSEADDR can steal an active port: keep exclusive ownership there.
     allow_reuse_address = os.name != 'nt'
 
-    def __init__(self, builds: Path, *, lan: bool = False):
+    def __init__(self, builds: Path, *, lan: bool = False, browser_debug: bool = False):
         from runtime import CinterForgeAuthentication as _CinterForgeAuthentication
         from runtime import CinterForgeDiscovery as _CinterForgeDiscovery
         from runtime import CinterForgeGuestShells as _CinterForgeGuestShells
@@ -74,7 +74,10 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
         from runtime import CinterForgeSessions as _CinterForgeSessions
         from runtime import CinterForgeSettings as _CinterForgeSettings
         from runtime import CinterForgeVMOperations as _CinterForgeVMOperations
+        if lan and browser_debug:
+            raise ValueError('Browser development service must be loopback-only')
         self.lan = lan
+        self.browser_debug = browser_debug
         self.lan_id = uuid.uuid4().hex
         self.discovery = None
         self.sidecars = None  # Same owner; HTTP viewer ports + browser WS ports.
@@ -185,7 +188,9 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
         self.code_workspace.story_world_command = lambda action, project, world: story_world_command(self, action, project, world)
         # Bind the reserved port before creating the persistent Server log.
         # Retrying after Xcode Stop must not create a new log file per failed bind.
-        super().__init__((('0.0.0.0', _CinterForgeAuthentication.LAN_HTTP_PORT) if lan else ('127.0.0.1', 0)), CinterForgeHTTPRequestHandler)
+        address = ('0.0.0.0' if lan else '127.0.0.1',
+                   _CinterForgeAuthentication.LAN_HTTP_PORT if lan or browser_debug else 0)
+        super().__init__(address, CinterForgeHTTPRequestHandler)
         try:
             self.log = CinterForgeRuntimeLog(log_directory,
                 memory_lines=_CinterForgeSettings.SERVER_LOG_MEMORY_LINES, batch_lines=_CinterForgeSettings.SERVER_LOG_BATCH_LINES)

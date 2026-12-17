@@ -243,6 +243,23 @@ namespace
             }
         }
         const fs::path embedded = app / "Contents/Resources/Builds";
+        // A locally staged Debug product retains its explicit developer source
+        // location after being copied out of Xcode/Products. Release bundles
+        // never consult this marker; their embedded closure is authoritative.
+        const fs::path developerMarker = app / "Contents/Resources/DeveloperBuilds.txt";
+        if (!fs::exists(embedded) && fs::is_regular_file(developerMarker))
+        {
+            std::ifstream stream(developerMarker);
+            std::string directory;
+            std::getline(stream, directory);
+            const fs::path markedBuilds(directory);
+            if (!markedBuilds.is_absolute() || markedBuilds.filename() != "Builds" ||
+                !fs::is_directory(markedBuilds))
+                throw std::runtime_error("Invalid local developer Builds marker: " + directory);
+            cfg.developer = true;
+            if (cfg.builds.empty())
+                cfg.builds = markedBuilds.string();
+        }
         fs::path builds;
         if (cfg.developer)
         {

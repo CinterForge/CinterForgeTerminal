@@ -41,6 +41,7 @@ import shutil
 import socket
 import subprocess
 import threading
+import tempfile
 import time
 import struct
 import zlib
@@ -497,13 +498,215 @@ def _bundle_craftmaster_native_libraries(app: Path) -> list[Path]:
     return sorted((destination / name for name in copied), key=str)
 
 
+_MACHO_MAGIC = {b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf',
+             b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca',
+             b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xce',
+             b'\xca\xfe\xba\xbf', b'\xbf\xba\xfe\xca'}
+
+
+def _file_sha256(path: Path) -> str:
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def _unsigned_framework_copy(source: Path, destination: Path) -> None:
+    """Normalize only the signature, using the native Apple tools on a copy."""
+    shutil.copyfile(source, destination)
+    destination.chmod(0o755)
+    result = subprocess.run(['/usr/bin/otool', '-l', str(destination)],
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError('Cannot inspect framework Mach-O: ' + str(source) + '\n' +
+                           (result.stderr or result.stdout).strip())
+    if re.search(r'^\s*cmd LC_CODE_SIGNATURE\s*$', result.stdout, re.MULTILINE):
+        _codesign(['--remove-signature', str(destination)])
+
+
+def _same_unsigned_framework_binary(left: Path, right: Path, scratch: Path) -> bool:
+    """Permit independently signed aliases only if their unsigned bytes match."""
+    for path in (left, right):
+        with path.open('rb') as stream:
+            if stream.read(4) not in _MACHO_MAGIC:
+                return False
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='Framework-', dir=scratch) as temporary:
+        unsigned_left = Path(temporary) / 'Alias'
+        unsigned_right = Path(temporary) / 'Canonical'
+        _unsigned_framework_copy(left, unsigned_left)
+        _unsigned_framework_copy(right, unsigned_right)
+        same = filecmp.cmp(unsigned_left, unsigned_right, shallow=False)
+        if not same:
+            print('[MAC SIGN] Unsigned framework SHA-256 differs: '
+                  f'{_file_sha256(unsigned_left)} != {_file_sha256(unsigned_right)}',
+                  flush=True)
+        return same
+
+
+def _replace_framework_alias(alias: Path, target: Path, relative: str, *,
+                             executable: Path | None = None,
+                             signature_scratch: Path | None = None) -> None:
+    """Restore one native alias after checking bytes or signing-only differences."""
+    if alias.is_symlink():
+        if os.readlink(alias) != relative or alias.resolve(strict=True) != target.resolve(strict=True):
+            raise RuntimeError('Unexpected framework symlink: ' + str(alias))
+        return
+    if alias.exists():
+        def compare(left: Path, right: Path) -> None:
+            if left.is_symlink() or right.is_symlink():
+                raise RuntimeError('Unexpected link inside flattened framework: ' + str(left))
+            if left.is_dir() and right.is_dir():
+                for member in left.iterdir():
+                    compare(member, right / member.name)
+            elif left.is_file() and right.is_file():
+                if filecmp.cmp(left, right, shallow=False):
+                    return
+                # Only the primary framework executable may have received
+                # independent signatures in the flattened producer archive.
+                # Installed Stage never supplies scratch and requires exact bytes.
+                if (signature_scratch is not None and right == executable and
+                        _same_unsigned_framework_binary(left, right, signature_scratch)):
+                    print('[MAC SIGN] Verified signature-only framework alias difference: '
+                          + str(left), flush=True)
+                    return
+                raise RuntimeError('Conflicting flattened framework member: ' + str(left) +
+                                   f' ({left.stat().st_size} bytes, SHA-256 {_file_sha256(left)})\n'
+                                   f'Canonical member: {right} ({right.stat().st_size} bytes, '
+                                   f'SHA-256 {_file_sha256(right)})')
+            else:
+                raise RuntimeError('Conflicting flattened framework member: ' + str(left) +
+                                   '; expected counterpart: ' + str(right))
+        compare(alias, target)
+        if alias.is_dir():
+            shutil.rmtree(alias)
+        else:
+            alias.unlink()
+    alias.symlink_to(relative, target_is_directory=target.is_dir())
+
+
+def restore_framework_layouts(app: Path, *, signature_scratch: Path | None = None) -> list[Path]:
+    """Reconstruct macOS framework links from verified regular-file payloads.
+
+    Wheels and the Server environment archive contain flattened aliases.
+    Only the native application needs Apple's versioned bundle topology;
+    the source archive and generic release-file collector remain link-free.
+    Never choose between multiple concrete framework versions or discard
+    conflicting executable content. Build may compare unsigned copies of
+    independently signed primary executables; Stage requires exact bytes.
+    """
+    framework_link_inventory(app)
+    frameworks = []
+    contents = app / 'Contents'
+    # Traverse physical directories only. Repair an outer framework before
+    # visiting its children so duplicate Current/Resources trees disappear.
+    def visit(directory: Path):
+        for member in sorted(directory.iterdir(), key=str):
+            if member.is_symlink() or not member.is_dir():
+                continue
+            if member.suffix == '.framework':
+                yield member
+            yield from visit(member)
+
+    for framework in visit(contents):
+        if framework.is_symlink() or not framework.is_dir():
+            raise RuntimeError('Unsafe framework bundle: ' + str(framework))
+        versions = framework / 'Versions'
+        if not versions.is_dir() or versions.is_symlink():
+            raise RuntimeError('Missing framework Versions directory: ' + str(framework))
+        concrete = [member for member in versions.iterdir() if member.name != 'Current']
+        if (len(concrete) != 1 or not concrete[0].is_dir() or concrete[0].is_symlink()):
+            raise RuntimeError('Expected one concrete framework version: ' + str(framework))
+        version = concrete[0]
+        executable = version / framework.stem
+        info = version / 'Resources/Info.plist'
+        if (not executable.is_file() or executable.is_symlink() or
+                not info.is_file() or info.is_symlink()):
+            raise RuntimeError('Incomplete versioned framework: ' + str(framework))
+        with info.open('rb') as stream:
+            metadata = plistlib.load(stream)
+        if metadata.get('CFBundleExecutable') != framework.stem:
+            raise RuntimeError('Unexpected framework executable metadata: ' + str(info))
+        _replace_framework_alias(versions / 'Current', version, version.name,
+                                 executable=executable, signature_scratch=signature_scratch)
+        # Restore all existing top-level aliases plus standard framework
+        # members. Other concrete top-level content cannot be signed safely.
+        names = {member.name for member in framework.iterdir() if member.name != 'Versions'}
+        names.update(name for name in (framework.stem, 'Resources', 'Headers',
+                     'Helpers', 'Documentation', 'Libraries', 'Frameworks', 'Modules')
+                     if (version / name).exists())
+        for name in sorted(names):
+            target = version / name
+            if not target.exists() or target.is_symlink():
+                raise RuntimeError('Unrecognized top-level framework member: ' + str(framework / name))
+            _replace_framework_alias(framework / name, target, 'Versions/Current/' + name,
+                                     executable=executable, signature_scratch=signature_scratch)
+        frameworks.append(framework)
+    return frameworks
+
+
+def framework_link_inventory(app: Path) -> dict[str, str]:
+    """Record the native bundle link topology without following directory aliases."""
+    if not app.is_dir() or app.is_symlink():
+        raise RuntimeError('Missing or unsafe Mac application: ' + str(app))
+    root = app.resolve(strict=True)
+    links = {}
+    for path in root.rglob('*'):
+        if not path.is_symlink():
+            continue
+        relative = path.relative_to(root)
+        link = os.readlink(path)
+        owners = [parent for parent in path.parents if parent.suffix == '.framework'
+                  and parent.is_relative_to(root)]
+        if not owners or os.path.isabs(link):
+            raise RuntimeError('Unsafe Mac application link: ' + str(path))
+        framework = owners[0]
+        member = path.relative_to(framework)
+        if member == Path('Versions/Current'):
+            valid = (Path(link).name == link and link not in ('.', '..', 'Current')
+                     and (path.parent / link).is_dir()
+                     and not (path.parent / link).is_symlink())
+        else:
+            valid = (len(member.parts) == 1 and member.name != 'Versions'
+                     and link == 'Versions/Current/' + member.name)
+        if not valid or not path.resolve(strict=True).is_relative_to(framework):
+            raise RuntimeError('Unsafe Mac framework link: ' + str(path))
+        links[relative.as_posix()] = link
+    return links
+
+
+def _nested_signing_targets(app: Path, frameworks: list[Path], vm: Path) -> list[Path]:
+    """Sign framework executables via their bundles, never as loose aliases."""
+    primary = {framework / 'Versions' / os.readlink(framework / 'Versions/Current') / framework.stem
+               for framework in frameworks}
+    excluded = primary | {vm, app / 'Contents/MacOS/CinterForgeTerminal'}
+    targets = list(frameworks)
+    for nested in (app / 'Contents').rglob('*'):
+        if nested in excluded or nested.is_symlink() or not nested.is_file():
+            continue
+        with nested.open('rb') as executable:
+            if executable.read(4) in _MACHO_MAGIC:
+                targets.append(nested)
+    return sorted(targets, key=lambda path: (-len(path.parts), str(path)))
+
+
+def _codesign(arguments: list[str]) -> None:
+    """Keep Apple's actual diagnostic in the lifecycle log; fail immediately."""
+    command = ['/usr/bin/codesign', *arguments]
+    result = subprocess.run(command, capture_output=True, text=True)
+    for output in (result.stdout, result.stderr):
+        if output:
+            print(output.rstrip(), flush=True)
+    if result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, command,
+                                            output=result.stdout, stderr=result.stderr)
+
+
 def _sign_and_verify_with_login_keychain(app: Path) -> None:
     """Seal the *finished* app, after the executable, icon and plist are written.
 
     Copying a Mach-O or changing Info.plist after signing invalidates the seal.
     Ad-hoc signing is for local development only. For distribution, Build
     uses a Developer ID Application keychain identity and notarizes the exact
-    final package copy before creating the immutable release ZIP.
+    final package copy during DMG publication.
     """
     if os.uname().sysname != 'Darwin':
         raise RuntimeError('macOS application signing requires the macOS host')
@@ -513,13 +716,10 @@ def _sign_and_verify_with_login_keychain(app: Path) -> None:
     if craftmaster_receipt is not None:
         from host.lifecycle.craftmaster_dependency import verify_embedded_craftmaster
         verify_embedded_craftmaster(app, 'mac')
-        craftmaster_libraries = _bundle_craftmaster_native_libraries(app)
-    else:
-        craftmaster_libraries = []
-    # Seal the real VM launcher with only the unrestricted virtualization
-    # entitlement *before* sealing the outer app. --deep re-signs nested Mach-O
-    # files and previously stripped the VM's own entitlements. Preserve
-    # entitlements when re-signing the complete nested runtime closure.
+        _bundle_craftmaster_native_libraries(app)
+    # Seal the real VM launcher with its explicit virtualization entitlement.
+    # The outer signing pass must not re-sign this executable or change its
+    # entitlement; deep signing previously stripped it.
     from host.linux.launcher_signing import sign_launcher, has_virtualization_entitlement
     vm = app / 'Contents/Resources/Builds' / MAC_BEDROCK_GUEST / 'CinterBDSVM'
     if not vm.is_file():
@@ -537,45 +737,23 @@ def _sign_and_verify_with_login_keychain(app: Path) -> None:
         sign_launcher(vm)
     sign_flags = (['--options', 'runtime', '--timestamp'] if identity
                   else ['--timestamp=none'])
-    # --deep alone does not reliably sign loose dylibs under Resources.
-    # Sign each copy with the SAME identity as the app.
-    for library in craftmaster_libraries:
-        subprocess.run(['/usr/bin/codesign', '--force', '--sign', identity or '-',
-                        *sign_flags, str(library)], check=True,
-                       capture_output=True, text=True)
-    # Public beta and release are signed identically. Preserve the existing
-    # nested-code and VM entitlements; do not require a channel-specific file.
-    if identity:
-        # Apple notarization inspects *all* nested Mach-O code, including the
-        # private Python/Host runtime below Resources (which --deep alone does
-        # not necessarily discover). Sign inner code before sealing the app.
-        macho_magic = {b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf',
-                       b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca',
-                       b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xce'}
-        for nested in sorted((p for p in (app / 'Contents').rglob('*')
-                              if p.is_file() and not p.is_symlink()),
-                             key=lambda p: (-len(p.parts), str(p))):
-            if nested in (vm, app / 'Contents/MacOS/CinterForgeTerminal'):
-                continue
-            with nested.open('rb') as executable:
-                if executable.read(4) not in macho_magic:
-                    continue
-            subprocess.run(['/usr/bin/codesign', '--force', '--sign', identity,
-                            '--preserve-metadata=entitlements', *sign_flags,
-                            str(nested)], check=True, capture_output=True, text=True)
-    subprocess.run(['/usr/bin/codesign', '--force', '--deep',
-                    '--preserve-metadata=entitlements', '--sign', identity or '-',
-                    *sign_flags, str(app)], check=True, capture_output=True, text=True)
+    # Restore native framework topology before scanning Mach-O files. The
+    # filtered packaging copy also enters here after its aliases were flattened.
+    builds = next((parent for parent in app.resolve().parents if parent.name == 'Builds'), None)
+    if builds is None:
+        raise RuntimeError('Mac signing requires an application under the sibling Builds root')
+    frameworks = restore_framework_layouts(
+        app, signature_scratch=builds / 'Intermediates/CinterForgeTerminal/MacSigning')
+    framework_link_inventory(app)
+    for nested in _nested_signing_targets(app, frameworks, vm):
+        _codesign(['--force', '--sign', identity or '-',
+                   '--preserve-metadata=entitlements', *sign_flags, str(nested)])
+    # Record finalized embedded CraftMaster bytes before sealing the outer app.
+    if craftmaster_receipt is not None:
+        _refresh_signed_craftmaster_receipt(craftmaster_receipt)
+    _codesign(['--force', '--preserve-metadata=entitlements', '--sign', identity or '-',
+               *sign_flags, str(app)])
     _verify_signature(app)
-    if craftmaster_receipt is not None and _refresh_signed_craftmaster_receipt(craftmaster_receipt):
-        # --deep already signed the embedded Mach-O. Re-seal only the outer
-        # bundle's resource inventory: another --deep pass could change the
-        # executable again and invalidate the freshly recorded SHA-256.
-        subprocess.run(['/usr/bin/codesign', '--force',
-                        '--preserve-metadata=entitlements', '--sign', identity or '-',
-                        *sign_flags, str(app)],
-                       check=True, capture_output=True, text=True)
-        _verify_signature(app)
     if craftmaster_receipt is not None:
         from host.lifecycle.craftmaster_dependency import verify_embedded_craftmaster
         verify_embedded_craftmaster(app, 'mac')

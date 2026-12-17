@@ -194,7 +194,7 @@ def _input_identity(assets: dict[str, Path | bytes], target: str) -> dict:
     if target == 'mac':
         identity['@signing'] = [os.environ.get('CINTER_MAC_SIGN_IDENTITY', '') or 'ad-hoc',
                                 os.environ.get('CINTER_MAC_NOTARY_PROFILE', ''),
-                                'unified-public-signing-v1']
+                                'unified-public-signing-frameworks-v2']
     return identity
 
 
@@ -233,12 +233,17 @@ def build_four(builds: Path, *, release: str | None = None,
             try:
                 for name, detail in old['files'].items():
                     _source(builds, name, detail, target)
+                if target == 'mac':
+                    signed_parent = builds / 'Applications/CinterForgeTerminal/Prepared/MacSigned/MacSignedRelease'
+                    _check_mac_topology(signed_parent, old['framework_links'])
                 target_records[target] = old
                 print(f'[TERMINAL BUILD] {target} unchanged; reusing unpacked Build inputs', flush=True)
                 continue
             except (OSError, RuntimeError, ValueError, KeyError):
                 pass
-        if target == 'mac' and assets and all(isinstance(value, Path) for value in assets.values()):
+        if target == 'mac':
+            if not assets or not all(isinstance(value, Path) for value in assets.values()):
+                raise RuntimeError('Mac Build requires a complete staged application file inventory')
             # Sign a filtered, complete release bundle once IN BUILD, not Stage
             # or Publish; Stage uses the verified seal verbatim.
             signed_root = builds / 'Applications/CinterForgeTerminal/Prepared/MacSigned'
@@ -260,10 +265,19 @@ def build_four(builds: Path, *, release: str | None = None,
                              'bytes': source.stat().st_size,
                              'mode': up._release_file_mode(name, value),
                              'stat': _stat(source)}
-        fingerprint = _fingerprint({k: [v['sha256'], v['mode']] for k,v in entries.items()})
+        content = {k: [v['sha256'], v['mode']] for k,v in entries.items()}
+        topology = {}
+        if target == 'mac':
+            from host.mac.mac_app import framework_link_inventory
+            signed = signed_root / 'MacSignedRelease' / up.APP_ROOTS[target]
+            topology = framework_link_inventory(signed)
+        fingerprint = _fingerprint({'files': content, 'framework_links': topology}
+                                   if target == 'mac' else content)
         target_records[target] = {'input_identity': identity, 'fingerprint': fingerprint,
                            'bytes': sum(item['bytes'] for item in entries.values()),
                            'file_count': len(entries), 'files': entries}
+        if target == 'mac':
+            target_records[target]['framework_links'] = topology
         print(f'[TERMINAL BUILD] {target}: {len(entries)} unpacked files; '
               f'{target_records[target]["bytes"] / 1048576:.1f} MiB, no ZIP', flush=True)
     output = {'schema': BUILT_SCHEMA, 'release': release, 'targets': target_records,
@@ -275,14 +289,26 @@ def build_four(builds: Path, *, release: str | None = None,
                           for target, data in target_records.items()}}
 
 
-def _installed_state(root: Path, files: dict) -> str | None:
+def _check_mac_topology(root: Path, expected: dict[str, str]) -> None:
+    from host.mac.mac_app import framework_link_inventory
+    app = root / _up().APP_ROOTS['mac']
+    if framework_link_inventory(app) != expected:
+        raise RuntimeError('Installed Mac framework link topology differs from Build: ' + str(app))
+
+
+def _installed_state(root: Path, files: dict, *, framework_links: dict | None = None) -> str | None:
     # Receipt compares permissions as well as file metadata. Execute-bit drift
     # must force the existing Stage repair path even when a filesystem reports
     # no useful timestamp change.
+    if framework_links is not None:
+        try:
+            _check_mac_topology(root, framework_links)
+        except (OSError, RuntimeError):
+            return None
     state = {}
     for name in files:
         path = root / name
-        if path.is_symlink() or not path.is_file():
+        if (framework_links is None and path.is_symlink()) or not path.is_file():
             return None
         info = path.stat()
         state[name] = [info.st_size, info.st_mtime_ns, info.st_ctime_ns,
@@ -307,7 +333,8 @@ def _copy_verified(source: Path, dest: Path, detail: dict) -> None:
         Path(tmp).unlink(missing_ok=True)
 
 
-def _mac_install(builds: Path, root: Path, files: dict, *, target: str) -> int:
+def _mac_install(builds: Path, root: Path, files: dict, *, target: str,
+                 framework_links: dict[str, str]) -> int:
     """Same-volume atomic app replacement with rollback, but no archive step."""
     up = _up()
     app_name = up.APP_ROOTS['mac']
@@ -319,6 +346,11 @@ def _mac_install(builds: Path, root: Path, files: dict, *, target: str) -> int:
     try:
         for name, detail in files.items():
             _copy_verified(_source(builds, name, detail, target), candidate / name, detail)
+        # The regular-file inventory carries the bytes of each alias. Restore
+        # the exact Build topology before verifying the untouched signature.
+        from host.mac.mac_app import restore_framework_layouts
+        restore_framework_layouts(candidate / app_name)
+        _check_mac_topology(candidate, framework_links)
         if __import__('platform').system() == 'Darwin':
             from host.mac.mac_app import _verify_signature
             _verify_signature(candidate / app_name)
@@ -453,6 +485,12 @@ def _retired_stage_files(root: Path, files: dict, previous: dict,
     for name in sorted(retired):
         _safe_name(name, target)
         path = root / name
+        if target == 'mac':
+            # Mac Stage replaces the complete app atomically; never unlink
+            # retired paths through a native framework alias.
+            if path.exists() or path.is_symlink():
+                stale.append(path)
+            continue
         ancestor = path.parent
         while ancestor != root:
             if ancestor.is_symlink():
@@ -482,6 +520,7 @@ def stage_four(builds: Path, *, release: str | None = None,
     for target in selected:
         info = record['targets'][target]
         files = info['files']
+        framework_links = info.get('framework_links', {}) if target == 'mac' else None
         up._require_terminal_resource_pack(files, target, release)
         root = up._installed_release_path(steam, target, release)
         if root.is_symlink():
@@ -508,7 +547,7 @@ def stage_four(builds: Path, *, release: str | None = None,
         retired = _retired_stage_files(root, files, previous, target, release)
         unchanged = (not retired and
                      previous.get('build_fingerprint') == info['fingerprint'] and
-                     previous.get('installed_state') == _installed_state(root, files))
+                     previous.get('installed_state') == _installed_state(root, files, framework_links=framework_links))
         if unchanged and discovery_member is not None:
             staged = root / discovery_member
             unchanged = (staged.is_file() and not staged.is_symlink() and
@@ -526,7 +565,7 @@ def stage_four(builds: Path, *, release: str | None = None,
         for name, detail in files.items():
             _source(builds, name, detail, target)
         if target == 'mac':
-            changed = _mac_install(builds, root, files, target=target)
+            changed = _mac_install(builds, root, files, target=target, framework_links=framework_links)
         else:
             changed = 0
             for path in retired:
@@ -556,7 +595,7 @@ def stage_four(builds: Path, *, release: str | None = None,
                     raise RuntimeError('Directory blocks Stage file: ' + str(dest))
                 _copy_verified(_source(builds, name, detail, target), dest, detail)
                 changed += 1
-        state = _installed_state(root, files)
+        state = _installed_state(root, files, framework_links=framework_links)
         if state is None:
             raise RuntimeError('Incomplete unpacked Stage: ' + target)
         if discovery_member is not None:
@@ -582,7 +621,8 @@ def stage_four(builds: Path, *, release: str | None = None,
     return steam / 'Applications'
 
 
-def _check_stage_files(root: Path, files: dict[str, dict], target: str) -> str | None:
+def _check_stage_files(root: Path, files: dict[str, dict], target: str,
+                       *, framework_links: dict | None = None) -> str | None:
     """Verify bytes if Stage's fast metadata receipt changed after installation.
 
     Staged ctime can change without a single byte changing (e.g. filesystem
@@ -592,15 +632,17 @@ def _check_stage_files(root: Path, files: dict[str, dict], target: str) -> str |
 
     Return a precise first mismatch for the existing lifecycle Test failure.
     """
+    if framework_links is not None:
+        _check_mac_topology(root, framework_links)
     for name, detail in sorted(files.items()):
         _safe_name(name, target)
         path = root / name
-        if path.is_symlink() or not path.is_file():
+        if (framework_links is None and path.is_symlink()) or not path.is_file():
             return f'missing or unsafe staged file: {path}'
         # Do not trust a symlinked intermediate directory in the Steam tree.
         ancestor = path.parent
         while ancestor != root:
-            if ancestor.is_symlink():
+            if framework_links is None and ancestor.is_symlink():
                 return f'unsafe staged directory symlink: {ancestor}'
             if ancestor == ancestor.parent:
                 return f'staged file outside release root: {path}'
@@ -667,11 +709,12 @@ def status_four(builds: Path, *, release: str | None = None, install_root: Path 
                 # the multi-GiB DevTools closure). Content-check ONLY when
                 # metadata drifted, rather than fail on an unrelated ctime.
                 try:
+                    framework_links = info.get('framework_links', {}) if target == 'mac' else None
                     retired = _retired_stage_files(root, info['files'], receipt, target, release)
                     if retired:
                         reason = 'retired managed Stage file remains: ' + str(retired[0])
-                    elif receipt.get('installed_state') != _installed_state(root, info['files']):
-                        reason = _check_stage_files(root, info['files'], target)
+                    elif receipt.get('installed_state') != _installed_state(root, info['files'], framework_links=framework_links):
+                        reason = _check_stage_files(root, info['files'], target, framework_links=framework_links)
                 except (OSError, ValueError, KeyError, RuntimeError) as error:
                     reason = 'Stage file inspection failed: ' + str(error)
         correct = reason is None
@@ -774,6 +817,7 @@ def prepare_publish_packages(builds: Path, *, release: str | None = None,
                       up.APP_ROOTS['mac'])
             if not signed.is_dir() or signed.is_symlink():
                 raise RuntimeError('Signed macOS Build app missing before DMG Publish')
+            _check_mac_topology(signed.parent, info.get('framework_links', {}))
             publish_app = signed
             public = notarize and bool(os.environ.get('CINTER_MAC_SIGN_IDENTITY', '').strip())
             if public:

@@ -69,6 +69,8 @@ def main(argv: list[str] | None = None) -> int:
     from runtime import CinterForgeRuntimeWatchdog as _CinterForgeRuntimeWatchdog
     from runtime import CinterForgeService as _CinterForgeService
     arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] == '--debug-browser':
+        return _CinterForgeService.debug_browser_main(arguments[1:])
     if arguments and arguments[0] == '--terminal-cli':
         return _CinterForgeCommands.terminal_cli_main(arguments[1:])
     if arguments and arguments[0] == '--guest-shell':

@@ -1,5 +1,7 @@
 /* The native HTTP owner inserts this script only in the authenticated Desktop page. */
 window.CINTERFORGE_DESKTOP_HOST = true;
+// Desktop is a workspace profile, not the Steam transport.
+window.CINTERFORGE_HOST_MODE = "Terminal";
 window.CINTERFORGE_WEB_MODE = false;
 
 // The native ready callback must mean the integrated shell, not just the PTY

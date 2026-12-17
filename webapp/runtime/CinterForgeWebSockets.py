@@ -48,6 +48,15 @@ def _is_authorized(owner, header: dict[str, str], address: str, port: int) -> bo
             return False
     except (ValueError, IndexError, AttributeError):
         return False
+    if getattr(owner, 'browser_debug', False):
+        if address not in ('127.0.0.1', '::1') or dst_host != '127.0.0.1':
+            return False
+        try:
+            cookie = http.cookies.SimpleCookie(header.get('cookie', ''))
+            native = cookie['cinter_native'].value if 'cinter_native' in cookie else ''
+            return bool(native) and secrets.compare_digest(native, owner.native_cookie)
+        except (http.cookies.CookieError, ValueError, KeyError):
+            return False
     if not owner.lan_login:
         return True
     try:
@@ -155,7 +164,7 @@ class _SidecarTCPServer(socketserver.ThreadingTCPServer):
         self.kind = kind
         self.connections = set()
         self.connections_lock = threading.Lock()
-        super().__init__(('0.0.0.0', port), _SocketHandler)
+        super().__init__(('127.0.0.1' if getattr(owner, 'browser_debug', False) else '0.0.0.0', port), _SocketHandler)
 
     def register(self, sock):
         with self.connections_lock:
@@ -333,7 +342,7 @@ class _ViewerHTTPServer(http.server.ThreadingHTTPServer):
     def __init__(self, owner, kind):
         self.owner = owner
         self.kind = kind
-        super().__init__(('0.0.0.0', VIEWER_HTTP_PORTS[kind]), _ViewerHTTPHandler)
+        super().__init__(('127.0.0.1' if getattr(owner, 'browser_debug', False) else '0.0.0.0', VIEWER_HTTP_PORTS[kind]), _ViewerHTTPHandler)
 
 
 class _ViewerHTTPHandler(http.server.BaseHTTPRequestHandler):
@@ -429,6 +438,14 @@ class _ViewerHTTPHandler(http.server.BaseHTTPRequestHandler):
 
 def _viewer_authorized(owner, headers, address):
     """Browser asset auth matches the primary service's setpass cookies."""
+    if getattr(owner, 'browser_debug', False):
+        try:
+            cookie = http.cookies.SimpleCookie(headers.get('Cookie', ''))
+            native = cookie['cinter_native'].value if 'cinter_native' in cookie else ''
+            return (address in ('127.0.0.1', '::1') and bool(native) and
+                    secrets.compare_digest(native, owner.native_cookie))
+        except (http.cookies.CookieError, ValueError, KeyError):
+            return False
     if not owner.lan_login:
         return True
     try:
@@ -455,12 +472,12 @@ class CinterForgeSidecarPorts:
                 sidecar = _ViewerHTTPServer(self.owner, kind)
                 self.servers.append(sidecar)
                 threading.Thread(target=sidecar.serve_forever, name='cinter-' + kind + '-viewer', daemon=True).start()
-                self.owner.log_event(kind + ' desktop HTTP listening on 0.0.0.0:' + str(VIEWER_HTTP_PORTS[kind]))
+                self.owner.log_event(kind + ' desktop HTTP listening on ' + sidecar.server_address[0] + ':' + str(VIEWER_HTTP_PORTS[kind]))
             for kind, port in (('terminal', TERMINAL_PORT), ('linux', VNC_PORTS['linux']), ('win', VNC_PORTS['win'])):
                 sidecar = _SidecarTCPServer(self.owner, port, kind)
                 self.servers.append(sidecar)
                 threading.Thread(target=sidecar.serve_forever, name='cinter-' + kind + '-ws', daemon=True).start()
-                self.owner.log_event(kind + ' WebSocket listening on 0.0.0.0:' + str(port))
+                self.owner.log_event(kind + ' WebSocket listening on ' + sidecar.server_address[0] + ':' + str(port))
         except Exception:
             self.stop()
             raise

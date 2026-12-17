@@ -826,6 +826,45 @@ def craftmaster_world_command(builds: Path, args: list[str], *, optional: bool =
         env.pop('CINTER_CRAFTMASTER_OPTIONAL_WORLD_SETUP', None)
     subprocess.run([sys.executable, '-B', str(source / 'Cinter'), *args], cwd=source, env=env, check=True)
 
+def stage_developer_java(builds: Path) -> None:
+    """Update an existing consented Terminal development server from owner Setup.
+
+    The owner runtime and Terminal's writable Servers/Java are separate
+    installations. Never download here or accept a license for the user.
+    """
+    root = builds / 'Servers/Java'
+    if not root.is_dir():
+        return
+    owner = craftmaster_bedrock_module(builds, 'CinterForgeJava')
+    if _local_craftmaster(builds):
+        source, _ = _source_roots(builds)
+        cm = owner.provider(source / 'lifecycle', staged=False)
+    else:
+        cm = owner.provider(_published_data(builds))
+    if not cm.java_eula_accepted(root):
+        return
+    cached = (builds / 'Applications/CinterForgeCraftMaster/Server/Java'
+              / f'minecraft_server_{cm.JAVA_VERSION}.jar')
+    owner.server_jar(root, cm, acquire=True, cached=cached, cache_only=True)
+
+
+def refresh_craftmaster_java(builds: Path) -> None:
+    """Explicit Setup checks the owner release even when local receipts are current.
+
+    Build/Dev keep their offline freshness checks. On a fresh machine normal
+    owner Setup will perform the initial discovery after its prerequisites.
+    """
+    if not _local_craftmaster(builds):
+        return
+    root = builds / 'Applications/CinterForgeCraftMaster/Setup'
+    if not any(root.glob('*.json')):
+        return
+    source, _ = _source_roots(builds)
+    env = dict(_host_environment(builds), CINTER_CRAFTMASTER_SKIP_WORLD_SETUP='1')
+    subprocess.run([sys.executable, '-B', str(source / 'Cinter'), 'setup', 'java'],
+                   cwd=source, env=env, check=True)
+
+
 def setup_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
                       guest: bool = False, docker: str | None = None) -> None:
     """Provision selected local builds, or only runtime prerequisites for published Stage."""

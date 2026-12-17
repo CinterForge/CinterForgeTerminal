@@ -74,6 +74,7 @@ const path = require("node:path");
     vm.createContext(context);
     vm.runInContext(fs.readFileSync(bootstrap, "utf8"), context);
     vm.runInContext(fs.readFileSync(webapp, "utf8"), context);
+    assert.equal(context.window.CINTERFORGE_HOST_MODE, "Terminal");
     const app = context.Cinter;
     app.viewerServiceBase = "http://127.0.0.1:20300/card-service";
     app.gWorkspaces = registry;
@@ -98,6 +99,58 @@ const path = require("node:path");
     assert.equal(payload.default_workspace, "Terminal");
     reply.body = {app_mode: "Mobile", default_workspace: "ViewAR"};
     await assert.rejects(app.FetchDesktopInitialization("/app_mode.json"), /expected Desktop\/Terminal/);
+    // Full developer mode shows ordinary workspaces, but never hidden
+    // host-specific panes. Normal Desktop remains entitlement-gated.
+    app.app_mode = "Desktop";
+    app.gDesktopEntitlements = new Set();
+    app.gDesktopDevelopmentAccess = false;
+    app.gDesktopFullAccess = false;
+    assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === "Code")), false);
+    assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === "Identifire")), false);
+    app.gDesktopDevelopmentAccess = true;
+    app.gDesktopFullAccess = true;
+    for (const name of ["Terminal", "Collection", "Cinter", "Forge", "Code", "Publish", "Convert", "Voxel"]) {
+        assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === name)), true, name);
+    }
+    for (const name of ["Plugin", "Mosaic", "Identifire", "Brewery", "Research", "Universe", "Lobby", "DS", "ViewAR", "Template", "Help"]) {
+        assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === name)), false, name);
+    }
+    // The Steam transport requires the actual native reset handshake. A
+    // Terminal page must neither send Steam messages nor wait on that bridge.
+    const bridgeSource = fs.readFileSync(path.join(__dirname,
+        "../../../CinterForgeWebApp/static/Code/Cinter/Communications/CinterBridge.js"), "utf8");
+    for (const host of ["Terminal", "Browser", "Steam"]) {
+        const messages = [];
+        let timers = 0;
+        const bridgeWindow = { CINTERFORGE_HOST_MODE: host };
+        const bridgeContext = {
+            window: bridgeWindow, console: {log() {}, warn() {}},
+            alert: message => messages.push(message),
+            setInterval: () => { timers++; return 1; }, clearInterval() {},
+            setTimeout: () => { timers++; return 2; }, clearTimeout() {},
+            fetch: () => { throw new Error("Steam commands must never use HTTP fallback"); }
+        };
+        vm.runInNewContext(bridgeSource, bridgeContext);
+        const bridge = bridgeWindow.CinterBridge;
+        if (host !== "Browser") bridge.reset();
+        if (host === "Steam") {
+            assert.equal(bridge.isSteamHost(), true);
+            bridge._onNative(JSON.stringify({t: "pong"}));
+            const pending = bridge.request("cinterforge.feature.inventory", {});
+            assert.equal(messages.length, 1);
+            const request = JSON.parse(messages[0].split("|")[1]);
+            bridge._onNative(JSON.stringify({t: request.t, id: request.id, ok: true}));
+            assert.equal((await pending).ok, true);
+        } else {
+            assert.equal(bridge.isSteamHost(), false);
+            assert.equal((await bridge.request("cinterforge.feature.inventory", {})).ok, false);
+            assert.equal((await bridge.request("cinter.command", {command: "/steam/overlay/status"})).ok, false);
+            if (host === "Terminal") assert.equal(await bridge.ready(), false);
+            assert.equal(messages.length, 0);
+            assert.equal(timers, 0);
+        }
+    }
+    console.log("Steam host handshake and Terminal/browser isolation passed");
     console.log("Desktop startup: actual HTTP error, no fallback or retry, strict Desktop response passed");
     console.log("Desktop session adapter: open/select/close, preserved session surface, entitlement gate passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });

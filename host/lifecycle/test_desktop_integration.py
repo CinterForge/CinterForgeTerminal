@@ -100,7 +100,8 @@ class Handler:
     ('/card-service/automation/installed-plugins?force=true', {}),
     ('/card-service/unknown', {}),
 ])
-def test_proxy_rejects_before_dispatch(path, kwargs):
+def test_proxy_rejects_before_dispatch(path, kwargs, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "webapp"))
     handler = Handler(path, **kwargs)
     assert DESKTOP.proxy_card_service(handler, 'GET')
     assert handler.response[0] in (400, 403)
@@ -110,14 +111,83 @@ def test_proxy_rejects_before_dispatch(path, kwargs):
 @pytest.mark.parametrize('path,target', [
     ('/card-service/Code/Workspaces/app_mode.json?mode=Desktop', '/Code/Workspaces/app_mode.json?mode=Desktop'),
     ('/card-service/gallery?folder=Cards', '/gallery?folder=Cards'),
-    ('/card-service/user?/Cards/Example/Example.jpg', '/user?/Cards/Example/Example.jpg'),
-    ('/cinter/file?ref=PlugIns/Templates/Example.jpg', '/cinter/file?ref=PlugIns/Templates/Example.jpg'),
+    ('/card-service/user?/Cards/Example/Example.jpg', '/cinter/file?ref=Cards%2FExample%2FExample.jpg'),
+    ('/cinter/file?ref=PlugIns/Templates/Example.jpg', '/cinter/file?ref=PlugIns%2FTemplates%2FExample.jpg'),
+    ('/cinter/file?ref=Catalog/cinterforge_catalog_metadata.json', '/cinter/file?ref=Catalog%2Fcinterforge_catalog_metadata.json'),
+    ('/cinter/file?ref=repo:Catalog/Packs/PACK-CINTER.jpg', '/cinter/file?ref=Catalog%2FPacks%2FPACK-CINTER.jpg'),
+    ('/api/v1/virtual-folders', '/api/v1/virtual-folders'),
+    ('/api/v1/virtual-folders/favorites', '/api/v1/virtual-folders/favorites'),
 ])
 def test_proxy_dispatches_real_route_contract(path, target):
     handler = Handler(path)
     assert DESKTOP.proxy_card_service(handler, 'GET')
     assert handler.calls == [('GET', target)]
     assert handler.response[0] == 200
+
+
+@pytest.mark.parametrize('route', ['/cinter.conversation.list', '/cinter.conversation.load',
+                                   '/cinter.conversation.save', '/rag.status'])
+def test_native_conversation_routes_require_exact_origin(route):
+    for kwargs in ({'native': False}, {'origin': 'http://127.0.0.1:20330'}, {},
+                   {'origin': 'http://127.0.0.1:20300', 'host': 'example.org:20300'}):
+        handler = Handler(route, **kwargs)
+        assert DESKTOP.proxy_card_service(handler, 'POST')
+        assert handler.response[0] == 403 and not handler.calls
+    handler = Handler(route, origin='http://127.0.0.1:20300')
+    assert DESKTOP.proxy_card_service(handler, 'POST')
+    assert handler.calls == [('POST', route)]
+    assert handler.response[0] == 200
+    handler = Handler(route + '?command=other', origin='http://127.0.0.1:20300')
+    assert DESKTOP.proxy_card_service(handler, 'POST')
+    assert handler.response[0] == 400 and not handler.calls
+
+
+def test_native_feature_inventory_route():
+    path = '/card-service/native/feature-inventory'
+    handler = Handler(path, native=False)
+    assert DESKTOP.proxy_card_service(handler, 'GET')
+    assert handler.response[0] == 403 and not handler.calls
+    handler = Handler(path)
+    assert DESKTOP.proxy_card_service(handler, 'GET')
+    assert handler.calls == [('GET', '/native/feature-inventory')]
+
+
+def test_native_chat_stream_preserves_events():
+    from contextlib import contextmanager
+    handler = Handler('/cinter.chat', origin='http://127.0.0.1:20300')
+    handler.headers['Content-Type'] = 'application/json'
+    handler.rfile = io.BytesIO(b'{}')
+    handler.headers['Content-Length'] = '2'
+    chunks = iter([b'@@HOPE@@{"type":"text"}\n', b'@@HOPE@@{"type":"done"}\n', b''])
+    headers = {}
+    handler.send_response = lambda status: headers.update(status=status)
+    handler.send_header = lambda key, value: headers.update({key: value})
+    handler.end_headers = lambda: None
+    handler.wfile = io.BytesIO()
+
+    @contextmanager
+    def open_response(method, target, **kwargs):
+        assert method == 'POST' and target == '/cinter.chat'
+        assert kwargs['body'] == b'{}'
+        yield SimpleNamespace(status=200, getheader=lambda name: 'text/plain',
+                              read1=lambda size: next(chunks))
+
+    handler.server.card_service.open_response = open_response
+    assert DESKTOP.proxy_card_service(handler, 'POST')
+    assert handler.wfile.getvalue() == b'@@HOPE@@{"type":"text"}\n@@HOPE@@{"type":"done"}\n'
+    assert headers['status'] == 200 and headers['Connection'] == 'close'
+    assert handler.close_connection
+    assert not handler.calls
+
+
+def test_native_projects_catalog_uses_workspace_without_exposing_paths(tmp_path):
+    import threading
+    projects = [tmp_path / 'STORY-Zork-I', tmp_path / 'STORY-Dracula', tmp_path / 'STORY-Zork-I']
+    owner = SimpleNamespace(code_workspace=SimpleNamespace(lock=threading.RLock(),
+                                                           _story_projects=lambda: projects))
+    result = DESKTOP.desktop_project_catalog(owner)
+    assert [row['story_id'] for row in result['projects']] == ['STORY-Dracula', 'STORY-Zork-I']
+    assert str(tmp_path) not in json.dumps(result)
 
 
 @pytest.mark.parametrize('target,arch', [('mac', 'arm64'), ('win', 'x64'), ('linux', 'x64')])
@@ -145,6 +215,170 @@ def test_stage_rejects_invalid_environment(tmp_path):
     assert not (tmp_path / 'CardService').exists()
 
 
+def _flattened_qt_framework(app):
+    import plistlib
+    import shutil
+
+    framework = app / 'Contents/Resources/Builds/CardService/python/pymeshlab/Frameworks/QtCore.framework'
+    version = framework / 'Versions/5'
+    (version / 'Resources').mkdir(parents=True)
+    (version / 'QtCore').write_bytes(b'\xcf\xfa\xed\xfe' + b'framework test bytes')
+    (version / 'QtCore').chmod(0o755)
+    (version / 'Resources/Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'QtCore'}))
+    (version / 'Resources/data.txt').write_bytes(b'framework resources')
+    shutil.copytree(version, framework / 'Versions/Current')
+    shutil.copytree(version / 'Resources', framework / 'Resources')
+    shutil.copy2(version / 'QtCore', framework / 'QtCore')
+    return framework
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='macOS framework links require POSIX symlinks')
+def test_mac_framework_layout_and_signing_targets(tmp_path):
+    from host.mac.mac_app import (restore_framework_layouts, framework_link_inventory,
+                                 _nested_signing_targets)
+
+    app = tmp_path / 'Terminal.app'
+    framework = _flattened_qt_framework(app)
+    loose = app / 'Contents/Resources/libexample.dylib'
+    loose.write_bytes(b'\xcf\xfa\xed\xfe' + b'loose code')
+    vm = app / 'Contents/Resources/CinterBDSVM'
+    vm.write_bytes(b'\xcf\xfa\xed\xfe' + b'VM code')
+    assert restore_framework_layouts(app) == [framework]
+    assert restore_framework_layouts(app) == [framework]  # already canonical
+    links = framework_link_inventory(app)
+    assert len(links) == 3
+    assert os.readlink(framework / 'Versions/Current') == '5'
+    assert os.readlink(framework / 'QtCore') == 'Versions/Current/QtCore'
+    assert set(_nested_signing_targets(app, [framework], vm)) == {framework, loose}
+
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='macOS framework links require POSIX symlinks')
+def test_mac_framework_flattened_inventory_roundtrip(tmp_path):
+    from host.mac.mac_app import restore_framework_layouts, framework_link_inventory
+    from host.lifecycle import universal_package as up
+    from host.lifecycle import unpacked_release as release
+
+    builds = tmp_path / 'Builds'
+    app = builds / up.APP_ROOTS['mac']
+    framework = _flattened_qt_framework(app)
+    restore_framework_layouts(app)
+    links = framework_link_inventory(app)
+    # The existing collector still emits only ordinary file bytes. Unpacked
+    # Stage must reconstitute the exact native links before checking signatures.
+    inventory = {}
+    for name, source in up._files_under(app, app.name).items():
+        assert not source.is_symlink()
+        inventory[name] = {'source': str(source), 'sha256': release._sha(source),
+                           'bytes': source.stat().st_size, 'stat': release._stat(source),
+                           'mode': up._release_file_mode(name, source)}
+    root = tmp_path / 'Installed'
+    root.mkdir()
+    # This fixture checks filesystem operations, not the macOS signature.
+    # Native macOS verification is covered by the real installed smoke test.
+    candidate = root / app.name
+    for name, record in inventory.items():
+        release._copy_verified(Path(record['source']), root / name, record)
+    restore_framework_layouts(candidate)
+    assert framework_link_inventory(candidate) == links
+    assert release._installed_state(root, inventory, framework_links=links)
+    assert release._check_stage_files(root, inventory, 'mac', framework_links=links) is None
+    alias = candidate / (framework / 'QtCore').relative_to(app)
+    alias.unlink()
+    alias.write_bytes((framework / 'QtCore').read_bytes())
+    assert release._installed_state(root, inventory, framework_links=links) is None
+    with pytest.raises(RuntimeError, match='topology differs'):
+        release._check_stage_files(root, inventory, 'mac', framework_links=links)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='macOS framework links require POSIX symlinks')
+@pytest.mark.parametrize('problem', ['conflicting', 'multiple-versions', 'external-link'])
+def test_mac_framework_rejects_unsafe_or_ambiguous_input(tmp_path, problem):
+    from host.mac.mac_app import restore_framework_layouts
+
+    app = tmp_path / 'Terminal.app'
+    framework = _flattened_qt_framework(app)
+    if problem == 'conflicting':
+        (framework / 'Resources/data.txt').write_bytes(b'different data')
+        match = 'Conflicting flattened framework member'
+    elif problem == 'multiple-versions':
+        (framework / 'Versions/6').mkdir()
+        match = 'Expected one concrete framework version'
+    else:
+        (framework / 'QtCore').unlink()
+        (framework / 'QtCore').symlink_to(tmp_path / 'outside')
+        match = 'Unsafe Mac application link'
+    with pytest.raises(RuntimeError, match=match):
+        restore_framework_layouts(app)
+
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='macOS framework links require POSIX symlinks')
+@pytest.mark.parametrize('same_code', [True, False])
+def test_mac_framework_independent_signatures(tmp_path, monkeypatch, same_code):
+    from host.mac import mac_app
+
+    app = tmp_path / 'Terminal.app'
+    framework = _flattened_qt_framework(app)
+    canonical = framework / 'Versions/5/QtCore'
+    alias = framework / 'QtCore'
+    original = canonical.read_bytes()
+    canonical.write_bytes(original + b'|signature A')
+    alias.write_bytes((original if same_code else original + b'changed code') + b'|signature B')
+    (framework / 'Versions/Current/QtCore').write_bytes(original + b'|signature C')
+    # Exercise the real filesystem comparison/restore path using an Apple-tool
+    # double; the native signing test below exercises actual Mach-O signatures.
+    def strip_signature(source, destination):
+        destination.write_bytes(source.read_bytes().split(b'|signature')[0])
+
+    monkeypatch.setattr(mac_app, '_unsigned_framework_copy', strip_signature)
+    scratch = tmp_path / 'Intermediates'
+    with pytest.raises(RuntimeError, match='Conflicting flattened framework member'):
+        mac_app.restore_framework_layouts(app)  # installed Stage is byte-strict
+    if same_code:
+        assert mac_app.restore_framework_layouts(app, signature_scratch=scratch) == [framework]
+        assert alias.is_symlink()
+        assert canonical.read_bytes() == original + b'|signature A'
+        assert alias.read_bytes() == canonical.read_bytes()
+    else:
+        with pytest.raises(RuntimeError, match='Canonical member:'):
+            mac_app.restore_framework_layouts(app, signature_scratch=scratch)
+        assert not alias.is_symlink()
+        assert alias.read_bytes().endswith(b'changed code|signature B')
+    assert not list(scratch.iterdir())
+
+
+@pytest.mark.skipif(os.sys.platform != 'darwin', reason='requires native Apple signing tools')
+def test_mac_framework_native_signature_normalization(tmp_path):
+    import shutil
+    from host.mac import mac_app
+
+    app = tmp_path / 'Terminal.app'
+    framework = _flattened_qt_framework(app)
+    canonical = framework / 'Versions/5/QtCore'
+    source = tmp_path / 'Fixture.c'
+    source.write_text('int framework_fixture(void) { return 42; }\n')
+    first = tmp_path / 'Canonical.dylib'
+    second = tmp_path / 'Alias.dylib'
+    subprocess.run(['/usr/bin/clang', '-dynamiclib', str(source), '-o', str(first)],
+                   check=True)
+    shutil.copy2(first, second)
+    # Sign the two standalone Mach-O copies before putting them in a bundle.
+    for binary, identifier in ((first, 'com.cinterforge.fixture.a'),
+                               (second, 'com.cinterforge.fixture.b')):
+        subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--identifier',
+                        identifier, str(binary)], check=True)
+    alias = framework / 'QtCore'
+    shutil.copy2(first, canonical)
+    shutil.copy2(second, alias)
+    shutil.copy2(alias, framework / 'Versions/Current/QtCore')
+    assert alias.read_bytes() != canonical.read_bytes()
+    signed_canonical = canonical.read_bytes()
+    assert mac_app.restore_framework_layouts(
+        app, signature_scratch=tmp_path / 'Intermediates') == [framework]
+    assert alias.is_symlink() and alias.read_bytes() == signed_canonical
+
+
 def test_dynamic_session_adapter():
     subprocess.run(['node', str(REPO / 'host/lifecycle/test_desktop_sessions.js')], check=True)
 
@@ -158,8 +392,7 @@ def test_card_service_uses_explicit_mac_owner_artifact(tmp_path, monkeypatch, de
     owner = SimpleNamespace(builds=builds, system='mac')
     root = builds
     if developer:
-        root = (builds / 'Applications/CinterForgeTerminal/Applications/mac/arm64/Release'
-                / 'CinterForge Terminal.app/Contents/Resources/Builds')
+        root = builds / DESKTOP.DEV_ROOT
     manifest = root / 'CardService/launch.json'
     manifest.parent.mkdir(parents=True)
     launch = {'schema': 'cinterforge.desktop-card-service.v1',
@@ -210,6 +443,14 @@ def test_native_eval_and_manifest_are_scoped(tmp_path, monkeypatch):
         assert "'unsafe-eval'" in policy(path, True)
         assert "'unsafe-eval'" not in policy(path, False)
     assert "'unsafe-eval'" not in policy('/blockbench/index.html', True)
+    assert "connect-src 'self' data: blob:" in policy('/', True)
+    assert "connect-src 'self' data: blob:" not in policy('/', False)
+    card = WEBAPP / 'static/Assets/3D/Card'
+    for name in ('Card.gltf', 'card.bin', 'hdr_silver_and_gold_nebulae.env'):
+        assert _webapp_static_file(WEBAPP / 'static', '/Assets/3D/Card/' + name) == card / name
+    assert json.loads((card / 'Card.gltf').read_text())['buffers'][0]['uri'] == 'card.bin'
+    (tmp_path / 'private.bin').write_bytes(b'private')
+    assert _webapp_static_file(tmp_path, '/private.bin') is None
     manifest = tmp_path / 'site.webmanifest'
     manifest.write_text('{}')
     assert _webapp_static_file(tmp_path, '/site.webmanifest') == manifest
@@ -231,7 +472,7 @@ def test_packaged_card_service_registry_does_not_require_source_checkout(tmp_pat
     import sys
     monkeypatch.syspath_prepend(str(REPO / 'webapp'))
     from runtime.CinterForgeCardService import CinterForgeCardService
-    from runtime.CinterForgeDesktop import SITE
+    from runtime.CinterForgeDesktop import desktop_site
 
     if layout == 'installed-steam':
         outer = tmp_path / 'CinterForge'
@@ -261,11 +502,12 @@ def test_packaged_card_service_registry_does_not_require_source_checkout(tmp_pat
     interpreter.parent.mkdir(parents=True)
     interpreter.write_text('fixture interpreter')
     interpreter.chmod(0o755)
-    (builds / SITE).mkdir(parents=True)
-    (builds / SITE / 'index.html').write_text('<html></html>')
+    site = desktop_site(builds)
+    site.mkdir(parents=True)
+    (site / 'index.html').write_text('<html></html>')
     observed = []
 
-    def check_launch(self, command, *, cwd, env, log=None):
+    def check_launch(self, command, *, cwd, env, startup_timeout, log=None):
         result = subprocess.run([sys.executable, '-I', '-B', '-c',
             'import sys, json; sys.path.insert(0, sys.argv[1]); '
             'from cf.io import CinterIO as paths; '
@@ -417,6 +659,21 @@ assert "/ifplayer/host/{tail}" in routes
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_card_catalog_rejects_legacy_template_payload(tmp_path):
+    builds = tmp_path / 'Builds'
+    generation = builds / 'Templates/Manifest/template_generation_report.json'
+    generation.parent.mkdir(parents=True)
+    generation.write_text(json.dumps({'templates': []}))
+    packs = builds / 'Packs/Manifest/pack_dlc_manifest.json'
+    packs.parent.mkdir(parents=True)
+    packs.write_text(json.dumps({}))
+    (packs.parent / 'plugins_distribution.json').write_text(json.dumps({
+        'schema': 'cinterforge.plugins.distribution.v2', 'files': []}))
+    with pytest.raises(RuntimeError, match='current native Card Templates'):
+        STAGE.stage_card_catalog(builds, tmp_path / 'Catalog')
+    assert not (tmp_path / 'Catalog').exists()
+
+
 def test_current_catalog_and_checkout_free_initialization(tmp_path, monkeypatch):
     """Exercise staged catalog discovery, real FileIO init and authenticated GET.
 
@@ -438,18 +695,35 @@ def test_current_catalog_and_checkout_free_initialization(tmp_path, monkeypatch)
     output = builds / 'Templates/Output/CONV-CINTER.jpg'
     output.parent.mkdir(parents=True)
     face = b'\xff\xd8\xfffixture card'
-    output.write_bytes(face + b'payload')
+    import struct
+    weights = b'GGUF test model'
+    asset = 'Models/Pleias-RAG-1b-Q4_K_M.gguf'
+    blocks = [b'{}', json.dumps({'format': 'cinterforge.payload.assets',
+                              'assets': [{'path': asset, 'block': 2}]}).encode(), weights]
+    table_size = (len(blocks) + 1) * 8
+    offsets = [28 + table_size]
+    for block in blocks:
+        offsets.append(offsets[-1] + len(block))
+    marker = b'AI Control Data: '
+    offset = len(face) + len(marker) + 16
+    output.write_bytes(face + marker + f'{offset:016d}'.encode() + b'04200420'
+                       + struct.pack('<IIIII', 28, 3, 8, 8, table_size)
+                       + struct.pack('<' + 'Q' * len(offsets), *offsets) + b''.join(blocks))
     installer = builds / 'Templates/Installers/CONV-CINTER.jpg'
     installer.parent.mkdir(parents=True)
     installer.write_bytes(face)
     (output.parent / 'CONV-RETIRED.jpg').write_bytes(face)
     report = builds / 'Templates/Manifest/template_generation_report.json'
     report.parent.mkdir(parents=True)
-    report.write_text(json.dumps({'templates': [{'template': 'CONV-CINTER',
+    report.write_text(json.dumps({'payload_format': 'template-svg-rendered-v3',
+        'templates': [{'template': 'CONV-CINTER',
         'output': str(output), 'status': 'generated'}]}))
     pack = builds / 'Intermediates/Packs/PackMasters/PACK-CINTER-Example.jpg'
     pack.parent.mkdir(parents=True)
     pack.write_bytes(face)
+    staged = builds / 'Packs/Staged' / pack.name
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(face)
     manifest = builds / 'Packs/Manifest/pack_dlc_manifest.json'
     manifest.parent.mkdir(parents=True)
     manifest.write_text(json.dumps({'schema': 'cinterforge.pack_dlc_manifest.v1',
@@ -457,13 +731,16 @@ def test_current_catalog_and_checkout_free_initialization(tmp_path, monkeypatch)
     import hashlib
     records = []
     for relative, source in [('Packs/' + pack.name, pack), ('Catalog/Packs/' + pack.name, pack),
-                             ('Templates/' + output.name, output), ('Catalog/Templates/' + installer.name, installer)]:
+                             ('Templates/' + output.name, output), ('Catalog/Templates/' + output.name, output)]:
         data = source.read_bytes()
         digest = hashlib.sha256(data).hexdigest()
         records.append({'path': relative, 'bytes': len(data), 'sha256': digest,
                         'key': f'CinterForgePlugins/Distribution/beta/Native/Objects/{digest}/{relative}'})
     (manifest.parent / 'plugins_distribution.json').write_text(json.dumps({
-        'schema': 'cinterforge.plugins.distribution.v2', 'channel': 'beta', 'family': 'Native', 'files': records}))
+        'schema': 'cinterforge.plugins.distribution.v2', 'channel': 'beta', 'family': 'Native', 'files': records,
+        'catalog': {'template_payload_format': 'template-svg-rendered-v3',
+                    'builtin_model': {'id': 'pleias-rag-1b-q4_k_m', 'card': 'Templates/CONV-CINTER.jpg',
+                                      'asset': asset, 'bytes': len(weights), 'sha256': hashlib.sha256(weights).hexdigest()}}}))
     STAGE.stage_card_catalog(builds, catalog)
     assert sorted(path.name for path in (catalog / 'Templates').iterdir()) == ['CONV-CINTER.jpg']
     assert (catalog / 'Packs' / pack.name).read_bytes() == face
@@ -497,8 +774,10 @@ sys.path.insert(0, sys.argv[1])
 uci = types.ModuleType("cf.io.CinterUCI")
 uci.UCI = object
 uci.writeEXIF = lambda *args: None
+uci.get_embedded_asset_from_card = lambda *args: None
 uci.get_cached_embedded_json_blobs = lambda path: {
-    "template_json": {"template_name": Path(path).stem}}
+    "template_json": {"template_name": Path(path).stem},
+    "card_json": {"schema": "cinterforge.pack.payload.v1"} if Path(path).stem.startswith("PACK-") else {}}
 sys.modules[uci.__name__] = uci
 from cf.io import CinterFileIO as files, CinterHTTP as http
 from cf.io.CinterLocalHTTP import start_local_listener
@@ -529,14 +808,48 @@ async def verify():
                 assert response.status == 200, result
                 assert result["app_mode"] == "Desktop" and result["default_workspace"] == "Terminal"
                 assert result["entitlements"] == [] and result["account_authenticated"] is False
+                assert result.get("entitlement_policy") != "developer"
                 assert result["steam_id_hashed"] == "" and result["next_control_card_uci"] == ""
                 assert [entry["name"] for entry in result["templates"]] == ["CONV-CINTER"]
+            os.environ["CINTERFORGE_BUILD_MODE"] = "Debug"
+            async with client.get(url, headers={"X-CPH-Token": token}) as response:
+                result = await response.json()
+                assert response.status == 200, result
+                assert result["entitlement_policy"] == "developer"
+                assert result["workspace_access"] == "Full"
+            os.environ["CINTERFORGE_BUILD_MODE"] = "Release"
             storage = Path(os.environ["CINTERFORGE_INSTALL_STORAGE_ROOT"])
             assert (storage / "PlugIns/Templates/CONV-CINTER.jpg").is_file()
-            assert not (storage / "PlugIns/Packs/PACK-CINTER-Example.jpg").exists()
+            assert (storage / "PlugIns/Packs/PACK-CINTER-Example.jpg").is_file()
             assert (storage / "Catalog/Packs/PACK-CINTER-Example.jpg").is_file()
-            assert (storage / "PlugIns/Templates/CONV-CINTER.jpg").read_bytes().endswith(b"payload")
+            assert (storage / "PlugIns/Templates/CONV-CINTER.jpg").read_bytes().endswith(b"GGUF test model")
+            assert (storage / "Models/BuiltIn/pleias-rag-1b-q4_k_m/Pleias-RAG-1b-Q4_K_M.gguf").read_bytes() == b"GGUF test model"
             assert not (storage / "ServerSettings.json").exists()
+            # A second independent launch repairs missing/corrupt managed bytes
+            # from the sealed local source, even if the installed receipt is lost.
+            import urllib.request
+            urllib.request.urlopen = forbidden
+            user_data = storage / "Cards/personal.jpg"
+            user_data.parent.mkdir(parents=True, exist_ok=True)
+            user_data.write_bytes(b"personal Card")
+            template = storage / "PlugIns/Templates/CONV-CINTER.jpg"
+            pack = storage / "PlugIns/Packs/PACK-CINTER-Example.jpg"
+            model = storage / "Models/BuiltIn/pleias-rag-1b-q4_k_m/Pleias-RAG-1b-Q4_K_M.gguf"
+            catalog_template = storage / "Catalog/Templates/CONV-CINTER.jpg"
+            template.unlink()
+            pack.write_bytes(b"corrupt")
+            model.write_bytes(b"corrupt")
+            catalog_template.unlink()
+            (storage / "PlugIns/cinterforge_installed_plugins.json").write_text("broken json")
+            files.cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=True)
+            assert template.read_bytes().endswith(b"GGUF test model")
+            assert catalog_template.read_bytes() == template.read_bytes()
+            assert pack.read_bytes() == (Path(os.environ["CINTERFORGE_DESKTOP_CATALOG_ROOT"]) / "Packs/PACK-CINTER-Example.jpg").read_bytes()
+            assert model.read_bytes() == b"GGUF test model"
+            assert user_data.read_bytes() == b"personal Card"
+            times = [path.stat().st_mtime_ns for path in (template, pack, model, catalog_template)]
+            files.cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=True)
+            assert times == [path.stat().st_mtime_ns for path in (template, pack, model, catalog_template)]
             # An actual initialization failure must retain its message, not
             # become aiohttp's anonymous 500 page.
             def broken(*args):
@@ -1737,3 +2050,476 @@ def test_mac_linuxkit_installed_path_matches_server_sdk(tmp_path):
     (embedded / MAC_BEDROCK_GUEST / 'CinterBDSNetRelay').unlink()
     with pytest.raises(RuntimeError, match='networking dependency missing'):
         sdk.mac_bedrock_run_command(embedded, run)
+
+
+def test_local_application_repair_from_distribution(tmp_path, monkeypatch):
+    import stat
+    paths = load_module('native_paths', REPO / 'webapp/runtime/CinterForgePaths.py')
+    monkeypatch.setattr(paths.platform, 'system', lambda: 'Linux')
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path / 'Native'))
+    source = tmp_path / 'Media/CinterForge Terminal'
+    builds = source / 'Builds'
+    builds.mkdir(parents=True)
+    data = b'local bundled content'
+    member = builds / 'Payload.dat'
+    member.write_bytes(data)
+    member.chmod(0o644)
+    (source / 'InstallManifest.json').write_text(json.dumps({
+        'schema': 'cinterforge.native-install.v1', 'release': '2026.11.23', 'platform': 'linux',
+        'files': [{'path': 'Builds/Payload.dat', 'bytes': len(data), 'mode': 0o644,
+                   'sha256': hashlib.sha256(data).hexdigest()}]}))
+    dest = paths.repair_application_from_bundle(builds)
+    assert (dest / 'Builds/Payload.dat').read_bytes() == data
+    old = (dest / 'Builds/Payload.dat').stat().st_mtime_ns
+    assert paths.repair_application_from_bundle(dest / 'Builds') == dest
+    assert (dest / 'Builds/Payload.dat').stat().st_mtime_ns == old
+    (dest / 'Builds/Payload.dat').write_bytes(b'damaged')
+    assert paths.repair_application_from_bundle(builds) == dest
+    assert (dest / 'Builds/Payload.dat').read_bytes() == data
+    member.unlink()
+    with pytest.raises(RuntimeError, match='local distribution media'):
+        paths.repair_application_from_bundle(builds)
+
+
+@pytest.mark.parametrize('operation,expected', [
+    ('run', ['build', 'open']), ('debug', ['build', 'browser']),
+    ('all', ['pull', 'content', 'java-refresh', 'build']),
+])
+def test_dev_commands_delegate_without_publication(tmp_path, monkeypatch, operation, expected):
+    from host.lifecycle import development as dev
+    commands = []
+    monkeypatch.setattr(dev.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(dev, 'run', lambda cwd, *args, **kwargs: commands.append(args))
+    from host.lifecycle import craftmaster_dependency
+    monkeypatch.setattr(craftmaster_dependency, 'refresh_craftmaster_java',
+                        lambda builds: commands.append(('java-refresh',)))
+    assert dev.command(tmp_path / 'CinterForgeTerminal', tmp_path / 'Builds', [operation, 'dev']) == 0
+    observed = []
+    for command in commands:
+        if str(command[0]).endswith('/Cinter'):
+            observed.append(command[1])
+        elif command[0] == 'java-refresh':
+            observed.append('java-refresh')
+        elif command[0] == '/usr/bin/open':
+            observed.append('open')
+        elif '--debug-browser' in command:
+            assert command[-2:] == ('--builds', tmp_path / 'Builds')
+            observed.append('browser')
+    assert observed == expected
+
+
+def test_dev_content_uses_existing_setup_commands(tmp_path, monkeypatch):
+    from host.lifecycle import development as dev
+    commands = []
+    monkeypatch.setattr(dev, 'run', lambda cwd, *args, **kwargs: commands.append(args))
+    dev.content(tmp_path)
+    assert commands == [(tmp_path / 'Cinter', 'setup', kind, 'internal')
+                        for kind in ('stories', 'assets', 'content')]
+
+
+def test_dev_receipts_detect_uncommitted_edit_deletion_and_output_damage(tmp_path):
+    from host.lifecycle import development as dev
+    source = tmp_path / 'source'
+    source.mkdir()
+    (source / 'script.py').write_text('first')
+    output = tmp_path / 'product'
+    calls = []
+    def build():
+        calls.append('build')
+        output.write_text('product')
+    def step():
+        return dev.Receipts(tmp_path / 'receipts').phase('owner', [source], [output], build)
+    assert step()
+    assert not step()
+    (source / '.DS_Store').write_text('debris')
+    assert not step()
+    (source / 'script.py').write_text('other')
+    assert step()
+    (source / 'extra.py').write_text('added')
+    assert step()
+    (source / 'extra.py').unlink()
+    assert step()
+    output.write_text('damaged')
+    assert step()
+    output.unlink()
+    assert step()
+    assert not step()
+    assert len(calls) == 6
+
+
+def test_dev_pull_skips_dirty_and_fast_forwards_clean_checkout(tmp_path, monkeypatch):
+    from host.lifecycle import development as dev
+    def git(cwd, *args):
+        return subprocess.check_output(['git', '-C', str(cwd), *args], stderr=subprocess.STDOUT)
+    origin = tmp_path / 'origin'
+    origin.mkdir()
+    git(origin, 'init', '--initial-branch=main')
+    git(origin, 'config', 'user.name', 'Test')
+    git(origin, 'config', 'user.email', 'test@example.invalid')
+    (origin / 'source.txt').write_text('first')
+    git(origin, 'add', '.')
+    git(origin, 'commit', '-m', 'first')
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    clean = workspace / 'CinterForgeServer'
+    dirty = workspace / 'CinterForgeTerminal'
+    untracked_branch = workspace / 'cinterforge-leveldb'
+    later = workspace / 'CinterForgeCode'
+    detached = workspace / 'CinterForgeVoxel'
+    for checkout in (clean, dirty, untracked_branch, later, detached):
+        git(workspace, 'clone', str(origin), str(checkout))
+    git(untracked_branch, 'branch', '--unset-upstream')
+    git(detached, 'checkout', '--detach')
+    (dirty / 'local.txt').write_text('preserve')
+    (origin / 'source.txt').write_text('second')
+    git(origin, 'commit', '-am', 'second')
+    dev.pull(workspace)
+    assert (clean / 'source.txt').read_text() == 'second'
+    assert (dirty / 'source.txt').read_text() == 'first'
+    assert (dirty / 'local.txt').read_text() == 'preserve'
+    assert not (workspace / 'CinterForgePlugins').exists()
+    assert (untracked_branch / 'source.txt').read_text() == 'first'
+    assert (detached / 'source.txt').read_text() == 'first'
+    assert (later / 'source.txt').read_text() == 'second'
+
+
+def test_dev_build_only_invokes_xcode(tmp_path, monkeypatch):
+    from host.lifecycle import development as dev
+    repo, builds = tmp_path / 'CinterForgeTerminal', tmp_path / 'Builds'
+    binary = builds / dev.APP / 'Contents/MacOS/CinterForgeTerminal'
+    commands = []
+    def xcode(cwd, *args, **kwargs):
+        commands.append(args)
+        binary.parent.mkdir(parents=True)
+        binary.write_text('fixture')
+    monkeypatch.setattr(dev.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(dev, 'run', xcode)
+    staged = []
+    monkeypatch.setattr(dev, 'stage_development_app', lambda *args: staged.append(args))
+    assert dev.command(repo, builds, ['build', 'dev']) == 0
+    assert staged == [(builds, builds / dev.APP)]
+    assert len(commands) == 1
+    assert commands[0][0] == '/usr/bin/xcodebuild'
+    assert commands[0][-1] == 'build'
+
+
+def test_dev_native_owner_environment_isolates_xcode_search_paths(tmp_path, monkeypatch):
+    from host.lifecycle import development as dev
+    sdk = tmp_path / 'Xcode.app/SDKs/MacOSX27.0.sdk'
+    (sdk / 'usr/lib').mkdir(parents=True)
+    (sdk / 'usr/lib/libc++.tbd').touch()
+    parent = {'SDKROOT': '/wrong/sdk', 'CPATH': '/wrong/include',
+              'CPLUS_INCLUDE_PATH': '/wrong/cxx', 'CXXFLAGS': '-I/wrong',
+              'DEVELOPER_DIR': '/Applications/Xcode.app/Contents/Developer',
+              'PATH': '/tools:/usr/bin', 'CINTER_BUILDS_ROOT': '/Builds'}
+    def xcrun(args, *, env, text):
+        assert args == ['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path']
+        assert 'SDKROOT' not in env and 'CPATH' not in env
+        assert env['DEVELOPER_DIR'] == parent['DEVELOPER_DIR']
+        return str(sdk) + '\n'
+    monkeypatch.setattr(dev.subprocess, 'check_output', xcrun)
+    result = dev.native_owner_environment(parent)
+    assert result['SDKROOT'] == str(sdk)
+    assert result['PATH'] == parent['PATH']
+    assert result['CINTER_BUILDS_ROOT'] == parent['CINTER_BUILDS_ROOT']
+    assert 'CPLUS_INCLUDE_PATH' not in result and 'CXXFLAGS' not in result
+    assert parent['SDKROOT'] == '/wrong/sdk'
+
+
+
+def test_dev_java_stages_only_existing_consented_runtime(tmp_path, monkeypatch):
+    from host.lifecycle import craftmaster_dependency as cm
+    builds = tmp_path / 'Builds'
+    root = builds / 'Servers/Java'
+    source = tmp_path / 'cinterforge-craftmaster'
+    calls = []
+    pin = SimpleNamespace(JAVA_VERSION='26.4.1', java_eula_accepted=lambda path: False)
+    owner = SimpleNamespace(provider=lambda path, staged: pin,
+                            server_jar=lambda *args, **kwargs: calls.append((args, kwargs)))
+    monkeypatch.setattr(cm, 'craftmaster_bedrock_module', lambda *_: owner)
+    monkeypatch.setattr(cm, '_local_craftmaster', lambda _: True)
+    monkeypatch.setattr(cm, '_source_roots', lambda _: (source, tmp_path / 'leveldb'))
+    cm.stage_developer_java(builds)
+    root.mkdir(parents=True)
+    cm.stage_developer_java(builds)
+    assert not calls
+    pin.java_eula_accepted = lambda path: path == root
+    cm.stage_developer_java(builds)
+    assert calls == [((root, pin), {'acquire': True, 'cache_only': True,
+        'cached': builds / 'Applications/CinterForgeCraftMaster/Server/Java/minecraft_server_26.4.1.jar'})]
+
+
+def test_dev_database_setup_uses_selected_plugins_interpreter(tmp_path, monkeypatch):
+    from host.lifecycle import development as dev
+    interpreter = tmp_path / 'Toolchains/mac/env/bin/python3'
+    interpreter.parent.mkdir(parents=True)
+    interpreter.touch()
+    converter = tmp_path / 'CinterForgeConverter'
+    env = {'PYTHON': str(interpreter)}
+    calls = []
+    monkeypatch.setattr(dev, 'run', lambda cwd, *args, **kwargs: calls.append((cwd, args, kwargs)))
+    dev.prepare_plugin_python(converter, interpreter, env)
+    assert calls == [(converter, (interpreter, '-B', converter / 'build.py', 'setup-databases'), {'env': env})]
+    interpreter.unlink()
+    with pytest.raises(RuntimeError, match='Missing Plugins producer Python'):
+        dev.prepare_plugin_python(converter, interpreter, env)
+
+
+def test_dev_application_stage_reuses_healthy_install_and_repairs_damage(tmp_path, monkeypatch):
+    from host.lifecycle import development as dev
+    from host import HOST_RELEASE
+    import plistlib
+    import shutil
+    builds = tmp_path / 'Builds'
+    source = builds / dev.APP
+    binary = source / 'Contents/MacOS/CinterForgeTerminal'
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b'executable')
+    marker = source / 'Contents/Resources/DeveloperBuilds.txt'
+    marker.parent.mkdir()
+    marker.write_text(str(builds) + '\n')
+    (source / 'Contents/Info.plist').write_bytes(plistlib.dumps({
+        'CFBundleVersion': HOST_RELEASE, 'CFBundleExecutable': 'CinterForgeTerminal'}))
+    native = tmp_path / 'CinterForge'
+    copies = []
+    monkeypatch.setattr(dev.subprocess, 'run', lambda *args, **kwargs: None)
+    def ditto(cwd, executable, src, dst):
+        assert executable == '/usr/bin/ditto'
+        assert dst.parent.parent == builds / dev.DEV / 'Installation/Transactions'
+        assert not dst.is_relative_to(native)
+        copies.append(dst)
+        shutil.copytree(src, dst)
+    monkeypatch.setattr(dev, 'run', ditto)
+    destination = dev.stage_development_app(builds, source, native)
+    assert destination == dev.installed_dev_app(native)
+    (destination.parent / 'stage-receipt.json').write_text('obsolete release')
+    dev.stage_development_app(builds, source, native)
+    assert len(copies) == 1
+    assert not (destination.parent / 'stage-receipt.json').exists()
+    installed_binary = destination / 'Contents/MacOS/CinterForgeTerminal'
+    installed_binary.write_bytes(b'damaged')
+    dev.stage_development_app(builds, source, native)
+    assert len(copies) == 2
+    assert installed_binary.read_bytes() == b'executable'
+    assert not list((builds / dev.DEV / 'Installation/Transactions').iterdir())
+    assert not list(destination.parent.glob('dev-stage-*'))
+    marker.write_text('/wrong/Builds\n')
+    with pytest.raises(RuntimeError, match='wrong Builds location'):
+        dev.stage_development_app(builds, source, native)
+    assert installed_binary.read_bytes() == b'executable'
+
+
+@pytest.mark.parametrize('failure', ['populate', 'rename', 'restore'])
+def test_dev_tree_stage_preserves_previous_on_failure(tmp_path, monkeypatch, failure):
+    from host.lifecycle import development as dev
+    destination = tmp_path / 'Installed/App'
+    destination.mkdir(parents=True)
+    (destination / 'payload').write_text('previous')
+    scratch = tmp_path / 'Builds/Intermediates/Transactions'
+    original_rename = Path.rename
+
+    def populate(candidate):
+        candidate.mkdir()
+        (candidate / 'payload').write_text('new')
+        if failure == 'populate':
+            raise OSError('candidate verification failed')
+
+    def rename(path, target):
+        if path.name == 'Candidate' or (failure == 'restore' and path.name == 'Previous'):
+            raise OSError('simulated rename failure')
+        return original_rename(path, target)
+
+    monkeypatch.setattr(Path, 'rename', rename)
+    with pytest.raises(OSError) as caught:
+        dev.replace_tree(destination, populate, scratch=scratch)
+    if failure == 'restore':
+        retained = list(scratch.glob('dev-stage-*/Previous/payload'))
+        assert len(retained) == 1 and retained[0].read_text() == 'previous'
+        assert 'Previous installation retained' in ' '.join(caught.value.__notes__)
+    else:
+        assert (destination / 'payload').read_text() == 'previous'
+        assert not list(scratch.iterdir())
+    assert not list(destination.parent.glob('dev-stage-*'))
+
+
+def test_dev_finalize_seals_changed_bundle_before_install(tmp_path, monkeypatch):
+    from host.lifecycle import development as dev
+    from host.mac import mac_app
+    from host import HOST_RELEASE
+    import plistlib
+    import subprocess
+
+    builds = tmp_path / 'Builds'
+    source = builds / dev.APP
+    binary = source / 'Contents/MacOS/CinterForgeTerminal'
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b'owner executable')
+    resources = source / 'Contents/Resources'
+    resources.mkdir()
+    (resources / 'DeveloperBuilds.txt').write_text(str(builds) + '\n')
+    (source / 'Contents/Info.plist').write_bytes(plistlib.dumps({
+        'CFBundleVersion': HOST_RELEASE, 'CFBundleExecutable': 'CinterForgeTerminal'}))
+    seal = source / 'Contents/_CodeSignature/CodeResources'
+    events = []
+
+    def sign(args):
+        assert args[:5] == ['--force', '--sign', '-', '--timestamp=none', '--entitlements']
+        assert Path(args[5]).name == 'Debug.entitlements'
+        assert Path(args[6]) == source
+        events.append('sign')
+        seal.parent.mkdir(exist_ok=True)
+        seal.write_text(dev.sha(binary))
+
+    def verify(app):
+        assert app == source
+        events.append('verify')
+        assert seal.read_text() == dev.sha(binary)
+
+    def stage(builds_arg, source_arg, native_root=None):
+        assert (builds_arg, source_arg) == (builds, source)
+        assert events[-1] == 'verify'
+        events.append('stage')
+        return source
+
+    monkeypatch.setattr(mac_app, '_codesign', sign)
+    monkeypatch.setattr(mac_app, '_verify_signature', verify)
+    monkeypatch.setattr(dev, 'stage_development_app', stage)
+    # Initial build seals the app before it is eligible for staging.
+    assert dev.finalize_development_app(builds, source) == source
+    assert events == ['sign', 'verify', 'stage']
+    events.clear()
+    dev.finalize_development_app(builds, source)
+    assert events == ['verify', 'stage']
+    # Owner script replaces the executable, but Xcode may leave an old seal.
+    events.clear()
+    binary.write_bytes(b'changed owner executable')
+    dev.finalize_development_app(builds, source)
+    assert events == ['sign', 'verify', 'stage']
+    # Failed signing must stop before touching the installed application.
+    binary.write_bytes(b'new owner executable')
+    events.clear()
+    def fail(args):
+        events.append('sign failed')
+        raise subprocess.CalledProcessError(1, args)
+    monkeypatch.setattr(mac_app, '_codesign', fail)
+    with pytest.raises(subprocess.CalledProcessError):
+        dev.finalize_development_app(builds, source)
+    assert events == ['sign failed']
+    assert 'Signed development app' not in dev.Receipts(builds / dev.DEV / 'Signing').phases
+
+
+def test_debug_browser_starts_same_service_and_stops_on_interrupt(tmp_path, monkeypatch):
+    from webapp.runtime import CinterForgeService as service
+    builds = tmp_path / 'Builds'
+    builds.mkdir()
+    monkeypatch.setenv('CINTER_TERMINAL_RUNTIME_MODE', 'developer')
+    calls = []
+    signal_handlers = {}
+    monkeypatch.setattr(service.signal, 'signal', lambda sig, handler: signal_handlers.update({sig: handler}))
+    def handle(method, params):
+        calls.append((method, params))
+        if method == 'start':
+            return {'url': 'http://127.0.0.1:20300/', 'native_grant': 'private+grant'}
+        return {'stopped': True}
+    def launch(args, **kwargs):
+        assert args == ['/usr/bin/open', 'http://127.0.0.1:20300/_native_open?key=private%2Bgrant']
+        signal_handlers[service.signal.SIGINT](None, None)
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(service, 'handle', handle)
+    monkeypatch.setattr(service.subprocess, 'run', launch)
+    assert service.debug_browser_main(['--builds', str(builds)]) == 0
+    assert calls == [('start', {'builds': str(builds), 'browser_debug': True}), ('stop', {})]
+
+
+def test_debug_browser_requires_private_session(tmp_path, monkeypatch):
+    import sys
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.CinterForgeHTTPAuthorization import CinterForgeHTTPAuthorization
+    from runtime.CinterForgeWebSockets import _is_authorized, _viewer_authorized, TERMINAL_PORT
+    owner = SimpleNamespace(browser_debug=True, lan=False, lan_login=None,
+                            server_port=20300, native_cookie='private-cookie', cli_token='private-cli')
+    class Request(CinterForgeHTTPAuthorization):
+        server = owner
+        client_address = ('127.0.0.1', 0)
+        headers = {'Host': '127.0.0.1:20300'}
+        def _native_if_display(self):
+            return self.headers.get('Cookie') == 'cinter_native=private-cookie'
+    request = Request()
+    assert not request._lan_logged_in()
+    request.headers['Cookie'] = 'cinter_native=private-cookie'
+    assert request._lan_logged_in()
+    request.headers['Origin'] = 'https://foreign.example'
+    assert not request._lan_logged_in()
+    request.headers = {'Host': '127.0.0.1:20300', 'X-Cinter-CLI-Token': 'private-cli'}
+    assert request._lan_logged_in()
+    request.headers['Host'] = 'foreign.example:20300'
+    assert not request._lan_logged_in()
+    headers = {'host': '127.0.0.1:20303', 'origin': 'http://127.0.0.1:20300'}
+    assert not _is_authorized(owner, headers, '127.0.0.1', TERMINAL_PORT)
+    headers['cookie'] = 'cinter_native=private-cookie'
+    assert _is_authorized(owner, headers, '127.0.0.1', TERMINAL_PORT)
+    assert not _is_authorized(owner, headers, '192.168.1.2', TERMINAL_PORT)
+    assert not _viewer_authorized(owner, {}, '127.0.0.1')
+    assert _viewer_authorized(owner, {'Cookie': 'cinter_native=private-cookie'}, '127.0.0.1')
+
+
+@pytest.mark.parametrize('method,route', [
+    ('POST', '/api/v1/virtual-folders'),
+    ('POST', '/api/v1/virtual-folders/favorites/cards'),
+    ('POST', '/api/v1/virtual-folders/favorites/metadata'),
+    ('DELETE', '/api/v1/virtual-folders/favorites'),
+])
+def test_native_virtual_folder_mutations(method, route):
+    handler = Handler(route, origin='http://127.0.0.1:20300')
+    assert DESKTOP.proxy_card_service(handler, method)
+    assert handler.calls == [(method, route)]
+    for options in ({'native': False}, {'origin': 'http://127.0.0.1:20330'}, {}):
+        handler = Handler(route, **options)
+        assert DESKTOP.proxy_card_service(handler, method)
+        assert handler.response[0] == 403 and not handler.calls
+
+
+def test_native_collection_absolute_paths(tmp_path, monkeypatch):
+    import sys
+    from urllib.parse import urlencode
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path))
+    for relative in ('Cards/Pete/Card.jpg', 'Catalog/Packs/PACK-CINTER.jpg'):
+        handler = Handler('/cinter/file?' + urlencode({'path': str(tmp_path / relative)}))
+        assert DESKTOP.proxy_card_service(handler, 'GET')
+        assert handler.calls == [('GET', '/cinter/file?' + urlencode({'ref': relative}))]
+    for relative in ('Models/secret.gguf', 'Cards/secret.txt', 'Catalog/private.json'):
+        handler = Handler('/cinter/file?' + urlencode({'path': str(tmp_path / relative)}))
+        assert DESKTOP.proxy_card_service(handler, 'GET')
+        assert handler.response[0] == 403 and not handler.calls
+
+
+def test_native_virtual_folder_storage_uses_persistent_root(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO.parent / 'CinterForgeServer'))
+    from cf.io.CinterVirtualFolders import save_virtual_folder, list_virtual_folders, get_virtual_folder, delete_virtual_folder
+    monkeypatch.setenv('CINTERFORGE_DESKTOP_USER_DATA_ROOT', str(tmp_path))
+    save_virtual_folder('favorites', {'name': 'Favorites', 'cards': []})
+    assert (tmp_path / 'Collections/favorites.json').is_file()
+    assert list_virtual_folders() == ['favorites']
+    assert get_virtual_folder('favorites')['name'] == 'Favorites'
+    assert delete_virtual_folder('favorites')
+    assert list_virtual_folders() == []
+
+
+
+def test_native_collection_asset_owner(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO.parent / 'CinterForgeServer'))
+    from cf.io.CinterIO import native_collection_asset_path
+    native = tmp_path / 'native'
+    native.mkdir()
+    relative = 'Catalog/Packs/PACK-CINTER.jpg'
+    card = native / relative
+    card.parent.mkdir(parents=True)
+    card.write_bytes(b'actual card bytes')
+    assert native_collection_asset_path(native, relative).read_bytes() == b'actual card bytes'
+    assert native_collection_asset_path(native, 'Cards/missing.jpg') is None
+    assert native_collection_asset_path(native, 'Catalog/../private') is None
+    outside = tmp_path / 'private.jpg'
+    outside.write_bytes(b'private')
+    (card.parent / 'linked.jpg').symlink_to(outside)
+    assert native_collection_asset_path(native, 'Catalog/Packs/linked.jpg') is None

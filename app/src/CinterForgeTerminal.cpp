@@ -618,7 +618,8 @@ namespace cinterforge {
                     wineGuest = wineFlag != nullptr && std::string(wineFlag) == "1";
     #endif
                     const auto workerBudget = std::chrono::seconds(wineGuest ? 90 : 45);
-                    const auto httpBudget = std::chrono::seconds(wineGuest ? 60 : 45);
+                    // Initial offline installation can verify and copy several GB.
+                    const auto httpBudget = std::chrono::seconds(1800);
                     std::cerr << "[TERMINAL STARTUP] START Python worker/service import (budget="
                               << workerBudget.count() << "s)\n";
                     // Only fixed startup phases are logged. General Python events

@@ -1192,6 +1192,17 @@ class RealStagedSystemSmoke(unittest.TestCase):
         release_dir = Path(location['installed_root'])
         app = release_dir / APP_ROOTS['mac']
         embedded = app / 'Contents/Resources/Builds'
+        # Verify the installed, signed Card service can load the real native Qt
+        # framework and PyMeshLab plug-ins, not merely pass a file inventory.
+        launch = json.loads((embedded / 'CardService/launch.json').read_text(encoding='utf-8'))
+        card_python = embedded / launch['interpreter']
+        mesh_probe = subprocess.run([str(card_python), '-I', '-B', '-c',
+                                     'import pymeshlab; pymeshlab.MeshSet()'],
+                                    cwd=self.builds, capture_output=True, text=True,
+                                    timeout=60, check=False)
+        self.assertEqual(mesh_probe.returncode, 0,
+                         'Installed Card service PyMeshLab failed:\n' +
+                         mesh_probe.stdout + mesh_probe.stderr)
         # These assets are needed by the actual installed HTTP/Code-OSS server,
         # not merely by a producer workbench in sibling Builds.
         code = embedded / 'CodeOSS/extensions'

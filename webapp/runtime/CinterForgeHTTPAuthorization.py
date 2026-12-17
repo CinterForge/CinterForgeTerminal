@@ -98,6 +98,14 @@ class CinterForgeHTTPAuthorization:
         a user-configured login. The standalone loopback-only service retains
         its existing native token authentication.
         """
+        if getattr(self.server, 'browser_debug', False):
+            from runtime.CinterForgeDesktop import native_request
+            internal = self.headers.get('X-Cinter-CLI-Token', '')
+            if (self.client_address[0] in ('127.0.0.1', '::1') and
+                    self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}' and
+                    internal and secrets.compare_digest(internal, self.server.cli_token)):
+                return True
+            return native_request(self)
         if not getattr(self.server, 'lan', False) or getattr(self.server, 'lan_login', None) is None:
             return True
         # A native shell helper is a local process, not a browser page. It
@@ -193,7 +201,7 @@ class CinterForgeHTTPAuthorization:
                 "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'" + script_eval + "; "
                 "worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
                 "img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: data:; "
-                "connect-src 'self' ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330; "
+                "connect-src 'self' data: blob: ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330; "
                 "object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
         else:
             self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; " + images + "connect-src 'self' ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330; object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
@@ -346,6 +354,9 @@ class CinterForgeHTTPAuthorization:
     def do_HEAD(self) -> None:
         if not self._local():
             self._json(403, {'error': 'invalid host'})
+            return
+        if getattr(self.server, 'browser_debug', False) and not self._lan_logged_in():
+            self._json(403, {'error': 'Development browser authentication required'})
             return
         from runtime.CinterForgePreview import serve_preview
         if serve_preview(self,urlsplit(self.path).path,head=True):

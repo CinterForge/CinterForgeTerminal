@@ -78,6 +78,8 @@ def _webapp_static_file(root: Path, url_path: str) -> Path | None:
             any(not member or member in ('.', '..') or member.startswith('.') for member in members) or
             (members[0] == 'runtime' or (members[0] == 'codeoss' and relative != 'codeoss/CinterForgeCodeOSS.js')) or
             (Path(members[-1]).suffix.lower() not in _BROWSER_ASSET_EXTENSIONS and
+             not (relative.startswith('Assets/3D/') and
+                  Path(members[-1]).suffix.lower() in ('.gltf', '.glb', '.bin', '.env')) and
              relative != 'ocr/eng.traineddata.gz')):
         return None
     if not root.is_dir() or root.is_symlink():
@@ -196,6 +198,10 @@ class CinterForgeHTTPRoutes:
         if not self._local():
             self._json(403, {'error': 'invalid host'})
             return
+        if (getattr(self.server, 'browser_debug', False) and path not in ('/healthz', '/_native_open')
+                and not self._lan_logged_in()):
+            self._json(403, {'error': 'Development browser authentication required; use ./Cinter debug dev'})
+            return
         from runtime.CinterForgePreview import serve_preview
         if serve_preview(self,path):
             return
@@ -233,7 +239,13 @@ class CinterForgeHTTPRoutes:
             else:
                 self._json(401, {'error': 'LAN login required'})
             return
-        from runtime.CinterForgeDesktop import proxy_card_service, serve_desktop
+        from runtime.CinterForgeDesktop import desktop_project_catalog, native_request, proxy_card_service, serve_desktop
+        if path == '/ifplayer/api/projects' and native_request(self):
+            try:
+                self._json(200, desktop_project_catalog(self.server))
+            except (OSError, ValueError, RuntimeError) as error:
+                self._json(500, {'error': str(error)})
+            return
         if proxy_card_service(self, 'GET'):
             return
         if path in ('/', '/index.html') and serve_desktop(self, path, _CinterForgeSettings.ASSETS, _webapp_static_file):
@@ -851,6 +863,18 @@ class CinterForgeHTTPRoutes:
         self._send(200, data, mime)
 
 
+    def do_DELETE(self) -> None:
+        if not self._local() or not self._lan_logged_in():
+            self._json(403, {'error': 'Native Desktop authorization required'})
+            return
+        from runtime.CinterForgeDesktop import proxy_card_service, VIRTUAL_FOLDERS
+        path = urlsplit(self.path).path
+        if (path.startswith(VIRTUAL_FOLDERS + '/') or
+                path.startswith('/card-service' + VIRTUAL_FOLDERS + '/')):
+            if proxy_card_service(self, 'DELETE'):
+                return
+        self._json(404, {'error': 'Unknown DELETE route'})
+
     def do_POST(self) -> None:
         from runtime import CinterForgeAuthentication as _CinterForgeAuthentication
         from runtime import CinterForgeCraftMasterMap as _CinterForgeCraftMasterMap
@@ -865,6 +889,9 @@ class CinterForgeHTTPRoutes:
         from runtime import CinterForgeSettings as _CinterForgeSettings
         from runtime import CinterForgeVMOperations as _CinterForgeVMOperations
         route = urlsplit(self.path).path
+        if getattr(self.server, 'browser_debug', False) and not self._lan_logged_in():
+            self._json(403, {'error': 'Development browser authentication required'})
+            return
         from runtime.CinterForgeDesktop import proxy_card_service
         if proxy_card_service(self, 'POST'):
             return
