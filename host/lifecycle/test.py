@@ -112,7 +112,7 @@ def verify_staged_asset_modules(app: Path, target: str, release: str) -> None:
     Windows, so cross-target source freshness belongs to each target's Test.
     A full `Cinter test all` still verifies all three targets individually.
     """
-    from host.lifecycle.universal_package import FOUR_ARCH
+    from host.lifecycle.universal_package import FOUR_ARCH, RETIRED_TERMINAL_WEBAPP
 
     if target not in ('mac', 'linux', 'win'):
         raise ValueError(f'Assets installed-source test has no target {target!r}')
@@ -124,7 +124,6 @@ def verify_staged_asset_modules(app: Path, target: str, release: str) -> None:
         'runtime/assets/CinterForgeAssetViews.py',
         'runtime/CinterForgeCommands.py',
         'runtime/assets/asset_gallery.py',
-        'client/minecraft/CinterForgeJavaReport.js',
     ):
         source = REPO / 'webapp' / relative
         installed = service / relative
@@ -136,6 +135,12 @@ def verify_staged_asset_modules(app: Path, target: str, release: str) -> None:
         if _sha256(installed) != _sha256(source):
             raise RuntimeError(f'{target} Assets runtime in installed app is stale: {installed}; '
                                f'run ./Cinter build {target} and ./Cinter stage {target}')
+    # CraftMaster owns the Admin Console; obsolete Terminal copies must not
+    # be shipped or required by the installed Assets acceptance gate.
+    for relative in RETIRED_TERMINAL_WEBAPP:
+        retired = service / relative
+        if retired.exists() or retired.is_symlink():
+            raise RuntimeError(f'{target} retired Terminal report still installed: {retired}')
     from host.lifecycle.craftmaster_dependency import craftmaster_minecraft_files
     for relative, source in craftmaster_minecraft_files(embedded / 'CinterForgeCraftMaster' / target / 'data').items():
         installed = service / relative
@@ -369,7 +374,8 @@ def _test_disposable_testgrounds(embedded: Path, builds: Path, fixture_receipt: 
                 'files': {relative: {'sha256': receipt['mcworld_sha256']}}}), encoding='utf-8')
             if not (normal.accepted() or craftmaster_bedrock_module(builds, 'CinterForgeLifecycleBedrock').CinterForgeLifecycleBedrock(builds, 'mac').accepted()):
                 raise PermissionError('Bedrock EULA consent missing; rerun interactive Setup')
-            manager.accept(True)
+            if not manager.accepted():
+                raise PermissionError('Shared Bedrock EULA consent missing for TestGrounds')
             cached = builds / 'Applications/CinterForgeCraftMaster/Server/Bedrock/Downloads/bedrock-server-linux.zip'
             try:
                 state = manager.prepare_testgrounds(java, verify_server=True, server_archive=cached,

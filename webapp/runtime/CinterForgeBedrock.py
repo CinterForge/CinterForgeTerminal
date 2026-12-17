@@ -62,7 +62,7 @@ if os.name != 'nt':
     import pty
     import termios
 
-from runtime.CinterForgePaths import owner_resources
+from runtime.CinterForgePaths import MAC_BEDROCK_GUEST
 from runtime import CinterForgeSettings as _CinterForgeSettings
 from runtime.CinterForgeBedrockAccess import (BedrockServerAccess, install_world_status_bridge,
                                             install_selected_world_pack, extract_bedrock_archive, install_testgrounds_pack,
@@ -159,7 +159,10 @@ class CinterForgeBedrockManager:
         self.package = self.package_dir / 'current'
         self.run_root = (self.root / 'Run' / self.app if user_install
                          else self.builds / 'Servers' / 'Run' / 'Bedrock' / self.app)
-        self.receipt = self.run_root / 'eula-acceptance.json'
+        from runtime.CinterForgeBedrockConsent import BedrockConsent
+        self.consent = BedrockConsent(application_root(), self.app, self.run_root,
+                                      developer_builds=None if user_install else self.builds)
+        self.receipt = self.consent.receipt
         self.logs_root = application_root() / 'Logs/CinterForgeTerminal/Bedrock'
         self.install_log = self.logs_root / 'bedrock-install.log'
         self._install_thread: threading.Thread | None = None
@@ -267,23 +270,10 @@ class CinterForgeBedrockManager:
             pass
 
     def accepted(self) -> bool:
-        from runtime import CinterForgeSettings as _CinterForgeSettings
-        try:
-            receipt = json.loads(self.receipt.read_text('utf-8'))
-            return receipt.get('eula') == _CinterForgeSettings.EULA_URL and receipt.get('accepted') is True
-        except (OSError, ValueError, TypeError):
-            return False
+        return self.consent.accepted()
 
     def accept(self, confirmed: bool) -> dict:
-        from runtime import CinterForgeSettings as _CinterForgeSettings
-        if confirmed is not True:
-            raise ValueError('Explicit EULA acceptance is required')
-        self.run_root.mkdir(parents=True, exist_ok=True)
-        receipt = {'schema': 'cinterforge.bedrock.acceptance.v1', 'accepted': True,
-                   'eula': _CinterForgeSettings.EULA_URL, 'privacy': _CinterForgeSettings.PRIVACY_URL, 'timestamp_utc': time.time(),
-                   'application': self.app}
-        self.receipt.write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
-        return {'eula_accepted': True}
+        return self.consent.accept(confirmed)
 
     @staticmethod
     def _registry_json(path: str) -> dict:
@@ -1894,7 +1884,7 @@ class CinterForgeBedrockManager:
             command = result.stdout.strip() if result.returncode == 0 else ''
             if 'run-mac-bds.sh' in command and str(self.run_root) in command:
                 return True
-            launcher = str(owner_resources(self.builds, 'CinterForgeServer') / 'Dependencies/LinuxKit/mac/arm64/CinterBDSVM')
+            launcher = str(self.builds / MAC_BEDROCK_GUEST / 'CinterBDSVM')
             if launcher not in command:
                 return False
             # lsof is built into macOS. Verify process cwd rather than assuming
@@ -2238,7 +2228,7 @@ class CinterForgeBedrockManager:
             # LinuxKit runs Bedrock under Rosetta using the same guest
             # runtime closure already staged by `./Cinter stage mac`.
             # Do not copy LinuxKit source or invent another guest installer.
-            guest = owner_resources(self.builds, 'CinterForgeServer') / 'Dependencies/LinuxKit/mac/arm64'
+            guest = self.builds / MAC_BEDROCK_GUEST
             tools = guest / 'GuestRuntime'
             for required in ('CinterBDSVM', 'cinter-bds-kernel',
                              'cinter-bds-initrd.img', 'cinter-bds-cmdline'):

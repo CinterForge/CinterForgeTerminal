@@ -364,6 +364,7 @@ def _terminal_resource_members() -> tuple[str, ...]:
     # Its installation policy is owned by CraftMaster; verify the complete pack
     # inventory here without importing an application runtime at build time.
     return ('runtime/CinterForgeBedrockAccess.py', 'runtime/CinterForgeBedrockProperties.py',
+            'runtime/CinterForgeBedrockConsent.py',
             'bedrock_status_bridge/manifest.json', 'bedrock_status_bridge/scripts/main.js',
             'bedrock_testgrounds/manifest.json', 'bedrock_testgrounds/scripts/main.js',
             'bedrock_terminal_resources/manifest.json',

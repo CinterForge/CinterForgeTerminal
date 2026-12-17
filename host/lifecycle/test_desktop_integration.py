@@ -1703,3 +1703,37 @@ def test_content_incremental_publication(tmp_path, monkeypatch, scenario):
     gets.clear()
     publish()
     assert not puts and not gets
+
+
+def test_mac_linuxkit_installed_path_matches_server_sdk(tmp_path):
+    from host.mac.mac_app import _stage_linuxkit_guest
+    from webapp.runtime.CinterForgePaths import MAC_BEDROCK_GUEST
+
+    sdk = load_module('bedrock_access_path_contract', REPO.parent /
+                      'CinterForgeServer/ServerSDK/Bedrock/CinterForgeBedrockAccess.py')
+    builds = tmp_path / 'Builds'
+    guest = builds / MAC_BEDROCK_GUEST
+    for name in ('CinterBDSVM', 'CinterBDSNetRelay', 'cinter-bds-kernel',
+                 'cinter-bds-initrd.img', 'cinter-bds-cmdline',
+                 'GuestRuntime/glibc-x86_64/ld-linux-x86-64.so.2',
+                 'GuestRuntime/cinter-nethernet-probe'):
+        member = guest / name
+        member.parent.mkdir(parents=True, exist_ok=True)
+        member.write_bytes(b'path-contract fixture')
+    (guest / 'run-mac-bds.sh').write_text('CinterBDSNetRelay CINTER_BDS_PROPERTY_PORTS_V1')
+    embedded = tmp_path / 'Terminal.app/Contents/Resources/Builds'
+    retired = embedded / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64'
+    retired.mkdir(parents=True)
+    (retired / 'run-mac-bds.sh').write_text('obsolete')
+    _stage_linuxkit_guest(builds, embedded)
+    assert not retired.exists()
+    run = tmp_path / 'Run'
+    run.mkdir()
+    for name in ('bedrock_server', 'server.properties'):
+        (run / name).touch()
+    for root in (builds, embedded):
+        assert sdk.mac_bedrock_run_command(root, run) == (
+            ['/bin/sh', str(root / MAC_BEDROCK_GUEST / 'run-mac-bds.sh'), str(run)], {})
+    (embedded / MAC_BEDROCK_GUEST / 'CinterBDSNetRelay').unlink()
+    with pytest.raises(RuntimeError, match='networking dependency missing'):
+        sdk.mac_bedrock_run_command(embedded, run)

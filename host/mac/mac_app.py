@@ -26,7 +26,7 @@ Cloudflare distribution packaging is a separate release lifecycle.
 # readiness without tracing their real callers and failure boundaries.
 from __future__ import annotations
 
-from webapp.runtime.CinterForgePaths import application_root
+from webapp.runtime.CinterForgePaths import MAC_BEDROCK_GUEST, application_root
 
 import argparse
 import filecmp
@@ -191,6 +191,32 @@ def _copy_runtime_tree(source: Path, destination: Path) -> None:
             raise RuntimeError('Unsupported app runtime member: '+str(path))
 
 
+def _stage_linuxkit_guest(builds: Path, payload: Path) -> None:
+    """Stage the ServerSDK launcher closure at its canonical installed path."""
+    destination = payload / MAC_BEDROCK_GUEST
+    if any(path.is_symlink() for path in (destination, *destination.parents)
+           if path.is_relative_to(payload)):
+        raise RuntimeError('Unsafe LinuxKit package path: ' + str(destination))
+    _copy_runtime_tree(builds / MAC_BEDROCK_GUEST, destination)
+    # The guest probe and loader are required by Bedrock when users install
+    # it later. Neither LinuxKit Setup nor the app includes a BDS executable.
+    guest = payload / MAC_BEDROCK_GUEST
+    for name in ('run-mac-bds.sh', 'CinterBDSVM', 'CinterBDSNetRelay',
+                 'cinter-bds-kernel', 'cinter-bds-initrd.img', 'cinter-bds-cmdline',
+                 'GuestRuntime/glibc-x86_64/ld-linux-x86-64.so.2',
+                 'GuestRuntime/cinter-nethernet-probe'):
+        if not (guest / name).is_file():
+            raise RuntimeError('Bedrock guest dependency not provisioned: '+str(guest/name))
+    # Retire only the obsolete build-owned LinuxKit copy after staging the
+    # canonical closure. Other Server resources retain their installed paths.
+    retired_guest = payload / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64'
+    if any(path.is_symlink() for path in (retired_guest, *retired_guest.parents)
+           if path.is_relative_to(payload)):
+        raise RuntimeError('Unsafe retired LinuxKit package path: ' + str(retired_guest))
+    if retired_guest.exists():
+        shutil.rmtree(retired_guest)
+
+
 def _stage_complete_resources(builds: Path, app: Path) -> None:
     """Assemble complete runtime before codesign; ZIP never edits the .app."""
     payload = app / 'Contents/Resources/Builds'
@@ -207,8 +233,6 @@ def _stage_complete_resources(builds: Path, app: Path) -> None:
         (builds / 'InteractiveFiction/CodeOSS/Web', payload / 'CodeOSS'),
         (builds / 'Applications/CinterForgeCode/Emulators/Quadra650/Lagomorph',
          payload / 'Applications/CinterForgeCode/Emulators/Quadra650/Lagomorph'),
-        (builds / 'Applications/CinterForgeServer/Dependencies/LinuxKit/mac/arm64',
-         payload / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64'),
         (builds / 'Applications/CinterForgeServer/Dependencies/BedrockDisplay/linux',
          payload / 'CinterForgeServer/Dependencies/BedrockDisplay/linux'),
         (builds / 'Applications/CinterForgeTerminal/Dependencies/ZMachine/0.3.2',
@@ -245,6 +269,7 @@ def _stage_complete_resources(builds: Path, app: Path) -> None:
             shutil.copy2(host / relative, dest)
     for source, destination in sources:
         _copy_runtime_tree(source, destination)
+    _stage_linuxkit_guest(builds, payload)
     from host.lifecycle.server_sdk import hosting_assets
     for relative, source in hosting_assets(builds).items():
         destination = payload / relative
@@ -312,12 +337,6 @@ def _stage_complete_resources(builds: Path, app: Path) -> None:
                for name in ('mac', 'windows', 'linux')):
         raise RuntimeError('Missing staged Mac/Windows/Linux Launcher backgrounds')
     receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n', encoding='utf-8')
-    # The guest probe and loader are required by Bedrock when users install
-    # it later. Neither LinuxKit Setup nor the app includes a BDS executable.
-    guest = payload / 'CinterForgeServer/Dependencies/LinuxKit/mac/arm64/GuestRuntime'
-    for name in ('glibc-x86_64/ld-linux-x86-64.so.2','cinter-nethernet-probe'):
-        if not (guest / name).is_file():
-            raise RuntimeError('Bedrock guest dependency not provisioned: '+str(guest/name))
     if any('Servers/Bedrock' in str(p) for p in payload.rglob('bedrock_server')):
         raise RuntimeError('Bedrock binaries must never be packaged before EULA')
 
@@ -502,8 +521,7 @@ def _sign_and_verify_with_login_keychain(app: Path) -> None:
     # files and previously stripped the VM's own entitlements. Preserve
     # entitlements when re-signing the complete nested runtime closure.
     from host.linux.launcher_signing import sign_launcher, has_virtualization_entitlement
-    vm = (app / 'Contents/Resources/Builds/CinterForgeServer/Dependencies/'
-          'LinuxKit/mac/arm64/CinterBDSVM')
+    vm = app / 'Contents/Resources/Builds' / MAC_BEDROCK_GUEST / 'CinterBDSVM'
     if not vm.is_file():
         raise RuntimeError(f'Packaged VM launcher missing: {vm}')
     identity = os.environ.get('CINTER_MAC_SIGN_IDENTITY', '').strip()

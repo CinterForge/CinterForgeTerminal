@@ -39,6 +39,10 @@ def owner_resources(builds, owner):
     return base / owner
 
 
+# ServerSDK uses this path in developer Builds and sealed app resources.
+MAC_BEDROCK_GUEST = Path('Applications/CinterForgeServer/Dependencies/LinuxKit/mac/arm64')
+
+
 def projects_root(explicit=None):
     """Default editable Projects; explicit user selections remain supported."""
     configured = explicit or os.environ.get('CINTERFORGE_PROJECTS_ROOT')
