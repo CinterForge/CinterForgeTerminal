@@ -911,13 +911,20 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[:2] == ['install', 'devtools']:
         from webapp.runtime.CinterForgePaths import DEVTOOLS_COMPONENTS
-        component = argv[2] if len(argv) == 3 else 'all'
-        if len(argv) > 3 or component not in (*DEVTOOLS_COMPONENTS, 'all'):
-            raise ValueError('Usage: ./Cinter install devtools [component|all]')
+        options = argv[2:]
+        approved = bool(options and options[-1] == '--yes')
+        if approved:
+            options = options[:-1]
+        component = options[0] if options else 'all'
+        if len(options) > 1 or component not in (*DEVTOOLS_COMPONENTS, 'all'):
+            raise ValueError('Usage: ./Cinter install devtools [component|all] [--yes]')
+        if not approved and (sys.stdin is None or not sys.stdin.isatty()):
+            raise RuntimeError(f'DevTools installation requires confirmation in Terminal; '
+                               f'run ./Cinter install devtools {component} interactively or explicitly add --yes')
         sys.path.insert(0, str(REPO / 'webapp'))
         try:
             from runtime.CinterForgeDevTools import _install_devtools_components
-            return _install_devtools_components(BUILDS, component=component,
+            return _install_devtools_components(BUILDS, component=component, confirm=not approved,
                 distribution=os.environ.get('CINTER_DEVTOOLS_DISTRIBUTION',
                     'https://cinterforge.ucreg.io/CinterForgeTerminal/Distribution/beta'))
         finally:
@@ -1152,7 +1159,7 @@ def main(argv: list[str]) -> int:
                      '       ./Cinter pull lagomorph    # private source + public HFS media into Builds\n'
                      '       ./Cinter fetch all       # fetch published ZIPs into Builds (Setup only)\n'
                      '       ./Cinter fetch public    # production R2 -> Builds Distribution\n'
-                     '       ./Cinter install devtools [mac|win|linux|vm-mac|vm-guests|68k|shared|all]\n'
+                     '       ./Cinter install devtools [mac|win|linux|vm-mac|vm-guests|68k|shared|all] [--yes]\n'
                      '       ./Cinter launch cinterforge-os linuxkit Release --server <directory>')
 
 

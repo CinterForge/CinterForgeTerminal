@@ -94,6 +94,89 @@ def content(repo):
         run(repo, repo / 'Cinter', 'setup', kind, 'internal')
 
 
+def require_checkouts(workspace):
+    """Report the entire required checkout set before any expensive work."""
+    missing = [str(workspace / name) for name in REQUIRED
+               if not (workspace / name).is_dir()]
+    if missing:
+        raise FileNotFoundError('Missing required local checkouts; clone manually:\n  ' +
+                                '\n  '.join(missing))
+
+
+def mac_devtools_ready(repo, builds):
+    """Check the installed native Mac component, without acquiring anything.
+
+    Accept either the native Setup manifest or the component installer receipt.
+    The latter is workspace-local; Setup's manifest travels with the native
+    toolchain, so another developer checkout need not download it again.
+    Do not rehash the whole SDK or query the distribution on an ordinary Build.
+    """
+    from webapp.runtime.CinterForgePaths import application_root
+    from host.mac.mac_bootstrap import SCHEMA as bootstrap_schema
+    root = application_root() / 'Toolchains/mac'
+    executables = {'cmake': 'cmake', 'ninja': 'ninja', 'python': 'python3', 'node': 'node'}
+    for name in executables.values():
+        exe = root / 'env/bin' / name
+        if (not exe.is_file() or not os.access(exe, os.X_OK) or
+                not exe.resolve().is_relative_to(root.resolve())):
+            report(f'Native Mac DevTools missing or not executable: {exe}')
+            return False
+
+    bootstrap_path = root / 'bootstrap.json'
+    bootstrap = read_json(bootstrap_path) if not bootstrap_path.is_symlink() else None
+    bootstrap_tools = bootstrap.get('tools') if isinstance(bootstrap, dict) else None
+    bootstrap_valid = (isinstance(bootstrap, dict) and bootstrap.get('schema') == bootstrap_schema
+                       and isinstance(bootstrap_tools, dict)
+                       and all(isinstance(bootstrap_tools.get(name), str)
+                               and bootstrap_tools[name] for name in executables))
+
+    receipt_path = builds / 'Applications/CinterForgeTerminal/DevTools/current/mac/stage-receipt.json'
+    receipt = read_json(receipt_path) if not receipt_path.is_symlink() else None
+    sys.path.insert(0, str(repo / 'webapp'))
+    try:
+        from runtime.CinterForgeDevTools import _verify_native_devtools
+        from runtime.CinterForgeSettings import FOUR_SCHEMA
+        artifact = receipt.get('artifact') if isinstance(receipt, dict) else None
+        files = receipt.get('files') if isinstance(receipt, dict) else None
+        receipt_valid = (isinstance(receipt, dict) and receipt.get('schema') == FOUR_SCHEMA
+                         and receipt.get('target') == 'devtools'
+                         and isinstance(artifact, dict) and artifact.get('component') == 'mac'
+                         and isinstance(files, dict)
+                         and all(isinstance(files.get('DevTools/Builds/Toolchains/mac/env/bin/' + name), str)
+                                 and len(files['DevTools/Builds/Toolchains/mac/env/bin/' + name]) == 64
+                                 for name in executables.values()))
+        if not (bootstrap_valid or receipt_valid):
+            report(f'Native Mac DevTools have no valid Setup or component installation manifest: {root}')
+            return False
+        return _verify_native_devtools(receipt_path.parent)
+    finally:
+        sys.path.pop(0)
+
+
+def require_dev_prerequisites(repo, builds, *, allow_install):
+    """Only the interactive CLI may offer installation; Xcode is check-only."""
+    if platform.system() != 'Darwin' or platform.machine() != 'arm64':
+        raise RuntimeError('Development Build currently requires an Apple Silicon Mac')
+    require_checkouts(repo.parent)
+    if mac_devtools_ready(repo, builds):
+        report('Native Mac DevTools: ready')
+        return
+    command = './Cinter install devtools mac'
+    if not allow_install:
+        raise RuntimeError(f'Native Mac DevTools missing or incomplete; run {command} in Terminal before building in Xcode')
+    if sys.stdin is None or not sys.stdin.isatty():
+        raise RuntimeError(f'Native Mac DevTools missing or incomplete; run {command} interactively '
+                           f'or explicitly authorize installation with {command} --yes before building')
+    report('Native Mac DevTools missing or incomplete. Install required Mac component now?')
+    # The existing installer displays the actual download size and asks once
+    # for INSTALL before transferring any archive bytes. A declined or failed
+    # installation stops this lifecycle before content or Xcode is started.
+    run(repo, repo / 'Cinter', 'install', 'devtools', 'mac')
+    if not mac_devtools_ready(repo, builds):
+        raise RuntimeError('Native Mac DevTools installation did not provide a usable toolchain')
+    report('Native Mac DevTools: installed and verified')
+
+
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
@@ -398,9 +481,7 @@ def assemble(repo, builds, destination):
     if destination.name != APP.name:
         raise RuntimeError(f'Unexpected development app name: {destination}')
     workspace = repo.parent
-    for name in REQUIRED:
-        if not (workspace / name).is_dir():
-            raise FileNotFoundError(f'Missing local checkout: {workspace / name}; clone manually')
+    require_dev_prerequisites(repo, builds, allow_install=False)
     from host import HOST_RELEASE
     from webapp.runtime.CinterForgePaths import application_root, projects_root
     from host.lifecycle import assets_dependency as assets
@@ -424,10 +505,6 @@ def assemble(repo, builds, destination):
     env.pop('CINTER_MAC_NOTARY_PROFILE', None)
     mac_bin = native_root / 'Toolchains/mac/env/bin'
     env['PATH'] = str(mac_bin) + os.pathsep + env.get('PATH', '')
-    if not (mac_bin / 'cmake').is_file():
-        run(repo, repo / 'Cinter', 'install', 'devtools', 'mac', env=env)
-    if not (mac_bin / 'cmake').is_file():
-        raise RuntimeError('Native Mac DevTools installation did not provide CMake')
     def owner(root, *args, entry='Cinter'):
         run(root, root / entry, *args, env=env)
     def phases(root, target, *steps, entry='Cinter'):
@@ -648,6 +725,7 @@ def command(repo, builds, argv):
         content(repo)
         return 0
     if argv[0] == 'all':
+        require_dev_prerequisites(repo, builds, allow_install=True)
         for operation in ('pull', 'content'):
             run(repo, repo / 'Cinter', operation, 'dev')
         # All is the explicit online refresh. Ordinary Xcode/Build stays offline
@@ -660,6 +738,7 @@ def command(repo, builds, argv):
     if platform.system() != 'Darwin':
         raise RuntimeError('Development application Build/Run/Debug requires macOS')
     if argv[0] == 'build':
+        require_dev_prerequisites(repo, builds, allow_install=True)
         run(repo, '/usr/bin/xcodebuild', '-project', repo / 'app/CinterForgeTerminal.xcodeproj',
             '-scheme', 'CinterForge Terminal', '-configuration', 'Debug',
             '-destination', 'platform=macOS,arch=arm64',

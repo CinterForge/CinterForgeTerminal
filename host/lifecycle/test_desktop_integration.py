@@ -2088,6 +2088,7 @@ def test_local_application_repair_from_distribution(tmp_path, monkeypatch):
 def test_dev_commands_delegate_without_publication(tmp_path, monkeypatch, operation, expected):
     from host.lifecycle import development as dev
     commands = []
+    monkeypatch.setattr(dev, 'require_dev_prerequisites', lambda *args, **kwargs: None)
     monkeypatch.setattr(dev.platform, 'system', lambda: 'Darwin')
     monkeypatch.setattr(dev, 'run', lambda cwd, *args, **kwargs: commands.append(args))
     from host.lifecycle import craftmaster_dependency
@@ -2106,6 +2107,124 @@ def test_dev_commands_delegate_without_publication(tmp_path, monkeypatch, operat
             assert command[-2:] == ('--builds', tmp_path / 'Builds')
             observed.append('browser')
     assert observed == expected
+
+
+@pytest.mark.parametrize('scenario', ['ready', 'approved', 'declined', 'noninteractive', 'xcode', 'broken'])
+def test_dev_prerequisite_install_before_build(tmp_path, monkeypatch, scenario):
+    from host.lifecycle import development as dev
+    repo = tmp_path / 'CinterForgeTerminal'
+    builds = tmp_path / 'Builds'
+    for name in dev.REQUIRED:
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(dev.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(dev.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(dev.sys, 'stdin', SimpleNamespace(isatty=lambda: scenario != 'noninteractive'))
+    installed = scenario == 'ready'
+    calls = []
+    monkeypatch.setattr(dev, 'mac_devtools_ready', lambda *args: installed)
+
+    def run(cwd, *args, **kwargs):
+        nonlocal installed
+        calls.append(args)
+        if scenario == 'declined':
+            raise subprocess.CalledProcessError(1, args)
+        installed = scenario != 'broken'
+
+    monkeypatch.setattr(dev, 'run', run)
+    if scenario in ('ready', 'approved'):
+        dev.require_dev_prerequisites(repo, builds, allow_install=True)
+        assert len(calls) == (scenario == 'approved')
+    elif scenario == 'declined':
+        with pytest.raises(subprocess.CalledProcessError):
+            dev.require_dev_prerequisites(repo, builds, allow_install=True)
+    else:
+        with pytest.raises(RuntimeError, match='DevTools'):
+            dev.require_dev_prerequisites(repo, builds, allow_install=scenario != 'xcode')
+    assert calls == ([(repo / 'Cinter', 'install', 'devtools', 'mac')]
+                     if scenario in ('approved', 'declined', 'broken') else [])
+
+
+def test_dev_all_reports_missing_repos_before_any_work(tmp_path, monkeypatch):
+    from host.lifecycle import development as dev
+    repo = tmp_path / 'CinterForgeTerminal'
+    repo.mkdir()
+    monkeypatch.setattr(dev.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(dev.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(dev, 'run', lambda *args, **kwargs: pytest.fail('started work before preflight'))
+    with pytest.raises(FileNotFoundError) as error:
+        dev.command(repo, tmp_path / 'Builds', ['all', 'dev'])
+    assert all(name in str(error.value) for name in dev.REQUIRED if name != repo.name)
+
+
+@pytest.mark.parametrize('manifest', ['bootstrap', 'component', 'missing'])
+def test_dev_mac_tools_manifest_and_executables(tmp_path, monkeypatch, manifest):
+    from host.lifecycle import development as dev
+    from host.mac.mac_bootstrap import SCHEMA
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.CinterForgeSettings import FOUR_SCHEMA
+    native = tmp_path / 'CinterForge'
+    builds = tmp_path / 'Builds'
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(native))
+    monkeypatch.setattr(dev.platform, 'system', lambda: 'Darwin')
+    root = native / 'Toolchains/mac'
+    binary = root / 'env/bin'
+    binary.mkdir(parents=True)
+    tools = {'cmake': 'cmake', 'ninja': 'ninja', 'python': 'python3', 'node': 'node'}
+    for name in tools.values():
+        exe = binary / name
+        exe.write_text('#!/bin/sh\necho fixture-version\n')
+        exe.chmod(0o755)
+    if manifest == 'bootstrap':
+        (root / 'bootstrap.json').write_text(json.dumps({'schema': SCHEMA,
+            'tools': {key: str(binary / name) for key, name in tools.items()}}))
+    elif manifest == 'component':
+        receipt = builds / 'Applications/CinterForgeTerminal/DevTools/current/mac/stage-receipt.json'
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps({'schema': FOUR_SCHEMA, 'target': 'devtools',
+            'artifact': {'component': 'mac'}, 'files': {
+                'DevTools/Builds/Toolchains/mac/env/bin/' + name: '0' * 64 for name in tools.values()}}))
+    assert dev.mac_devtools_ready(REPO, builds) == (manifest != 'missing')
+    (binary / 'ninja').chmod(0o644)
+    assert not dev.mac_devtools_ready(REPO, builds)
+
+
+@pytest.mark.parametrize('approved', [False, True])
+def test_devtools_cli_explicit_consent(tmp_path, monkeypatch, approved):
+    import runpy
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path / 'CinterForge'))
+    monkeypatch.setenv('CINTER_BUILDS_ROOT', str(tmp_path / 'Builds'))
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime import CinterForgeDevTools as sdk
+    driver = runpy.run_path(str(REPO / 'Cinter'))
+    calls = []
+    monkeypatch.setattr(sdk, '_install_devtools_components',
+                        lambda builds, **kwargs: calls.append((builds, kwargs)) or 0)
+    monkeypatch.setattr(driver['sys'], 'stdin', SimpleNamespace(isatty=lambda: False))
+    args = ['install', 'devtools', 'mac']
+    if approved:
+        assert driver['main'](args + ['--yes']) == 0
+        assert len(calls) == 1 and calls[0][1]['component'] == 'mac'
+        assert calls[0][1]['confirm'] is False
+    else:
+        with pytest.raises(RuntimeError, match='requires confirmation'):
+            driver['main'](args)
+        assert not calls
+        monkeypatch.setattr(driver['sys'], 'stdin', SimpleNamespace(isatty=lambda: True))
+        assert driver['main'](args) == 0
+        assert len(calls) == 1 and calls[0][1]['confirm'] is True
+
+
+def test_devtools_declined_install_does_not_transfer_archive(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime import CinterForgeDevTools as sdk
+    monkeypatch.setattr(sdk, '_public_manifest', lambda *args, **kwargs: (
+        {'component': 'mac', 'bytes': 1024}, 'fixture'))
+    monkeypatch.setattr(sdk, '_download_public_devtools',
+                        lambda *args, **kwargs: pytest.fail('download started without approval'))
+    monkeypatch.setattr('builtins.input', lambda prompt: 'NO')
+    builds = tmp_path / 'Builds'
+    assert sdk._install_devtools_components(builds, component='mac') == 1
+    assert not builds.exists()
 
 
 def test_dev_content_uses_existing_setup_commands(tmp_path, monkeypatch):
@@ -2188,6 +2307,7 @@ def test_dev_build_only_invokes_xcode(tmp_path, monkeypatch):
     repo, builds = tmp_path / 'CinterForgeTerminal', tmp_path / 'Builds'
     binary = builds / dev.APP / 'Contents/MacOS/CinterForgeTerminal'
     commands = []
+    monkeypatch.setattr(dev, 'require_dev_prerequisites', lambda *args, **kwargs: None)
     def xcode(cwd, *args, **kwargs):
         commands.append(args)
         binary.parent.mkdir(parents=True)
