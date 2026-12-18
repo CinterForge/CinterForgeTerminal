@@ -29,6 +29,7 @@ from pathlib import Path
 from urllib.parse import unquote, quote, urlsplit, parse_qs
 
 from runtime.CinterForgeHTTPAuthorization import CinterForgeHTTPAuthorization
+from runtime.CinterForgeWebSockets import NumericHTTPServer
 
 
 MAP_HTTP_PORT = 20331
@@ -347,7 +348,17 @@ def ensure_management(server):
             if _admin_ready():
                 return
             if process.poll() is not None:
-                raise RuntimeError('CraftMaster Admin exited before startup; see ' + str(server.craftmaster_admin_log))
+                path = server.craftmaster_admin_log
+                detail = ''
+                try:
+                    with path.open('rb') as log:
+                        log.seek(max(0, path.stat().st_size - 8192))
+                        lines = log.read().decode('utf-8', errors='replace').splitlines()
+                    detail = next((line.strip() for line in reversed(lines) if line.strip()), '')[:1200]
+                except OSError:
+                    pass
+                raise RuntimeError('CraftMaster Admin exited before startup (exit ' + str(process.returncode) + ')' +
+                                   (': ' + detail if detail else '') + '; see ' + str(path))
             time.sleep(.25)
         raise RuntimeError('CraftMaster Admin did not become ready; see ' + str(server.craftmaster_admin_log))
 
@@ -368,17 +379,18 @@ def stop_owned_management(server):
             server.log_event('CraftMaster is finishing its graceful shutdown.')
 
 
-def open_world_report(server, *, project=None) -> dict:
+def open_world_report(server, *, project=None, enqueue=True) -> dict:
     """Open the actual CraftMaster Admin Console, never a Terminal report clone."""
     ensure_management(server)
     request = {'kind': 'craftmaster-admin', 'url': CRAFTMASTER_ADMIN_URL, 'request_id': uuid.uuid4().hex}
     if project is not None:
         request['story'] = project.name
         request['project'] = str(project)
-    with server.asset_actions_lock:
-        server.asset_actions = type(server.asset_actions)(
-            row for row in server.asset_actions if row['kind'] not in ('bedrock-report', 'craftmaster-admin'))
-        server.asset_actions.append(request)
+    if enqueue:
+        with server.asset_actions_lock:
+            server.asset_actions = type(server.asset_actions)(
+                row for row in server.asset_actions if row['kind'] not in ('bedrock-report', 'craftmaster-admin'))
+            server.asset_actions.append(request)
     return request
 
 
@@ -855,7 +867,7 @@ class _MapHTTPHandler(CinterForgeHTTPAuthorization, BaseHTTPRequestHandler):
         self.send_error(405)
 
 
-class CraftMasterMapHTTPServer(ThreadingHTTPServer):
+class CraftMasterMapHTTPServer(NumericHTTPServer):
     """One app-owned map listener. TLS uses a host-supplied certificate/key."""
     daemon_threads = True
     allow_reuse_address = True

@@ -71,12 +71,14 @@ def test_desktop_menu_default(tmp_path, monkeypatch, browser_debug):
     # Exercise the actual server constructor and GET route, without probing
     # credentials, starting a guest, binding the production port or writing
     # outside the temporary developer root.
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
     from runtime import CinterForgeHTTP as http, CinterForgeSessions as sessions
     from runtime import CinterForgeAuthentication as auth, CinterForgeCapabilities as capabilities
     from runtime import CinterForgeHTTPRoutes as routes
     import runtime
     # The map route imports a staged ServerSDK, unrelated to HTML menus.
     monkeypatch.setattr(runtime, 'CinterForgeCraftMasterMap', SimpleNamespace(
+        __file__=str(REPO / 'webapp/runtime/CinterForgeCraftMasterMap.py'),
         serve_code_zoomify=lambda *_: False, serve_map_asset=lambda *_: False), raising=False)
     builds = tmp_path / 'Builds'
     builds.mkdir()
@@ -3178,3 +3180,81 @@ def test_public_universe_archive_authenticated_fixed_route(monkeypatch):
     assert DESKTOP.serve_public_registry_archive(request)
     assert request.response == (503, {'error': 'certificate verification failed'})
     assert 'certificate verification failed' in events[-1]
+
+
+
+def test_dev_receipt_rejects_internally_consistent_but_stale_stage(tmp_path):
+    from host.lifecycle import development as dev
+    source, staged = tmp_path / 'source.py', tmp_path / 'stage.py'
+    source.write_text('new owner source')
+    staged.write_text('old runtime source')
+    receipt = dev.Receipts(tmp_path / 'receipts')
+    receipt.phases['Host'] = {'source': receipt.fingerprint([source]),
+                              'output': receipt.fingerprint([staged])}
+    receipt.save()
+    calls = []
+    def action():
+        calls.append('stage')
+        staged.write_bytes(source.read_bytes())
+    verify = lambda: dev.staged_source_mismatches([(source, staged)])
+    assert dev.Receipts(receipt.root).phase('Host', [source], [staged], action, verify=verify)
+    assert not dev.Receipts(receipt.root).phase('Host', [source], [staged], action, verify=verify)
+    assert calls == ['stage']
+    staged.write_text('bad')
+    with pytest.raises(RuntimeError, match='produced stale files'):
+        dev.Receipts(receipt.root).phase('Host', [source], [staged], lambda: None, verify=verify)
+    assert 'Host' not in dev.Receipts(receipt.root).phases
+
+
+def test_dev_environment_adoption_requires_exact_mac_llama_policy(tmp_path):
+    from host.lifecycle import development as dev
+    server = tmp_path / 'Server'
+    producer = server / 'cf/build_cinterforge/runtime/developer_runtime_bundle.py'
+    producer.parent.mkdir(parents=True)
+    policy = '-DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF'
+    producer.write_text('_MAC_LLAMA_CMAKE_ARGS = ' + repr(policy))
+    requirements = 'llama-cpp-python==0.3.19\n'
+    (server / 'requirements.txt').write_text(requirements)
+    archive = tmp_path / 'CinterEnv.zip'
+    manifest = {'profile': 'CinterEnv', 'version': '0.1.0', 'inputs': {
+        'platform': 'mac', 'arch': 'arm64',
+        'requirements_sha256': hashlib.sha256(requirements.encode()).hexdigest(),
+        'llama_cpp_cmake_args': '-DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF'}}
+    def write():
+        with zipfile.ZipFile(archive, 'w') as out:
+            out.writestr('manifest.json', json.dumps(manifest))
+    write()
+    assert not dev.environment_current(archive, server, 'CinterEnv')
+    manifest['inputs']['llama_cpp_cmake_args'] = policy
+    write()
+    assert dev.environment_current(archive, server, 'CinterEnv')
+    manifest['profile'] = 'RuntimeEnv'
+    manifest['inputs'].pop('llama_cpp_cmake_args')
+    write()
+    assert dev.environment_current(archive, server, 'RuntimeEnv')
+
+
+def test_dev_runtime_bytecode_cleanup_is_scoped(tmp_path):
+    from host.lifecycle import development as dev
+    host = tmp_path / 'Host'
+    for name in ('webapp/runtime/__pycache__/module.pyc', 'python/__pycache__/worker.pyc',
+                 'webapp/runtime/module.py', 'unrelated/__pycache__/module.pyc'):
+        file = host / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text('fixture')
+    dev.clear_staged_runtime_bytecode(host)
+    assert not (host / 'webapp/runtime/__pycache__').exists()
+    assert not (host / 'python/__pycache__').exists()
+    assert (host / 'webapp/runtime/module.py').is_file()
+    assert (host / 'unrelated/__pycache__/module.pyc').is_file()
+
+
+def test_numeric_terminal_http_bind_never_calls_dns(monkeypatch):
+    import socket
+    import http.server
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.CinterForgeWebSockets import NumericHTTPServer
+    monkeypatch.setattr(socket, 'getfqdn', lambda *a: pytest.fail('reverse DNS on numeric HTTP bind'))
+    with NumericHTTPServer(('127.0.0.1', 0), http.server.BaseHTTPRequestHandler) as server:
+        assert server.server_name == '127.0.0.1'
+        assert server.server_port == server.socket.getsockname()[1]

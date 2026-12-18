@@ -59,7 +59,9 @@ from runtime.CinterForgeHTTPAuthorization import CinterForgeHTTPAuthorization
 from runtime.CinterForgeHTTPCode import CinterForgeHTTPCode
 from runtime.CinterForgeHTTPRoutes import CinterForgeHTTPRoutes
 
-class CinterForgeHTTPServer(ThreadingHTTPServer):
+from runtime.CinterForgeWebSockets import NumericHTTPServer
+
+class CinterForgeHTTPServer(NumericHTTPServer):
     daemon_threads = True
     # Unix permits reuse after a closed connection, not a second active listener.
     # Windows SO_REUSEADDR can steal an active port: keep exclusive ownership there.
@@ -217,14 +219,19 @@ class CinterForgeHTTPServer(ThreadingHTTPServer):
         self.log_event('external capabilities: assets=' + str(self.capabilities['assets'])
                        + ' discord=' + str(self.capabilities['discord']))
         self.log_event('backend ready; platform=' + self.system + ' port=' + str(self.server_port))
-        if self.browser_debug:
+        if self.browser_debug or os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer':
             from runtime.CinterForgeDesktop import desktop_site
             site = desktop_site(self.builds)
             index = site / 'index.html'
             fingerprint = hashlib.sha256(index.read_bytes()).hexdigest() if index.is_file() else 'missing'
-            self.log_event(f'debug host=Terminal policy=Full pid={os.getpid()} builds={self.builds} '
+            self.log_event(f'developer host=Terminal policy=Full pid={os.getpid()} builds={self.builds} '
                            f'web_root={site} host_root={_CinterForgeSettings.ASSETS} '
                            f'index_sha256={fingerprint} server_log={self.log.path}')
+            from runtime import CinterForgeHTTPAuthorization as authorization
+            from runtime import CinterForgeCraftMasterMap as world_report
+            for module in (authorization, world_report):
+                path = Path(module.__file__)
+                self.log_event(f'loaded runtime source: {path} sha256={hashlib.sha256(path.read_bytes()).hexdigest()}')
         # One guest supervisor belongs to this server owner, not to each tab
         # or remote browser. It delegates to the already-existing runtime.
         self.guest_supervisor = CinterForgeGuestSupervisor(

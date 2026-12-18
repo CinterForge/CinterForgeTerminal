@@ -335,7 +335,14 @@ class _SocketHandler(socketserver.BaseRequestHandler):
             stream.close()
 
 
-class _ViewerHTTPServer(http.server.ThreadingHTTPServer):
+class NumericHTTPServer(http.server.ThreadingHTTPServer):
+    """App listeners bind numeric addresses; DNS is never needed to serve HTTP."""
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+class _ViewerHTTPServer(NumericHTTPServer):
     daemon_threads = True
     allow_reuse_address = True  # Permit immediate restart; an active listener still owns its port.
 

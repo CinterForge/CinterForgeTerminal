@@ -5,6 +5,7 @@ foreign-platform build or launch is part of assembly. Receipts are local only.
 """
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -321,16 +322,20 @@ class Receipts:
     def save(self):
         write_json(self.path, {'schema': 1, 'phases': self.phases, 'files': self.cache})
 
-    def phase(self, name, inputs, outputs, action):
+    def phase(self, name, inputs, outputs, action, *, verify=None):
         inputs, outputs = list(inputs), list(outputs)
         source = self.fingerprint(inputs)
         result = self.fingerprint(outputs, required=True)
         previous = self.phases.get(name)
-        if result is not None and previous == {'source': source, 'output': result}:
+        mismatches = verify() if verify is not None else []
+        if mismatches:
+            report(f'{name}: staged source mismatch: ' + ', '.join(mismatches))
+        if not mismatches and result is not None and previous == {'source': source, 'output': result}:
             report(f'CURRENT {name}')
             return False
         report(f'BUILD {name}: ' + ('first local build' if previous is None else
-               'inputs changed' if previous['source'] != source else 'output missing or changed'))
+               'inputs changed' if previous['source'] != source else
+               'staged source mismatch' if mismatches else 'output missing or changed'))
         # Do not retain a success receipt if this phase fails or is interrupted.
         self.phases.pop(name, None)
         self.save()
@@ -338,6 +343,10 @@ class Receipts:
         result = self.fingerprint(outputs, required=True)
         if result is None:
             raise RuntimeError(f'{name} did not produce required outputs: {outputs}')
+        if verify is not None:
+            mismatches = verify()
+            if mismatches:
+                raise RuntimeError(f'{name} produced stale files: ' + ', '.join(mismatches))
         # Owner builds can refresh their own generated inputs (e.g. IF Projects).
         self.phases[name] = {'source': self.fingerprint(inputs), 'output': result}
         self.save()
@@ -396,6 +405,53 @@ def copy_current(source, destination):
         os.replace(candidate, destination)
 
 
+def staged_source_mismatches(pairs):
+    """Compare executable source bytes directly, independent of cached stat identities."""
+    return [str(staged) for source, staged in pairs
+            if not source.is_file() or not staged.is_file() or staged.is_symlink()
+            or sha(source) != sha(staged)]
+
+
+def host_source_pairs(repo, host):
+    # These three modules are explicitly supplied by the CraftMaster owner.
+    owner_modules = {'CinterForgeBedrockAccess.py', 'CinterForgeBedrockProperties.py',
+                     'CinterForgeBedrockConsent.py'}
+    pairs = [(repo / 'host/worker.py', host / 'python/worker.py'),
+             (repo / 'webapp/CinterForgeTerminal.py', host / 'webapp/CinterForgeTerminal.py')]
+    pairs += [(source, host / source.relative_to(repo))
+              for source in sorted((repo / 'webapp/runtime').glob('*.py'))
+              if source.name not in owner_modules]
+    pairs += [(source, host / source.relative_to(repo))
+              for source in sorted((repo / 'webapp/client').glob('*.js'))]
+    pairs += [(repo / name, host / name) for name in ('webapp/index.html', 'webapp/css/terminal.css')]
+    return pairs
+
+
+def clear_staged_runtime_bytecode(host):
+    # Python can read an old timestamp/size-matching pyc even with -B. Only
+    # remove derived caches from the executable staged source, not Python wheels.
+    for directory in (host / 'webapp/runtime', host / 'webapp', host / 'python'):
+        cache = directory / '__pycache__'
+        if cache.is_dir() and not cache.is_symlink():
+            shutil.rmtree(cache)
+        for member in directory.glob('*.pyc'):
+            if member.is_file() and not member.is_symlink():
+                member.unlink()
+
+
+def mac_llama_policy(server):
+    # Read the Server owner's literal policy, without importing its dependencies
+    # into the Terminal build controller or duplicating its CMake recipe.
+    producer = server / 'cf/build_cinterforge/runtime/developer_runtime_bundle.py'
+    for node in ast.parse(producer.read_text(encoding='utf-8')).body:
+        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and
+                target.id == '_MAC_LLAMA_CMAKE_ARGS' for target in node.targets):
+            value = ast.literal_eval(node.value)
+            if isinstance(value, str) and value:
+                return value
+    raise RuntimeError(f'Missing Mac llama.cpp compiler policy: {producer}')
+
+
 def environment_current(archive, server, profile):
     """Initial adoption of a matching owner Stage; consumers verify inventories."""
     try:
@@ -404,7 +460,8 @@ def environment_current(archive, server, profile):
         inputs = manifest['inputs']
         if profile == 'CinterEnv':
             requirements = (server / 'requirements.txt').read_text(encoding='utf-8')
-            if inputs.get('requirements_sha256') != hashlib.sha256(requirements.encode()).hexdigest():
+            if (inputs.get('requirements_sha256') != hashlib.sha256(requirements.encode()).hexdigest()
+                    or inputs.get('llama_cpp_cmake_args') != mac_llama_policy(server)):
                 return False
         return (manifest['profile'] == profile and manifest['version'] == '0.1.0'
                 and inputs['platform'] == 'mac' and inputs['arch'] == 'arm64')
@@ -625,6 +682,14 @@ def assemble(repo, builds, destination):
                server / 'cf/build_cinterforge/interactiveFiction',
                server / 'cf/ifserver/maintenance/install']
     environment_outputs = [runtime, cinter, runtime_owner]
+    # Never accept a prior full Mac environment built with a different wheel policy.
+    # This also covers an existing receipt, not just the first local adoption.
+    producer = server / 'cf/build_cinterforge/runtime/developer_runtime_bundle.py'
+    report(f'Server environment producer: {producer} sha256={sha(producer)}')
+    report(f'Mac llama.cpp policy: {mac_llama_policy(server)}')
+    if 'Server environments' in state.phases and not environment_current(cinter, server, 'CinterEnv'):
+        report('Server environments: existing CinterEnv policy/requirements mismatch')
+        state.phases.pop('Server environments', None)
     # Adopt existing valid Stage once instead of rebuilding multi-GB environments.
     if ('Server environments' not in state.phases and runtime_owner.is_file()
             and environment_current(runtime, server, 'RuntimeEnv')
@@ -635,7 +700,9 @@ def assemble(repo, builds, destination):
             'output': state.fingerprint(environment_outputs, required=True)}
         state.save()
     state.phase('Server environments', recipes, environment_outputs,
-                lambda: phases(server, 'mac', 'setup', 'build', 'stage'))
+                lambda: phases(server, 'mac', 'setup', 'build', 'stage'),
+                verify=lambda: [] if environment_current(cinter, server, 'CinterEnv')
+                else [str(cinter) + ' (Mac wheel policy/requirements)'])
     # These are the existing runtime/CodeOSS/Voxel producers, not release packaging.
     # Existing native owner functions read their local environment contract.
     old_env = {key: os.environ.get(key) for key in set(env) | set(os.environ)
@@ -745,10 +812,14 @@ def assemble(repo, builds, destination):
     web_inputs += [converter_web, cm / 'terrain/studio', approved,
                    builds / 'InteractiveFiction/CodeOSS/Web',
                    assets.voxel_root(builds) / 'Web', Path(hugo)]
+    web_source_pairs = [(web / 'static' / name, site / 'websites/dev' / name)
+                        for name in ('Code/CinterForge.js', 'Code/Workspaces/Workspaces.json',
+                                     'Code/Workspaces/Universe/Universe.js')]
     state.phase('Integrated WebApp', web_inputs,
                 [site, site / 'websites/dev/index.html', site / 'websites/dev/cinterforge-web-components.json'],
                 lambda: run(web, sys.executable, '-B', web / 'tools/build_integrated_webapps.py',
-                            '--builds', builds, '--local-dev', site, '--hugo', hugo, env=env))
+                            '--builds', builds, '--local-dev', site, '--hugo', hugo, env=env),
+                verify=lambda: staged_source_mismatches(web_source_pairs))
     # Extract CinterEnv only when its bytes or extracted files change. Source and
     # Catalog updates use the existing Card Service producer's small substeps.
     service = dev / 'CardService'
@@ -768,7 +839,9 @@ def assemble(repo, builds, destination):
                                   'output': state.fingerprint(outputs, required=True)}
         state.save()
     state.phase('Card Service source', service_source, app_outputs,
-                lambda: replace_tree(service / 'Application', lambda dest: stage_card_application(server, dest)))
+                lambda: replace_tree(service / 'Application', lambda dest: stage_card_application(server, dest)),
+                verify=lambda: staged_source_mismatches([(server / 'CinterCore.py',
+                                                         service / 'Application/CinterCore.py')]))
     state.phase('Card Service Catalog', catalog_inputs, catalog_outputs,
                 lambda: replace_tree(service / 'Catalog', lambda dest: stage_card_catalog(builds, dest, local_manifest=local_manifest)))
     # Existing Host CMake and Stage, no release app or distribution signing.
@@ -795,7 +868,9 @@ def assemble(repo, builds, destination):
     state.phase('Terminal Host Stage', [repo / 'Cinter', repo / 'host', repo / 'webapp',
                 repo / 'docs/Documentation', *native_outputs, cm_stage, server_sdk, assets.release_root(builds)],
                 [host, host / 'manifest.json', host / 'bin/CinterForgeTerminal'],
-                lambda: owner(repo, 'host', 'stage'))
+                lambda: owner(repo, 'host', 'stage'),
+                verify=lambda: staged_source_mismatches(host_source_pairs(repo, host)))
+    clear_staged_runtime_bytecode(host)
     resources = destination / 'Contents/Resources'
     resources.mkdir(parents=True, exist_ok=True)
     copy_current(host / 'bin/CinterForgeTerminal', destination / 'Contents/MacOS/CinterForgeTerminal')
