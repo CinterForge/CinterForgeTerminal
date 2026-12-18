@@ -106,6 +106,13 @@ def stage_card_catalog(builds: Path, destination: Path, *, local_manifest: Path 
     print(f'[Card service] bundled {len(templates)} complete Templates and {len(full_packs)} complete Packs ({len(pack_faces)} catalog Pack Cards)')
 
 
+MODEL_ACQUISITION_FILES = (
+    'pipeline/build/models/model_pipeline.py',
+    'pipeline/build/models/input/HuggingFace.csv',
+    'pipeline/setup/models/model_selection.py',
+)
+
+
 def stage_card_application(source: Path, destination: Path) -> None:
     """Stage just the current Server Python source using the existing owner layout."""
     destination.mkdir(parents=True)
@@ -113,9 +120,137 @@ def stage_card_application(source: Path, destination: Path) -> None:
     for directory in ('cf', 'ServerSDK'):
         shutil.copytree(source / directory, destination / directory, ignore=shutil.ignore_patterns(
             '.git', '.DS_Store', '._*', '__pycache__', '*.pyc', '.env', '.env.*', 'tests', '*.pem', '*.key'))
+    # Stage executable host scripts from the trusted authored source, never
+    # from JPEGs or a user's installed Card. Use a unique flat name contract.
+    scripts = destination / 'PluginCode'
+    scripts.mkdir()
+    authored = source.parent / 'CinterForgePlugins' / 'Assistants'
+    seen = set()
+    for plugin in sorted(authored.glob('*/PluginCode/*.js')):
+        if any(part.startswith('.') or part == '__MACOSX' for part in plugin.relative_to(authored).parts):
+            continue
+        if plugin.is_symlink() or plugin.parent.is_symlink() or plugin.parent.parent.is_symlink():
+            raise RuntimeError(f'Unsafe authored host script: {plugin}')
+        if plugin.name.casefold() in seen:
+            raise RuntimeError(f'Duplicate authored host script: {plugin.name}')
+        seen.add(plugin.name.casefold())
+        shutil.copy2(plugin, scripts / plugin.name)
+    if not {'aictrl-full.js', 'ucreg-scry.js', 'ucreg-ptcg.js', 'ucreg-ygdb.js'}.issubset(seen):
+        raise RuntimeError(f'Incomplete authored host scripts: {authored}')
+    # Plugins owns direct model acquisition. Stage its three authored inputs at
+    # the application boundary, with no repository paths needed at runtime.
+    plugins = source.parent / 'CinterForgePlugins'
+    for name in MODEL_ACQUISITION_FILES:
+        owner = plugins / name
+        if not owner.is_file() or owner.is_symlink():
+            raise FileNotFoundError(f'Missing Plugins model acquisition source: {owner}')
+        target = destination / 'PluginsModelAcquisition' / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(owner, target)
 
 
-def stage_card_service(builds: Path, target: str, arch: str, destination: Path, *, local_manifest: Path | None = None) -> Path:
+def _environment_manifest(archive, target, arch):
+    manifest = json.loads(archive.read('manifest.json'))
+    inputs = manifest.get('inputs', {})
+    if (manifest.get('schema') != 'cinterforge.python-environment.candidate.v1'
+            or manifest.get('version') != '0.1.0' or manifest.get('profile') != 'CinterEnv'
+            or inputs.get('platform') != target or inputs.get('arch') != arch):
+        raise RuntimeError('Unexpected Server environment contract')
+    files = manifest['files']
+    names = archive.namelist()
+    if len(names) != len(set(names)) or set(names) != set(files) | {'manifest.json'}:
+        raise RuntimeError('Server environment inventory mismatch')
+    folded = set()
+    for name, receipt in sorted(files.items()):
+        path = PurePosixPath(name)
+        info = archive.getinfo(name)
+        if (path.is_absolute() or not path.parts or path.parts[0] != 'python'
+                or '..' in path.parts or '\\' in name or ':' in name or path.as_posix() != name
+                or stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG)
+                or (target == 'win' and name.casefold() in folded)):
+            raise RuntimeError(f'Unsafe Server environment member: {name}')
+        folded.add(name.casefold())
+        if info.file_size != receipt['size'] or (info.external_attr >> 16) & 0o777 != receipt['mode']:
+            raise RuntimeError(f'Server environment size/mode mismatch: {name}')
+    entrypoint = manifest.get('entrypoint') or ('python/python.exe' if target == 'win' else 'python/bin/python')
+    if entrypoint not in files:
+        raise RuntimeError(f'Missing Server interpreter: {entrypoint}')
+    return files, {
+        'schema': 'cinterforge.desktop-card-service.v1', 'target': target, 'arch': arch,
+        'interpreter': 'CardService/' + entrypoint,
+        'entrypoint': 'CardService/Application/CinterCore.py',
+    }
+
+
+def _verified_environment(destination, files, launch):
+    """Recover or reuse only an exact, verified staged environment."""
+    from host.lifecycle.development import sha, ignored
+    python = destination / 'python'
+    receipt = destination / 'launch.json'
+    if (destination.is_symlink() or python.is_symlink() or not python.is_dir()
+            or receipt.is_symlink() or not receipt.is_file()):
+        return False
+    try:
+        if json.loads(receipt.read_text(encoding='utf-8')) != launch:
+            return False
+    except (ValueError, UnicodeError):
+        return False
+    actual = set()
+    for member in python.rglob('*'):
+        if member.is_symlink():
+            return False
+        name = member.relative_to(destination).as_posix()
+        if member.is_dir():
+            continue
+        if name not in files and any(ignored(part) for part in member.relative_to(python).parts):
+            continue
+        if not member.is_file() or name not in files:
+            return False
+        record = files[name]
+        metadata = member.stat()
+        if (metadata.st_size != record['size'] or stat.S_IMODE(metadata.st_mode) != record['mode']
+                or sha(member) != record['sha256']):
+            return False
+        actual.add(name)
+    return actual == set(files)
+
+
+def _validate_transaction_root(scratch):
+    if scratch.is_symlink() or (scratch.exists() and not scratch.is_dir()):
+        raise RuntimeError(f'Unsafe Card service transaction directory: {scratch}')
+
+
+def _cleanup_superseded_transactions(scratch):
+    """Reconcile disposable, detached staging trees after a complete stage.
+
+    The caller owns the exclusive developer lock and has either verified and
+    refreshed the live environment, or committed a fully verified replacement.
+    At that point Candidate and Previous are both superseded, even if a prior
+    deletion left an empty transaction or macOS metadata. Before that point
+    either tree might be the only usable installation; leave it untouched.
+    """
+    from host.lifecycle.development import cleanup_stage_transaction
+    _validate_transaction_root(scratch)
+    if not scratch.exists():
+        return
+    for transaction in sorted(scratch.glob('dev-stage-*')):
+        if transaction.is_symlink() or not transaction.is_dir():
+            raise RuntimeError(f'Unsafe Card service transaction: {transaction}')
+        members = sorted(transaction.iterdir())
+        for member in members:
+            name = member.name
+            if name in ('.DS_Store', '__MACOSX') or name.startswith('._'):
+                continue
+            if name not in ('Candidate', 'Previous') or member.is_symlink() or not member.is_dir():
+                raise RuntimeError(f'Unexpected Card service transaction member: {member}; '
+                                   f'transaction retained: {transaction}')
+        names = ', '.join(p.name for p in members) or 'empty'
+        print(f'[Card service] Removing superseded stage: {transaction} ({names})', flush=True)
+        cleanup_stage_transaction(transaction)
+
+
+def stage_card_service(builds: Path, target: str, arch: str, destination: Path, *, local_manifest: Path | None = None,
+                       reuse_environment: bool = False) -> Path:
     if (target, arch) not in {('mac', 'arm64'), ('win', 'x64'), ('linux', 'x64')}:
         raise ValueError(f'Unsupported Card service target: {target}/{arch}')
     archive_path = (builds / 'Applications/CinterForgeServer/Staged/0.1.0/Environments'
@@ -126,32 +261,29 @@ def stage_card_service(builds: Path, target: str, arch: str, destination: Path, 
     if not (source / 'CinterCore.py').is_file():
         raise FileNotFoundError(f'Missing Server application source: {source}')
     from host.lifecycle.development import replace_tree
+    scratch = builds / 'Intermediates/CinterForgeTerminal/CardServiceTransactions'
+    _validate_transaction_root(scratch)
+    # Source-only changes and interrupted post-commit cleanup must not force a
+    # second extraction of the same verified Python environment.
+    with zipfile.ZipFile(archive_path) as archive:
+        files, launch = _environment_manifest(archive, target, arch)
+    if reuse_environment and _verified_environment(destination, files, launch):
+        print('[Card service] Reusing verified staged Python environment', flush=True)
+        replace_tree(destination / 'Application', lambda stage: stage_card_application(source, stage))
+        replace_tree(destination / 'Catalog', lambda stage: stage_card_catalog(builds, stage, local_manifest=local_manifest))
+        _cleanup_superseded_transactions(scratch)
+        return destination
 
     def populate(stage):
         stage.mkdir()
         with zipfile.ZipFile(archive_path) as archive:
-            manifest = json.loads(archive.read('manifest.json'))
-            inputs = manifest.get('inputs', {})
-            if (manifest.get('schema') != 'cinterforge.python-environment.candidate.v1'
-                    or manifest.get('version') != '0.1.0' or manifest.get('profile') != 'CinterEnv'
-                    or inputs.get('platform') != target or inputs.get('arch') != arch):
-                raise RuntimeError(f'Unexpected Server environment contract: {archive_path}')
-            files = manifest['files']
-            names = archive.namelist()
-            if len(names) != len(set(names)) or set(names) != set(files) | {'manifest.json'}:
-                raise RuntimeError('Server environment inventory mismatch')
-            folded = set()
+            # Validate again at the point of extraction.
+            actual_files, actual_launch = _environment_manifest(archive, target, arch)
+            if actual_files != files or actual_launch != launch:
+                raise RuntimeError(f'Server environment changed during staging: {archive_path}')
             for name, receipt in sorted(files.items()):
                 path = PurePosixPath(name)
                 info = archive.getinfo(name)
-                if (path.is_absolute() or not path.parts or path.parts[0] != 'python'
-                        or '..' in path.parts or '\\' in name or ':' in name or path.as_posix() != name
-                        or stat.S_IFMT(info.external_attr >> 16) not in (0, stat.S_IFREG)
-                        or (target == 'win' and name.casefold() in folded)):
-                    raise RuntimeError(f'Unsafe Server environment member: {name}')
-                folded.add(name.casefold())
-                if info.file_size != receipt['size'] or (info.external_attr >> 16) & 0o777 != receipt['mode']:
-                    raise RuntimeError(f'Server environment size/mode mismatch: {name}')
                 output = stage.joinpath(*path.parts)
                 output.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(info) as stream, output.open('wb') as writer:
@@ -161,19 +293,12 @@ def stage_card_service(builds: Path, target: str, arch: str, destination: Path, 
                 if digest != receipt['sha256']:
                     raise RuntimeError(f'Server environment hash mismatch: {name}')
                 output.chmod(receipt['mode'])
-            entrypoint = manifest.get('entrypoint') or ('python/python.exe' if target == 'win' else 'python/bin/python')
-            if entrypoint not in files:
-                raise RuntimeError(f'Missing Server interpreter: {entrypoint}')
         stage_card_application(source, stage / 'Application')
         stage_card_catalog(builds, stage / 'Catalog', local_manifest=local_manifest)
-        (stage / 'launch.json').write_text(json.dumps({
-            'schema': 'cinterforge.desktop-card-service.v1', 'target': target, 'arch': arch,
-            'interpreter': 'CardService/' + entrypoint,
-            'entrypoint': 'CardService/Application/CinterCore.py',
-        }, indent=2) + '\n', encoding='utf-8')
+        (stage / 'launch.json').write_text(json.dumps(launch, indent=2) + '\n', encoding='utf-8')
     # The old live path is never recursively deleted. Commit the verified
-    # candidate by rename, then remove the detached previous tree. A failed
-    # candidate or rename leaves the previous service intact.
-    replace_tree(destination, populate,
-                 scratch=builds / 'Intermediates/CinterForgeTerminal/CardServiceTransactions')
+    # candidate by rename, then remove the detached previous tree.
+    replace_tree(destination, populate, scratch=scratch)
+    if reuse_environment:
+        _cleanup_superseded_transactions(scratch)
     return destination

@@ -6,12 +6,11 @@
     "use strict";
     if (window.CINTERFORGE_DESKTOP_HOST !== true) return;
 
-    // The external debug browser has no OS menu. Reparent the original
-    // titlebar before Terminal initializes its existing menu catalog. Keep
-    // one menu mount outside the session surface so workspace changes cannot
-    // hide it, including Code's full-workbench mode.
+    // Reuse the original application menu in the native Mac shell and external
+    // debug browser, without enabling debug privileges in native mode.
     const root = document.documentElement;
-    if (root?.dataset.cinterBrowserDebug === "true") {
+    if (root?.dataset.cinterBrowserDebug === "true" || root?.dataset.cinterPlatform === "mac") {
+        root.dataset.cinterGlobalMenu = "true";
         const menu = document.querySelector("#terminal-overlay > .terminal-titlebar");
         if (!menu) throw new Error("Application menu mount missing");
         menu.id = "cinter-browser-menu";

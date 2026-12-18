@@ -170,7 +170,7 @@ class CinterForgeHTTPServer(NumericHTTPServer):
         self.wargames_requests = 0
         # Ordered shell-to-Code actions: run/reselect versus settings refresh.
         self.code_actions = deque()
-        self.html_menus_override = browser_debug  # External debug browser has no native menu bar.
+        self.html_menus_override = True  # HTML application menu is visible by default on Mac.
         # Never overwrite pending browser story commands with a later click.
         # Each title has one live interpreter tab and one launch generation.
         self.if_actions = deque()

@@ -431,6 +431,16 @@ def plugins_setup_mismatches(report_path):
     return [str(report_path) + ' (incomplete or obsolete producer environment policy)']
 
 
+def cleanup_stage_transaction(temporary):
+    """Remove a detached transaction once; preserve and identify failures."""
+    try:
+        shutil.rmtree(temporary)
+    except OSError as error:
+        error.add_note(f'Development transaction cleanup failed: {temporary}')
+        error.add_note('Check for a process writing into the detached stage; no cleanup retry was attempted.')
+        raise
+
+
 def replace_tree(destination, populate, *, scratch=None):
     """Verify a candidate before replacing a tree; retain a failed rollback.
 
@@ -470,7 +480,7 @@ def replace_tree(destination, populate, *, scratch=None):
                 error.add_note(f'Development staging cleanup failed: {cleanup_error}')
         raise
     # Keep cleanup errors fatal; no successful receipt until cleanup completes.
-    shutil.rmtree(temporary)
+    cleanup_stage_transaction(temporary)
 
 
 def copy_current(source, destination):
@@ -913,6 +923,16 @@ def _assemble_stopped(repo, builds, destination):
         owner(plugins, 'build', 'plugins')
         owner(plugins, 'stage', 'plugins', '--local-catalog', str(local_manifest))
     state.phase('Plugins Build/Stage', card_sources, card_outputs, build_plugins)
+    # Full developer mode installs every prepared model and provider database
+    # in the same native roots used by the released runtime. Production
+    # acquisition and entitlements remain separate.
+    state.phase('Plugins native development installation',
+                [plugins / 'pipeline/development_install.py', plugins / 'pipeline/payloads.py',
+                 plugins / 'pipeline/build/models/model_pipeline.py',
+                 plugins / 'pipeline/build/models/input/HuggingFace.csv',
+                 converter / 'build.py', builds / 'Packs/Built/Catalog', builds / 'Databases'],
+                [native_root / 'Models/BuiltIn', native_root / 'Models/Downloaded', native_root / 'DataSources'],
+                lambda: owner(plugins, 'setup', 'dev', '--prepared-only'))
     # Converter's own web producer; native code is a separate dirty scope.
     vendor = builds / 'Dependencies/Babylon/9.26.1'
     if not all((vendor / name).is_file() for name in ('babylon.js', 'babylonjs.loaders.min.js')):
@@ -950,21 +970,31 @@ def _assemble_stopped(repo, builds, destination):
                    assets.voxel_root(builds) / 'Web', Path(hugo)]
     web_source_pairs = [(web / 'static' / name, site / 'websites/dev' / name)
                         for name in ('Code/CinterForge.js', 'Code/Workspaces/Workspaces.json',
-                                     'Code/Workspaces/Universe/Universe.js')]
+                                     'Code/Workspaces/Universe/Universe.js',
+                                     'Code/Workspaces/Forge/Forge.js',
+                                     'Code/Workspaces/Collection/Collection.js',
+                                     'Code/Workspaces/Vault/Vault.js',
+                                     'Code/Workspaces/Vault/Vault.json',
+                                     'Code/Workspaces/Identifire/Identifire.js')]
     web_source_pairs += [(pack_catalog, site / 'websites/dev' / name)
                          for name in ('Code/Workspaces/Collection/cinterforge_packs.json',
                                       'data/cinterforge_packs.json')]
     state.phase('Integrated WebApp', web_inputs,
-                [site, site / 'websites/dev/index.html', site / 'websites/dev/cinterforge-web-components.json'],
+                [site, site / 'websites/dev/index.html', site / 'websites/dev/cinterforge-web-components.json',
+                 site / 'websites/dev/Code/Workspaces/Vault/Vault.html'],
                 lambda: build_integrated_webapp(web, builds, site, hugo, env),
                 verify=lambda: staged_source_mismatches(web_source_pairs))
     # Extract CinterEnv only when its bytes or extracted files change. Source and
     # Catalog updates use the existing Card Service producer's small substeps.
     service = dev / 'CardService'
     service_builder = repo / 'host/lifecycle/card_service_dependency.py'
+    from host.lifecycle.card_service_dependency import MODEL_ACQUISITION_FILES
     service_source = [server / 'CinterCore.py', server / 'cf', server / 'ServerSDK', service_builder]
+    service_source += [server.parent / 'CinterForgePlugins' / name for name in MODEL_ACQUISITION_FILES]
+    service_source += sorted((plugins / 'Assistants').glob('*/PluginCode/*.js'))
     def full_service():
-        stage_card_service(builds, 'mac', 'arm64', service, local_manifest=local_manifest)
+        stage_card_service(builds, 'mac', 'arm64', service, local_manifest=local_manifest,
+                           reuse_environment=True)
     refreshed = state.phase('Card Service environment', [cinter, service_builder],
                             [service / 'python', service / 'launch.json'], full_service)
     app_outputs = [service / 'Application', service / 'Application/CinterCore.py']

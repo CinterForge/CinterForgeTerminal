@@ -34,11 +34,18 @@ def test_registry():
     registry = json.loads((WEBAPP / 'static/Code/Workspaces/Workspaces.json').read_text())['workspaces']
     desktop = [item for item in registry if 'Desktop' in item.get('featureFlag', [])]
     assert [item['name'] for item in desktop if not item.get('entitlement')] == [
-        'Terminal', 'Collection', 'Cinter', 'Forge', 'Universe']
+        'Terminal', 'Collection', 'Cinter', 'Forge', 'Universe', 'Identifire', 'Vault']
+    assert [item['name'] for item in desktop] == [
+        'Terminal', 'Collection', 'Cinter', 'Forge', 'Universe', 'Code', 'Publish', 'Convert', 'Voxel', 'Identifire', 'Vault']
     assert {item['name'] for item in desktop if item.get('entitlement')} == {
         'Code', 'Publish', 'Convert', 'Voxel'}
     assert desktop[0]['nativeWorkspace'] is True
-    assert 'Identifire' not in [item['name'] for item in desktop]
+    vault = next(item for item in desktop if item['name'] == 'Vault')
+    assert 'viewOf' not in vault and vault['html'] == 'Vault.html'
+    assert (WEBAPP / 'static/Code/Workspaces/Vault/Vault.js').is_file()
+    assert (WEBAPP / 'static/Code/Workspaces/Vault/Vault.json').is_file()
+    assert 'vaultonly = true' in (WEBAPP / 'content/Workspaces/Vault/Vault.md').read_text()
+    assert 'collection/shell.html' in (WEBAPP / 'layouts/workspace/vault.html').read_text()
 
 
 @pytest.mark.parametrize('platform', ['mac', 'win', 'linux'])
@@ -104,7 +111,7 @@ def test_desktop_menu_default(tmp_path, monkeypatch, browser_debug):
         request = Request()
         request.server = server
         request.do_GET()
-        assert request.response == (200, {'show': browser_debug})
+        assert request.response == (200, {'show': True})
     finally:
         server.server_close()
         server.log.close()
@@ -151,11 +158,8 @@ def test_browser_debug_menu_survives_workspace_switch(tmp_path):
                 menu = page.locator('#code-menu-zone')
                 assert menu.locator(':scope > details > summary').all_text_contents() == [row['name'] for row in catalog]
                 assert page.locator('#code-menu-zone').count() == 1
-                if not debug:
-                    assert page.locator('#cinter-native-workspaces #code-menu-zone').count() == 1
-                    assert page.locator('#cinter-browser-menu').count() == 0
-                    assert not menu.is_visible()
-                    continue
+                # The same application menu must be mounted in native Mac and browser debug.
+                assert page.locator('html[data-cinter-global-menu="true"]').count() == 1
                 assert page.locator('#cinter-browser-menu #code-menu-zone').count() == 1
                 assert menu.is_visible()
                 page.evaluate("window.CinterMenuDispatch = action => { window.lastMenuAction = action; }")
@@ -361,6 +365,32 @@ def test_native_feature_inventory_route():
     handler = Handler(path)
     assert DESKTOP.proxy_card_service(handler, 'GET')
     assert handler.calls == [('GET', '/native/feature-inventory')]
+
+
+@pytest.mark.parametrize('route', ['/card-service/identifire/native-operation',
+                                  '/card-service/identifire/native-cache?width=64&height=64',
+                                  '/card-service/registryCache'])
+def test_identifire_native_writes_are_authenticated(route):
+    for kwargs in ({'native': False}, {}, {'origin': 'https://example.org'}):
+        handler = Handler(route, **kwargs)
+        assert DESKTOP.proxy_card_service(handler, 'POST')
+        assert handler.response[0] == 403 and not handler.calls
+    handler = Handler(route, origin='http://127.0.0.1:20300')
+    assert DESKTOP.proxy_card_service(handler, 'POST')
+    assert handler.calls == [('POST', route.removeprefix('/card-service'))]
+    assert handler.response[0] == 200
+
+
+def test_identifire_recognizers_require_installed_template(tmp_path):
+    module = load_module('identifire', REPO.parent / 'CinterForgeServer/cf/io/CinterIdentifire.py')
+    for name in ('UCREG-MAGIC', 'UCREG-POKEMON', 'UCREG-YUGIOH'):
+        (tmp_path / (name + '.jpg')).write_bytes(b'template fixture')
+    receipt = {'selected_templates': ['UCREG-MAGIC.jpg'], 'entries': [
+        {'payload_installed': True, 'template_dests': ['UCREG-POKEMON.jpg']},
+        {'payload_installed': False, 'template_dests': ['UCREG-YUGIOH.jpg']}]}
+    assert module.installed_recognizers(tmp_path, receipt) == ['UCREG-SCRY', 'UCREG-PTCG']
+    (tmp_path / 'UCREG-MAGIC.jpg').unlink()
+    assert module.installed_recognizers(tmp_path, receipt) == ['UCREG-PTCG']
 
 
 def test_native_chat_stream_preserves_events():
@@ -719,6 +749,7 @@ def test_packaged_card_service_registry_does_not_require_source_checkout(tmp_pat
     observed = []
 
     def check_launch(self, command, *, cwd, env, startup_timeout, log=None, pass_fds=()):
+        assert '-B' in command and env['PYTHONDONTWRITEBYTECODE'] == '1'
         result = subprocess.run([sys.executable, '-I', '-B', '-c',
             'import sys, json; sys.path.insert(0, sys.argv[1]); '
             'from cf.io import CinterIO as paths; '
@@ -811,7 +842,9 @@ blocker = RejectAuthoringImport()
 sys.meta_path.insert(0, blocker)
 from cf.io import CinterHTTP
 from cf.io.CinterLocalHTTP import start_local_listener
-from aiohttp import ClientSession, web
+from aiohttp import ClientSession, FormData, web
+from PIL import Image
+from io import BytesIO
 
 async def fixture_card_read(request):
     return web.json_response({"owner": "cards"})
@@ -836,6 +869,60 @@ async def verify_native():
             async with client.get(url, headers={"X-CPH-Token": native_token}) as response:
                 assert response.status == 200
                 assert await response.json() == {"owner": "cards"}
+            # Exercise the real multipart save handler, with EXIF packaging
+            # doubled at its boundary. The incoming JPEG must reach that owner
+            # unchanged, with its original top and bottom pixel positions.
+            face = Image.new("RGB", (40, 60), "red")
+            face.paste("blue", (0, 30, 40, 60))
+            encoded = BytesIO()
+            face.save(encoded, format="JPEG", quality=95, subsampling=0)
+            jpeg = encoded.getvalue()
+            CinterHTTP.cinterforge_parse_v1_card_uci = lambda value: {"date":"20261218", "type_code":"CRTL", "publisher":"ABC123", "identifier":"1"}
+            CinterHTTP.cinterforgeCardSectionAndFolderForTemplate = lambda value: ("Control", "Silver")
+            CinterHTTP.cinterforgeCardsPathForSave = lambda *args: Path.cwd() / "Cards"
+            packaged = []
+            def check_exif_input(path, metadata, artwork, source):
+                assert Path(path).read_bytes() == jpeg, "save handler changed rendered JPEG bytes"
+                with Image.open(path) as image:
+                    assert image.getpixel((10, 10))[0] > 230
+                    assert image.getpixel((10, 50))[2] > 230
+                packaged.append(path)
+            CinterHTTP.writeEXIF = check_exif_input
+            form = FormData()
+            form.add_field("uci", "ABC123CRTL20261218CINTER#1en")
+            form.add_field("template_name", "AICTRL-Full-Silver")
+            form.add_field("card", jpeg, filename="card.jpg", content_type="image/jpeg")
+            async with client.post(f"http://127.0.0.1:{handle.port}/saveCard", data=form, headers={"X-CPH-Token":native_token}) as response:
+                body = await response.text()
+                assert response.status == 200, body
+                assert packaged == [body] and Path(body).read_bytes() == jpeg
+            # Same route, now with the portable CONV transcript payload. Keep
+            # EXIF I/O doubled, but verify actual multipart metadata and image.
+            import json, base64
+            conv_uci = "ABC123CONV20261218CNTR#2en"
+            conversation = {"uci":conv_uci,"card_type":"CONV","conversation":{"messages":[{"role":"user","text":"Hello"},{"role":"assistant","text":"Hi"}]}}
+            CinterHTTP.cinterforge_parse_v1_card_uci = lambda value: {"date":"20261218", "type_code":"CONV", "publisher":"ABC123", "identifier":"CNTR"}
+            CinterHTTP.cinterforgeCardSectionAndFolderForTemplate = lambda value: ("CONV", "CONV")
+            def check_conv_exif(path, metadata, artwork, source):
+                check_exif_input(path, metadata, artwork, source)
+                form = json.loads(metadata)
+                assert form['uci'] == conv_uci and form['card_section'] == 'CONV'
+                extra = json.loads(form['__extra_json_blobs'])
+                assets = next(item['data'] for item in extra if item['name']=='asset_list')
+                asset = next(item for item in assets if item['role']=='conversation-json')
+                assert json.loads(base64.b64decode(asset['dataUrl'].split(',',1)[1])) == conversation
+            CinterHTTP.writeEXIF = check_conv_exif
+            form = FormData()
+            form.add_field('uci', conv_uci)
+            form.add_field('template_name','CONV-CINTER')
+            form.add_field('card_category','CONV')
+            form.add_field('card',jpeg,filename='card.jpg',content_type='image/jpeg')
+            form.add_field('asset_manifest',json.dumps([{'field':'card_asset_0','path':'conversation/'+conv_uci+'.card.json','role':'conversation-json','mime':'application/json'}]))
+            form.add_field('card_asset_0',json.dumps(conversation).encode(),filename='conversation.json',content_type='application/json')
+            async with client.post(f"http://127.0.0.1:{handle.port}/saveCard",data=form,headers={"X-CPH-Token":native_token}) as response:
+                body=await response.text()
+                assert response.status==200,body
+                assert packaged[-1]==body and Path(body).read_bytes()==jpeg
     finally:
         await handle.stop()
 
@@ -995,7 +1082,7 @@ from cf.io.CinterLocalHTTP import start_local_listener
 from aiohttp import ClientSession
 
 def forbidden(*args, **kwargs):
-    raise AssertionError("Native initialization must not use Steam, source discovery, or allocate a publisher")
+    raise AssertionError("Native initialization must not use Steam, source discovery, or preallocate a Card UCI")
 files.get_current_steam_id = forbidden
 files._cinterforgeSourceCheckoutRootPath = forbidden
 files.peek_next_control_card_uci = forbidden
@@ -1021,6 +1108,13 @@ async def verify():
                 assert result["entitlements"] == [] and result["account_authenticated"] is False
                 assert result.get("entitlement_policy") != "developer"
                 assert result["steam_id_hashed"] == "" and result["next_control_card_uci"] == ""
+                local_id = result["cinterforge_id"]
+                assert len(local_id) == 6 and local_id[0].isalpha()
+                assert result["active_publisher_code"] == local_id
+                assert result["collection_owner_folder"] == f"Local ({local_id})"
+                assert files.cinterforge_generated_publisher_from_cinter(http.gCinter) == local_id
+                assert files.cinterforge_generated_publisher_storage_folder_from_cinter(None, local_id) == f"Local ({local_id})"
+                assert Path(files.cinterforgeCardStoragePathForUCI(f"{local_id}CONV20261218CINTER#1en")) == Path(os.environ["CINTERFORGE_DESKTOP_USER_DATA_ROOT"]) / "Cards" / f"Local ({local_id})" / "CONV" / "20261218"
                 assert [entry["name"] for entry in result["templates"]] == ["CONV-CINTER"]
             os.environ["CINTERFORGE_BUILD_MODE"] = "Debug"
             async with client.get(url, headers={"X-CPH-Token": token}) as response:
@@ -1028,6 +1122,7 @@ async def verify():
                 assert response.status == 200, result
                 assert result["entitlement_policy"] == "developer"
                 assert result["workspace_access"] == "Full"
+                assert result["cinterforge_id"] == local_id
             os.environ["CINTERFORGE_BUILD_MODE"] = "Release"
             storage = Path(os.environ["CINTERFORGE_INSTALL_STORAGE_ROOT"])
             assert (storage / "PlugIns/Templates/CONV-CINTER.jpg").is_file()
@@ -3610,6 +3705,101 @@ def test_card_service_stage_replaces_verified_tree_by_rename(tmp_path, monkeypat
     assert (destination / 'Application/CinterCore.py').read_text() == 'new application'
     assert not list((builds / 'Intermediates/CinterForgeTerminal/CardServiceTransactions').iterdir())
 
+    # Reproduce the logged failure after commit, with a detached Previous
+    # tree and no completed receipt. The verified live Python is reused.
+    scratch = builds / 'Intermediates/CinterForgeTerminal/CardServiceTransactions'
+    stale = scratch / 'dev-stage-interrupted' / 'Previous/python/lib/site-packages'
+    stale.mkdir(parents=True)
+    (stale / 'old.py').write_text('detached previous environment')
+    inode = (destination / member).stat().st_ino
+    STAGE.stage_card_service(builds, 'mac', 'arm64', destination, reuse_environment=True)
+    assert (destination / member).stat().st_ino == inode
+    assert not list(scratch.iterdir())
+    # A corrupted live Python cannot be adopted.
+    (destination / member).write_bytes(b'bad interpreter')
+    STAGE.stage_card_service(builds, 'mac', 'arm64', destination, reuse_environment=True)
+    assert (destination / member).read_bytes() == payload
+    # A legacy interrupted cleanup may have removed Previous entirely, or
+    # left macOS debris alongside a partial Previous. These are disposable.
+    empty = scratch / 'dev-stage-empty'
+    empty.mkdir()
+    debris = scratch / 'dev-stage-macos'
+    (debris / 'Previous/python/lib').mkdir(parents=True)
+    (debris / '.DS_Store').write_bytes(b'Finder metadata')
+    (debris / '._Previous').write_bytes(b'AppleDouble')
+    (debris / '__MACOSX').mkdir()
+    # A failed rollback may leave Candidate and Previous. Do not discard
+    # either until Python, the application and the Catalog are all current.
+    rollback = scratch / 'dev-stage-rollback'
+    (rollback / 'Candidate').mkdir(parents=True)
+    (rollback / 'Previous').mkdir()
+    (rollback / 'Previous/payload').write_text('preserve until full stage')
+    def fail_catalog(*args, **kwargs):
+        raise RuntimeError('catalog verification failed')
+    monkeypatch.setattr(STAGE, 'stage_card_catalog', fail_catalog)
+    with pytest.raises(RuntimeError, match='catalog verification failed'):
+        STAGE.stage_card_service(builds, 'mac', 'arm64', destination, reuse_environment=True)
+    assert (rollback / 'Previous/payload').read_text() == 'preserve until full stage'
+    assert empty.is_dir() and debris.is_dir()
+    # A complete stage makes even rollback remnants obsolete: all contents
+    # are build-owned and have been freshly validated or generated.
+    monkeypatch.setattr(STAGE, 'stage_card_catalog', catalog)
+    inode = (destination / member).stat().st_ino
+    STAGE.stage_card_service(builds, 'mac', 'arm64', destination, reuse_environment=True)
+    assert (destination / member).stat().st_ino == inode
+    assert not list(scratch.iterdir())
+    # Unexpected transaction contents are not silently deleted.
+    unexpected = scratch / 'dev-stage-unexpected' / 'Unexpected.txt'
+    unexpected.parent.mkdir()
+    unexpected.write_text('not owned by the transaction contract')
+    with pytest.raises(RuntimeError, match='Unexpected Card service transaction member: .*Unexpected.txt'):
+        STAGE.stage_card_service(builds, 'mac', 'arm64', destination, reuse_environment=True)
+    assert unexpected.is_file()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX symlink fixture')
+def test_card_service_transaction_rejects_unsafe_paths(tmp_path):
+    scratch = tmp_path / 'Transactions'
+    scratch.mkdir()
+    outside = tmp_path / 'Outside'
+    outside.mkdir()
+    sentinel = outside / 'sentinel'
+    sentinel.write_text('do not remove')
+    transaction = scratch / 'dev-stage-link'
+    transaction.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(RuntimeError, match='Unsafe Card service transaction:'):
+        STAGE._cleanup_superseded_transactions(scratch)
+    assert sentinel.is_file()
+    transaction.unlink()
+    transaction.mkdir()
+    (transaction / 'Previous').symlink_to(outside, target_is_directory=True)
+    with pytest.raises(RuntimeError, match='Unexpected Card service transaction member:'):
+        STAGE._cleanup_superseded_transactions(scratch)
+    assert sentinel.is_file()
+
+
+def test_dev_tree_cleanup_failure_is_fatal_and_identifies_detached_transaction(tmp_path, monkeypatch):
+    import errno
+    from host.lifecycle import development as dev
+    destination = tmp_path / 'CardService'
+    destination.mkdir()
+    (destination / 'payload').write_text('old')
+    scratch = tmp_path / 'Transactions'
+    calls = []
+    def fail_cleanup(path):
+        calls.append(path)
+        raise OSError(errno.ENOTEMPTY, 'Directory not empty', 'site-packages')
+    def populate(stage):
+        stage.mkdir()
+        (stage / 'payload').write_text('new')
+    monkeypatch.setattr(dev.shutil, 'rmtree', fail_cleanup)
+    with pytest.raises(OSError) as caught:
+        dev.replace_tree(destination, populate, scratch=scratch)
+    assert len(calls) == 1
+    assert str(calls[0]) in ' '.join(caught.value.__notes__)
+    assert (destination / 'payload').read_text() == 'new'
+    assert (calls[0] / 'Previous/payload').read_text() == 'old'
+
 
 def test_managed_node_archive_launchers_repair_and_verify(tmp_path, monkeypatch):
     """Reproduce the old flattened ZIP with real Node and relative JS imports."""
@@ -3804,3 +3994,460 @@ def test_projects_folder_is_independent_of_generated_handbook(tmp_path, monkeypa
     pdf.write_bytes(b'%PDF-1.4\ncurrent copy')
     assert workspace.operation({'operation':'prepare-code'})['folders_ready']
     assert target.read_bytes() == pdf.read_bytes()
+
+
+
+def test_native_local_identity_concurrent_and_corrupt(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.syspath_prepend(str(REPO.parent / 'CinterForgeServer'))
+    from cf.io.CinterIO import local_card_identity
+    root = tmp_path / 'Native'
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: local_card_identity(root), range(16)))
+    assert all(result == results[0] for result in results)
+    assert results[0]['active_publisher_code'] == results[0]['cinterforge_id']
+    assert local_card_identity(root) == results[0]
+    (root / 'Settings/Identity.json').write_text('{}')
+    with pytest.raises(RuntimeError, match='refusing to regenerate'):
+        local_card_identity(root)
+
+
+@pytest.mark.parametrize('section', ['Downloaded', 'BuiltIn'])
+def test_native_sd_model_projection(tmp_path, monkeypatch, section):
+    monkeypatch.syspath_prepend(str(REPO.parent / 'CinterForgeServer'))
+    from cf.io.CinterPluginCatalog import native_generation_model
+    model = {'id': 'stable-diffusion-1-5', 'selection_kind': 'sd_model',
+             'model_runtime': 'diffusers', 'model_family': 'sd15',
+             'model_path': 'SD 1.5/stable-diffusion-1-5', 'dlc_path': 'SD 1.5'}
+    assert native_generation_model(tmp_path, model) is None
+    folder = tmp_path / section / model['id']
+    # These are file-layout fixtures, not model weights or inference acceptance.
+    files = ('model_index.json', 'scheduler/scheduler_config.json', 'tokenizer/vocab.json',
+             'tokenizer/merges.txt', 'text_encoder/config.json', 'text_encoder/model.safetensors',
+             'unet/config.json', 'unet/diffusion_pytorch_model.safetensors', 'vae/config.json',
+             'vae/diffusion_pytorch_model.safetensors')
+    for relative in files:
+        path = folder / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('layout fixture')
+    row = native_generation_model(tmp_path, model)
+    assert row['baked_diffusers_dir'] == f'{section}/{model["id"]}'
+    assert row['installed'] is True
+    (folder / files[-1]).unlink()
+    assert native_generation_model(tmp_path, model) is None
+
+
+
+@pytest.mark.parametrize('route', ['/native/forge-models', '/native/forge-generation'])
+def test_native_forge_model_routes(route):
+    for method in ('GET', 'POST'):
+        blocked = Handler('/card-service' + route, native=False)
+        assert DESKTOP.proxy_card_service(blocked, method)
+        assert blocked.response[0] == 403 and not blocked.calls
+        handler = Handler('/card-service' + route, origin='http://127.0.0.1:20300')
+        assert DESKTOP.proxy_card_service(handler, method)
+        assert handler.calls == [(method, route)]
+
+
+def test_native_mitsua_acquisition_receipt(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO.parent / 'CinterForgeServer'))
+    from cf.io import CinterPluginCatalog as catalog
+    import shutil
+    staged = tmp_path / 'Application'
+    for name in STAGE.MODEL_ACQUISITION_FILES:
+        path = staged / 'PluginsModelAcquisition' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO.parent / 'CinterForgePlugins' / name, path)
+    monkeypatch.setattr(catalog, '__file__', str(staged / 'cf/io/CinterPluginCatalog.py'))
+    row, = catalog.desktop_forge_generation_models()
+    assert row['id'] == 'mitsua-diffusion-one'
+    assert row['revision'] == '6743e0024fdd025c5733ddf6b024190a0803b7c7'
+    models = tmp_path / 'Models'
+    folder = models / row['model_path']
+    files = ('model_index.json', 'scheduler/scheduler_config.json', 'tokenizer/vocab.json',
+             'tokenizer/merges.txt', 'text_encoder/config.json', 'text_encoder/model.safetensors',
+             'unet/config.json', 'unet/diffusion_pytorch_model.safetensors', 'vae/config.json',
+             'vae/diffusion_pytorch_model.safetensors')
+    for relative in files:
+        path = folder / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'fixture')
+    assert catalog.native_generation_model(models, row) is None
+    (folder / 'cinterforge-model.json').write_text(json.dumps({'repo_id': row['repository'], 'sha': row['revision'], 'sizes': {name: 7 for name in files}}))
+    assert catalog.native_generation_model(models, row)['installed']
+    status, = catalog.desktop_forge_model_status(tmp_path)
+    assert status['installed'] and not status['inference_verified']
+    (folder / files[-1]).write_bytes(b'truncated')
+    assert catalog.native_generation_model(models, row) is None
+
+def test_native_cinter_rag_owner_and_gguf_loader_diagnostics(tmp_path):
+    # Real CinterBrain and runtime, with external Card EXIF and llama.cpp
+    # replaced by small boundary doubles; no claim of native model inference.
+    script = r'''
+import sys, types
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+uci = types.ModuleType("cf.io.CinterUCI")
+uci.UCI = object
+uci.writeEXIF = lambda *args: None
+uci.get_embedded_asset_from_card = lambda *args: None
+uci.get_cached_embedded_json_blobs = lambda *args: {}
+sys.modules[uci.__name__] = uci
+from cf.ai import CinterAIRuntime as runtime, CinterBrain as brain
+for template, publisher in (("CONV-CINTER", "CFHELP"), ("CONV-HOPE", "HOPE")):
+    manifest = dict(schema="cinterforge.rag.manifest.v1", template_id=template,
+                    owner_template=template, corpus_id="rag.cinter", rag_pack_id="rag.cinter",
+                    topic_id="cinter", game="cinter", publisher="CINTER")
+    assert brain._manifest_declares_expected_card_identity(manifest, template+".jpg", "rag.cinter")
+    assert manifest["publisher"] == publisher
+    assert brain._manifest_declares_expected_card_identity(manifest, template+".jpg", "rag.cinter")
+    assert not brain._manifest_declares_expected_card_identity(dict(manifest, publisher="CINTER", corpus_id="rag.magic"), template+".jpg", "rag.cinter")
+    assert not brain._manifest_declares_expected_card_identity(dict(manifest, publisher="OTHER"), template+".jpg", "rag.cinter")
+    assert not brain._manifest_declares_expected_card_identity(dict(manifest, owner_template="CONV-SCRY"), template+".jpg", "rag.cinter")
+root = Path(sys.argv[2])
+# Exercise actual discovery ordering and scope with the same corpus ID.
+for template in ("CONV-HOPE", "CONV-CINTER"):
+    (root / (template + ".jpg")).write_bytes(b"card fixture")
+brain._iter_payload_card_paths = lambda: [str(root / (t + ".jpg")) for t in ("CONV-HOPE", "CONV-CINTER")]
+def card_manifest(path, names):
+    owner = Path(path).stem
+    return dict(schema="cinterforge.rag.manifest.v1", template_id=owner,
+                owner_template=owner, corpus_id="rag.cinter", rag_pack_id="rag.cinter",
+                topic_id="cinter", game="cinter", publisher="CINTER")
+brain._read_payload_json_asset = card_manifest
+packs = brain.discover_rag_packs()
+assert len(packs) == 2
+assert [p["owner_template"] for p in packs if brain._rag_matches_conversation(p, "CONV-CINTER")] == ["CONV-CINTER"]
+assert [p["owner_template"] for p in packs if brain._rag_matches_conversation(p, "CONV-HOPE")] == ["CONV-HOPE"]
+pleias = runtime.CinterTextRequest(prompt="hello", model_id="pleias-rag-1b-q4_k_m", model_path="Pleias-RAG-1B-Q4_K_M.gguf")
+assert runtime.CinterGGUFTextRuntime()._format_prompt(pleias).endswith("<|query_end|><|answer_start|>")
+class VocabModel:
+    def n_vocab(self): return 2
+    def token_get_text(self, index): return ["foo", "bar"][index]
+llama = types.SimpleNamespace(_model=VocabModel())
+runtime.CinterGGUFTextRuntime._validate_pleias_vocab(llama, {"foo": 0, "bar": 1})
+try:
+    runtime.CinterGGUFTextRuntime._validate_pleias_vocab(llama, {"bar": 0, "foo": 1})
+except ValueError:
+    pass
+else:
+    raise AssertionError("incompatible Pleias vocab accepted")
+model = root / "model.gguf"
+request = runtime.CinterTextRequest(prompt="hello", model_path=str(model))
+loader_calls = []
+class Loader:
+    def __init__(self, **kwargs):
+        loader_calls.append(kwargs)
+        assert kwargs["verbose"] is True
+        raise ValueError("native fixture: incompatible tensor")
+module = types.ModuleType("llama_cpp")
+module.Llama = Loader
+sys.modules[module.__name__] = module
+runtime.has_nvidia_gpu = lambda: False
+model.write_bytes(b"invalid")
+try:
+    runtime.CinterGGUFTextRuntime()._load_llama(request)
+except ValueError as exc:
+    assert "Invalid GGUF header" in str(exc)
+else:
+    raise AssertionError("invalid file was accepted")
+assert not loader_calls
+model.write_bytes(b"GGUF" + (3).to_bytes(4, "little") + b"fixture")
+try:
+    runtime.CinterGGUFTextRuntime()._load_llama(request)
+except ValueError as exc:
+    assert str(exc) == "native fixture: incompatible tensor"
+else:
+    raise AssertionError("native failure was suppressed")
+assert len(loader_calls) == 1
+assert not runtime.CinterRuntimeCache.text_models
+import json, hashlib
+receipt = model.parent / 'cinterforge-model.json'
+receipt.write_text(json.dumps(dict(builtin_owner='Cinter', filename=model.name,
+    size=model.stat().st_size, sha256='0'*64)))
+try:
+    runtime.CinterGGUFTextRuntime()._load_llama(request)
+except ValueError as exc:
+    assert 'SHA-256 mismatch' in str(exc)
+else:
+    raise AssertionError('corrupt built-in receipt accepted')
+assert len(loader_calls) == 1
+receipt.write_text(json.dumps(dict(builtin_owner='Cinter', filename=model.name,
+    size=model.stat().st_size, sha256=hashlib.sha256(model.read_bytes()).hexdigest())))
+try:
+    runtime.CinterGGUFTextRuntime()._load_llama(request)
+except ValueError as exc:
+    assert str(exc) == 'native fixture: incompatible tensor'
+else:
+    raise AssertionError('native failure was suppressed')
+assert len(loader_calls) == 2
+# Exercise the native diagnostic callback and restoration, not just a
+# constructor throwing the final generic error.
+callbacks = []
+logger = types.ModuleType('llama_cpp._logger')
+logger.llama_log_callback = lambda level, text, data: None
+sys.modules[logger.__name__] = logger
+module.llama_log_callback = lambda fn: fn
+module.llama_log_set = lambda fn, data: callbacks.append(fn)
+def failing(**kwargs):
+    callbacks[-1](3, b'unknown tokenizer pre-type fixture', None)
+    raise ValueError('Failed to load model from file')
+try:
+    runtime.CinterGGUFTextRuntime._load_native_with_diagnostics(failing, {})
+except RuntimeError as exc:
+    assert 'unknown tokenizer pre-type fixture' in str(exc)
+else:
+    raise AssertionError('native diagnostic was lost')
+assert callbacks[-1] is logger.llama_log_callback
+assert len(callbacks) == 2
+'''
+    run = subprocess.run([os.environ.get('PYTHON', 'python3'), '-c', script,
+                          str(REPO.parent / 'CinterForgeServer'), str(tmp_path)],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert 'GGUF version=3' in run.stdout
+    assert 'native fixture: incompatible tensor' in run.stdout
+
+
+def test_portable_conversation_asset_and_direct_llm(tmp_path):
+    # Exercise the real v3 JSON reader with decoded payload blocks at the EXIF
+    # boundary, and the real CinterBrain with only model inference mocked.
+    script = r'''
+import ast, asyncio, json, os, sys, types
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+source = Path(sys.argv[1]) / 'cf/io/CinterUCI.py'
+module = ast.parse(source.read_text())
+names = {'_decode_embedded_json_block', '_v3_asset_manifest_from_blocks', '_parse_embedded_json_blobs_from_card'}
+reader = ast.Module(body=[n for n in module.body if isinstance(n, ast.FunctionDef) and n.name in names], type_ignores=[])
+conv = {'uci':'fixture','card_type':'CONV','conversation':{'messages':[{'role':'user','text':'Hello'}]}}
+assets = {'format':'cinterforge.payload.assets','assets':[
+    {'role':'card_json','mime':'application/json','path':'json/card_json.json','block':2},
+    {'role':'conversation-json','mime':'application/json','path':'conversation/fixture.card.json','block':3}]}
+blocks = [b'{}', json.dumps(assets).encode(), b'{"uci":"fixture"}', json.dumps(conv).encode()]
+ns = {'json':json,'os':os,'print_log':print,'_read_embedded_payload_blocks_from_card':lambda path:(blocks,3)}
+exec(compile(reader,str(source),'exec'),ns)
+blobs = ns['_parse_embedded_json_blobs_from_card']('fixture.jpg')
+assert blobs['conversation_json'] == conv
+uci = types.ModuleType('cf.io.CinterUCI')
+uci.UCI = object
+uci.writeEXIF = lambda *args: None
+uci.get_embedded_asset_from_card = lambda *args: None
+uci.get_cached_embedded_json_blobs = lambda *args: blobs
+sys.modules[uci.__name__] = uci
+from cf.ai import CinterBrain as brain
+assert brain._embedded_conversation_data('fixture.jpg') == conv
+brain._apply_text_model_contract = lambda *args: None
+calls = []
+async def generate(prompt, cinter, user, **kwargs):
+    calls.append(prompt)
+    return 'Model response'
+brain.processPromptText = generate
+brain.save_conversation = lambda conv, **kwargs: conv
+brain._conversation_summary = lambda conv: {}
+async def run():
+    events=[]
+    async def emit(evt): events.append(evt)
+    owner=types.SimpleNamespace(form={})
+    result=await brain.handle_chat_stream(owner, {'prompt':'What is your name?', 'conv_type':'CONV-CINTER','response_mode':'llm','rag_enabled':'0'},emit)
+    assert len(calls)==1 and 'What is your name?' in calls[0]
+    assert any(e.get('answer_kind')=='llm' and e.get('text')=='Model response' for e in events)
+    assert result['conversation']['messages'][-1]['answer_kind']=='llm'
+    assert result['model']['response_mode']=='llm' and result['rag']['enabled'] is False
+    events.clear()
+    calls.clear()
+    result=await brain.handle_chat_stream(owner, {'prompt':'Explain how AI works', 'conv_type':'CONV-CINTER','response_mode':'auto','rag_enabled':'0'},emit)
+    assert len(calls)==1 and 'Explain how AI works' in calls[0]
+    assert any(e.get('answer_kind')=='llm' and e.get('text')=='Model response' for e in events)
+    assert result['rag']['enabled'] is False
+    async def failed(*args,**kwargs): raise RuntimeError('model failed')
+    brain.processPromptText=failed
+    try: await brain.handle_chat_stream(owner, {'prompt':'Hello','conv_type':'CONV-CINTER','response_mode':'llm','rag_enabled':'0'},emit)
+    except RuntimeError as exc: assert str(exc)=='model failed'
+    else: raise AssertionError('model failure hidden by fallback')
+asyncio.run(run())
+# Real Diffusers adapter with the pipeline itself doubled; no model download.
+from cf.ai import CinterAIRuntime as runtime
+class Pipeline:
+    def __init__(self): self.calls=[]
+    def __call__(self, **kwargs):
+        self.calls.append(kwargs)
+        assert 'match_amount' not in kwargs
+        return types.SimpleNamespace(images=['image'])
+pipe=Pipeline()
+adapter=runtime.CinterDiffusersImageRuntime()
+adapter._load_pipeline_pair=lambda request: (pipe, None)
+adapter._apply_loras=lambda *args: {'entries':[], 'missing':[]}
+adapter._generator=lambda request: 'generator'
+for slider, expected in [(0,1.0),(60,7.6),(100,12.0)]:
+    req=runtime.CinterImageRequest(prompt='robot',steps=31,match_amount=runtime.normalize_match_amount(slider))
+    assert adapter.generate(req)=='image'
+    assert abs(pipe.calls[-1]['guidance_scale']-expected)<1e-8
+assert len(pipe.calls)==3 and all(c['num_inference_steps']==31 for c in pipe.calls)
+'''
+    run = subprocess.run([os.environ.get('PYTHON', 'python3'), '-c', script,
+                          str(REPO.parent / 'CinterForgeServer')], capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout + run.stderr
+
+
+@pytest.mark.parametrize('scenario', ['synced', 'missing', 'bad_manifest', 'missing_png', 'symlink'])
+def test_games_report_reads_native_synced_assets(tmp_path, monkeypatch, scenario):
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime import CinterForgeHTTPRoutes as routes, CinterForgeSessions as sessions
+    from runtime import CinterForgeDevTools as tools
+    native = tmp_path / 'Native'
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(native))
+    monkeypatch.setenv('CINTERFORGE_ASSETS_ROOT', str(tmp_path / 'OldAssets'))
+    monkeypatch.setattr(tools, '_devtools_builds_root', lambda: pytest.fail('Games Report must not require DevTools'))
+    catalog = sessions._mac_catalog()
+    assert len(catalog) == 61
+    library = native / 'Assets' / 'GameIcons'
+    server = SimpleNamespace(mutable_builds=tmp_path / 'Builds')
+    if scenario == 'missing':
+        with pytest.raises(FileNotFoundError, match='Missing GameIcons manifest'):
+            routes._mac_games_report_icons(server, catalog)
+        assert not native.exists()
+        return
+    library.mkdir(parents=True)
+    entries = []
+    expected = {}
+    for command, game in catalog.items():
+        folder = 'System71' if game['guest_os'] == '7.1' else 'MacOS76'
+        relative = f'{folder}/{command}.png'
+        image = library / relative
+        image.parent.mkdir(exist_ok=True)
+        # Synthetic bytes are a test-only routing fixture, never shipped icons.
+        image.write_bytes(b'\x89PNG\r\n\x1a\nfixture')
+        entries.append({'host_command': command, 'os': game['guest_os'], 'status': 'extracted', 'file': relative})
+        expected[command] = relative
+    manifest = library / 'manifest.json'
+    manifest.write_text(json.dumps({'games': entries}))
+    if scenario == 'bad_manifest':
+        manifest.write_text('{}')
+        with pytest.raises(ValueError, match='Invalid GameIcons manifest'):
+            routes._mac_games_report_icons(server, catalog)
+        return
+    if scenario in ('missing_png', 'symlink'):
+        command, relative = next(iter(expected.items()))
+        (library / relative).unlink()
+        if scenario == 'symlink':
+            outside = tmp_path / 'outside.png'
+            outside.write_bytes(b'private')
+            (library / relative).symlink_to(outside)
+        del expected[command]
+    assert routes._mac_games_report_icons(server, catalog) == expected
+
+
+def test_cinter_native_story_catalog_and_autosave(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime import CinterForgeState as fiction
+    root = tmp_path / 'Native'
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(root))
+    project = root / 'Projects/STORY-Example/Story'
+    project.mkdir(parents=True)
+    (project / 'example.z3').write_bytes(b'\x03fixture')
+    external = root / 'InteractiveFiction/Titles/title'
+    external.mkdir(parents=True)
+    (external / 'title.z5').write_bytes(b'\x05fixture')
+    catalog = {'title': {'title': 'Installed title', 'file': 'title.z5'},
+               'absent': {'title': 'Not installed', 'file': 'absent.z5'},
+               'example': {'title':'Project', 'file':'example.z3', 'project':'STORY-Example',
+                           'project_root':str(project.parent)}}
+    server = SimpleNamespace(code_workspace=SimpleNamespace(story_catalog=lambda: catalog), bedrock=None)
+    rows = fiction._if_installed_catalog(server)
+    assert [row['id'] for row in rows] == ['title', 'example']
+    assert [row['category'] for row in rows] == ['Installed Titles', 'Projects']
+    assert fiction._if_story(server, 'example') == b'\x03fixture'
+    initial = fiction._if_load_save(server, 'example')
+    assert initial['found'] is False
+    data = dict(schema='cinterforge.conv.if.v1', card_type='CONV', story='example',
+                story_sha256=initial['story_sha256'], vm_state={'schema':'cinterforge.if.quetzal.v1'})
+    fiction._if_store_save(server, 'example', data)
+    assert fiction._if_load_save(server, 'example')['save'] == data
+    assert fiction._if_installed_catalog(server)[1]['has_autosave'] is True
+    assert not (tmp_path / 'Builds').exists()
+    with pytest.raises(ValueError, match='fingerprint'):
+        fiction._if_store_save(server, 'example', dict(data, story_sha256='wrong'))
+
+
+
+def test_staged_host_scripts_use_authored_variants(tmp_path):
+    import shutil
+    source = tmp_path / 'CinterForgeServer'
+    source.mkdir()
+    (source / 'CinterCore.py').write_text('# fixture')
+    for folder in ('cf', 'ServerSDK'):
+        (source / folder).mkdir()
+    plugins = REPO.parent / 'CinterForgePlugins'
+    # Actual authored scripts, not stubs or code extracted from Cards.
+    for script in (plugins / 'Assistants').glob('*/PluginCode/*.js'):
+        target = tmp_path / 'CinterForgePlugins' / script.relative_to(plugins)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(script, target)
+    for member in STAGE.MODEL_ACQUISITION_FILES:
+        target = tmp_path / 'CinterForgePlugins' / member
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(plugins / member, target)
+    staged = tmp_path / 'Application'
+    STAGE.stage_card_application(source, staged)
+    resolver = load_module('scripts', REPO.parent / 'CinterForgeServer/cf/io/CinterPluginScripts.py')
+    root = staged / 'PluginCode'
+    silver = resolver.resolve_host_script(root, 'AICTRL-Full-Silver')
+    assert silver.name == 'AICTRL-Full.js'
+    assert 'RegisterCinterForgePlugin("AICTRL-Full-Silver"' in silver.read_text()
+    for template, script in [('UCREG-MAGIC', 'UCREG-SCRY'), ('UCREG-POKEMON', 'UCREG-PTCG'), ('UCREG-YUGIOH', 'UCREG-YGDB')]:
+        selected = resolver.resolve_host_script(root, template)
+        assert selected.name == script + '.js'
+        assert f'RegisterCinterForgePlugin("{template}"' in selected.read_text()
+    with pytest.raises(ValueError):
+        resolver.resolve_host_script(root, '../CinterCore')
+    with pytest.raises(FileNotFoundError):
+        resolver.resolve_host_script(root, 'Missing')
+
+
+def test_native_if_catalog_includes_canonical_projects(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime import CinterForgeState as fiction, CinterForgeServerResources as resources
+    native = tmp_path / 'Native'
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(native))
+    monkeypatch.delenv('CINTERFORGE_PROJECTS_ROOT', raising=False)
+    # Real external title manifest; canonical Project binaries take precedence
+    # over an extra compiled source binary within the same Story directory.
+    titles = tmp_path / 'titles.json'
+    titles.write_text(json.dumps({'schema':'cinterforge.terminal.external-if-titles.v1',
+        'titles':[{'title':str(i), 'file':f'external{i}.z3'} for i in range(16)]}))
+    monkeypatch.setattr(resources, 'if_titles', lambda: titles)
+    story = native / 'Projects/STORY-Example/Story'
+    story.mkdir(parents=True)
+    (story / 'story.z3').write_bytes(b'\x03fixture')
+    (story / 'old.z3').write_bytes(b'\x03older')
+    host_storage = tmp_path / 'HostResources'
+    catalog = fiction._if_catalog(host_storage)
+    assert catalog['story-example']['file'] == 'story.z3'
+    assert catalog['story-example']['project_root'] == str(story.parent)
+    assert fiction._if_installed_catalog(SimpleNamespace(mutable_builds=host_storage))[0]['id'] == 'story-example'
+
+
+def test_identifire_dev_registry_separate_owner(tmp_path, monkeypatch):
+    import sys
+    import zipfile
+    from types import ModuleType
+    root = tmp_path / 'Builds'
+    archive = root / 'Registry/Output/zips/WIZCST.zip'
+    archive.parent.mkdir(parents=True)
+    with zipfile.ZipFile(archive, 'w') as z:
+        z.writestr('WIZCST/Cards.csv', 'uci,name\nfixture,Sol Ring\n')
+    stub = ModuleType('cf.io.CinterFileIO')
+    stub.cinterforgeInstallStorageRootPath = lambda: str(root)
+    monkeypatch.setitem(sys.modules, 'cf.io.CinterFileIO', stub)
+    module = load_module('identifire_dev_registry', REPO.parent / 'CinterForgeServer/cf/io/CinterIdentifire.py')
+    monkeypatch.setenv('CINTERFORGE_DESKTOP_APP_ROOT', str(tmp_path))
+    monkeypatch.setenv('CINTERFORGE_BUILD_MODE', 'Debug')
+    assert module.developer_registry_archive('WIZCST') == archive
+    with pytest.raises(ValueError, match='Unknown'):
+        module.developer_registry_archive('../WIZCST')
+    with pytest.raises(FileNotFoundError, match='Missing prepared UCReg archive'):
+        module.developer_registry_archive('POKEMN')
+    monkeypatch.setenv('CINTERFORGE_BUILD_MODE', 'Release')
+    with pytest.raises(PermissionError):
+        module.developer_registry_archive('WIZCST')

@@ -493,9 +493,10 @@ def proxy_card_service(handler, method):
     # are not granted by the browser tab registry.
     route = urlsplit(target).path
     reads = {'/Code/Workspaces/app_mode.json', '/gallery', '/user', '/nextControlCardUCI',
-             '/api/v1/virtual-folders', '/native/feature-inventory',
-             '/automation/installed-plugins', '/cinter/file', '/cinter/plugin-script'}
-    writes = {'/saveCard', '/lastLoadedCard', '/api/v1/virtual-folders'} | conversation_routes
+             '/api/v1/virtual-folders', '/native/feature-inventory', '/native/forge-models', '/native/forge-generation', '/native/forge-image',
+             '/automation/installed-plugins', '/cinter/file', '/cinter/plugin-script', '/identifire/image', '/identifire/registry'}
+    writes = {'/saveCard', '/lastLoadedCard', '/api/v1/virtual-folders',
+              '/identifire/native-cache', '/identifire/native-operation', '/registryCache', '/native/forge-models', '/native/forge-generation'} | conversation_routes
     folder_item = route.startswith(VIRTUAL_FOLDERS + '/')
     folder_route = route == VIRTUAL_FOLDERS or folder_item
     folder_allowed = (method == 'GET' or
@@ -504,7 +505,7 @@ def proxy_card_service(handler, method):
                       (method == 'DELETE' and folder_item))
     if not ((folder_route and folder_allowed) or
             (not folder_route and method == 'GET' and route in reads) or
-            (method == 'HEAD' and route in ('/cinter/file', '/user')) or
+            (method == 'HEAD' and route in ('/cinter/file', '/user', '/identifire/image', '/identifire/registry')) or
             (not folder_route and method == 'POST' and route in writes)):
         handler._json(403, {'error': f'Card route not available in Desktop: {route}'})
         return True
@@ -535,7 +536,7 @@ def proxy_card_service(handler, method):
             except ValueError as error:
                 handler._json(403, {'error': str(error)})
                 return True
-    if method == 'HEAD' and urlsplit(target).path != '/cinter/file':
+    if method == 'HEAD' and urlsplit(target).path not in ('/cinter/file', '/identifire/image', '/identifire/registry'):
         handler._json(405, {'error': 'HEAD is only supported for Card files'})
         return True
     owner = handler.server
@@ -583,7 +584,7 @@ def proxy_card_service(handler, method):
                 except (OSError, HTTPException) as error:
                     handler.server.log_event(f'Desktop chat stream interrupted: {error}')
             return True
-        if urlsplit(target).path == '/cinter/file' and method in ('GET', 'HEAD'):
+        if urlsplit(target).path in ('/cinter/file', '/identifire/image', '/identifire/registry') and method in ('GET', 'HEAD'):
             # The Server owns file resolution and HTTP range semantics. Preserve
             # its status, length and validators; never download the whole Card
             # into the proxy to manufacture a partial response.
@@ -613,6 +614,10 @@ def proxy_card_service(handler, method):
                     except (OSError, HTTPException) as error:
                         handler.close_connection = True
                         owner.log_event(f'Card file stream interrupted: {error}')
+            return True
+        if route == '/identifire/native-operation':
+            with service.open_response(method, target, body=body, content_type=handler.headers.get('Content-Type'), timeout=180) as response:
+                handler._send(response.status, response.read(), response.getheader('Content-Type') or 'application/json')
             return True
         status, content_type, data = service.request(method, target, body=body,
             content_type=handler.headers.get('Content-Type'), accept=handler.headers.get('Accept'))

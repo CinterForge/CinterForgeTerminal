@@ -94,18 +94,30 @@ def _webapp_static_file(root: Path, url_path: str) -> Path | None:
     return asset
 
 
+def _mac_games_icons_root() -> Path:
+    """CraftMaster Assets sync owns this native library, not DevTools Builds."""
+    from runtime.CinterForgePaths import application_root
+    assets = application_root() / 'Assets'
+    library = assets / 'GameIcons'
+    if assets.is_symlink() or library.is_symlink():
+        raise ValueError('GameIcons library must not be symlinked: ' + str(library))
+    return library
+
+
 def _mac_games_report_icons(server, catalog: dict) -> dict[str, str]:
     """Only serve GameIcons explicitly matched to the canonical 61-game catalog.
 
-    This is a read-only shared Builds/Assets library, not a copy in the app
-    bundle. The same manifest and PNG bytes are published/restored by Assets.
+    Read the native Assets library synchronized by CraftMaster; never depend
+    on a developer's DevTools receipt, Builds path or Story folder selection.
     """
-    from runtime.assets.CinterForgeAssetViews import root_for
-    library = root_for(server) / 'GameIcons'
+    library = _mac_games_icons_root()
     manifest = library / 'manifest.json'
-    if (library.is_symlink() or manifest.is_symlink() or not manifest.is_file()
-            or manifest.stat().st_size > 1024 * 1024):
-        return {}
+    if manifest.is_symlink():
+        raise ValueError('GameIcons manifest is symlinked: ' + str(manifest))
+    if not manifest.is_file():
+        raise FileNotFoundError('Missing GameIcons manifest: ' + str(manifest))
+    if manifest.stat().st_size > 1024 * 1024:
+        raise ValueError('GameIcons manifest exceeds 1 MiB: ' + str(manifest))
     document = json.loads(manifest.read_text(encoding='utf-8'))
     if not isinstance(document, dict) or not isinstance(document.get('games'), list):
         raise ValueError('Invalid GameIcons manifest')
@@ -573,6 +585,15 @@ class CinterForgeHTTPRoutes:
             fiction = self._display_fiction()
             self._json(200, fiction.next() if fiction else {'action': None, 'active': []})
             return
+        if path == '/api/if/catalog':
+            if not self._authorized():
+                self._json(403, {'error': 'not authorized'})
+                return
+            try:
+                self._json(200, {'stories': _CinterForgeIF._if_installed_catalog(self.server)})
+            except (ValueError, OSError, RuntimeError) as exc:
+                self._json(500, {'error': str(exc)})
+            return
         if path.startswith('/api/if/save/'):
             if not self._authorized():
                 self._json(403, {'error':'not authorized'})
@@ -587,7 +608,7 @@ class CinterForgeHTTPRoutes:
                 self._json(403,{'error':'not authorized'})
                 return
             try:
-                self._send(200,_CinterForgeIF._if_story(self.server,path[len('/api/if/story/'):]),
+                self._send(200,_CinterForgeIF._if_story(self.server,unquote(path[len('/api/if/story/'):])),
                            'application/octet-stream')
             except (ValueError,FileNotFoundError,OSError) as exc:
                 self._json(404,{'error':str(exc)})
@@ -660,14 +681,21 @@ class CinterForgeHTTPRoutes:
                 self._json(403, {'error': 'not authorized'})
                 return
             catalog = _CinterForgeSessions._mac_catalog()
+            icon_error = None
             try:
                 icons = _mac_games_report_icons(self.server, catalog)
-            except (OSError, RuntimeError, ValueError):
-                icons = {}  # Games remain launchable if Assets have not been set up.
+                if len(icons) != len(catalog):
+                    icon_error = f'GameIcons: {len(icons)} of {len(catalog)} matched PNGs in the native Assets library'
+                    self.server.log_event('[GAMES] ' + icon_error + ': ' + str(_mac_games_icons_root()))
+            except (OSError, RuntimeError, ValueError) as error:
+                self.server.log_event('[GAMES] Icon library unavailable: ' + str(error))
+                icons = {}  # Games remain launchable; report the real missing input.
+                icon_error = str(error)
             self._json(200, {'games': [
                 {'command': command, 'title': game['title'], 'os': game['guest_os'],
                  'icon': ('/game-icons/' + icons[command]) if command in icons else None}
-                for command, game in catalog.items()], 'count': len(catalog), 'icons': len(icons)})
+                for command, game in catalog.items()], 'count': len(catalog), 'icons': len(icons),
+                'icon_error': icon_error})
             return
         if path.startswith('/game-icons/'):
             # Only known PNGs from the trusted manifest; never expose arbitrary Assets.
@@ -676,11 +704,10 @@ class CinterForgeHTTPRoutes:
                 return
             relative = path[len('/game-icons/'):]
             try:
-                from runtime.assets.CinterForgeAssetViews import root_for
                 allowed = _mac_games_report_icons(self.server, _CinterForgeSessions._mac_catalog())
                 if relative not in allowed.values():
                     raise FileNotFoundError('Unknown game icon')
-                root = root_for(self.server) / 'GameIcons'
+                root = _mac_games_icons_root()
                 image = root.joinpath(*relative.split('/'))
                 if (root.is_symlink() or image.is_symlink() or image.parent.is_symlink()
                         or not image.is_file()):

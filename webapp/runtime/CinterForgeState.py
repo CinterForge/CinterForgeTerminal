@@ -158,10 +158,11 @@ def _if_project_dirs(storage: Path | None, workspace_roots=()) -> list[Path]:
                     projects.resolve() not in roots):
                 roots.append(projects.resolve())
     from runtime.CinterForgePaths import projects_root
-    if storage is None or Path(storage).name == 'Builds':
-        projects = projects_root()
-    else:
-        projects = projects_root(os.environ.get('CINTERFORGE_PROJECTS_ROOT') or Path(storage) / 'Projects')
+    if storage is not None and Path(storage).name != 'Builds':
+        selected = Path(storage) / 'Projects'
+        if selected.is_dir() and not selected.is_symlink() and selected.resolve() not in roots:
+            roots.append(selected.resolve())
+    projects = projects_root()
     if projects.is_dir() and projects.resolve() not in roots:
         roots.append(projects.resolve())
     return roots
@@ -191,6 +192,9 @@ def _if_catalog(storage: Path | None = None, workspace_roots=(), preferred_proje
             continue
         candidates = [p for p in sorted(story.iterdir()) if p.is_file() and not p.is_symlink()
                       and p.suffix.casefold() in ('.z3','.z5','.z8','.zblorb')]
+        canonical = [p for p in candidates if p.stem.casefold() == 'story']
+        if len(canonical) == 1:
+            candidates = canonical
         if len(candidates) != 1:
             continue
         key = _if_project_command(project.name)
@@ -209,19 +213,36 @@ def _if_server_catalog(server) -> dict:
     return _if_catalog(getattr(server, 'mutable_builds', None))
 
 
-def _if_story(server, name: str) -> bytes:
+def _if_story_path(server, name: str) -> Path:
     item = _if_server_catalog(server).get(name)
     if not item:
         raise FileNotFoundError('IF game unavailable: '+name)
     if item.get('project'):
         root = Path(item['project_root']) / 'Story'
     else:
-        if not server.bedrock or not server.bedrock.install_root:
-            raise FileNotFoundError('Steam library unavailable: '+name)
-        root = server.bedrock.install_root / 'InteractiveFiction/Titles' / name
+        from runtime.CinterForgePaths import application_root
+        root = application_root() / 'InteractiveFiction/Titles' / name
     path = root / item['file']
     if root.is_symlink() or path.is_symlink() or not path.is_file() or path.stat().st_size > 32*1024*1024:
         raise FileNotFoundError('Install the game first: '+name+' install')
+    return path
+
+
+def _if_installed_catalog(server) -> list[dict]:
+    rows = []
+    for name, item in _if_server_catalog(server).items():
+        try:
+            path = _if_story_path(server, name)
+        except FileNotFoundError:
+            continue
+        rows.append({"id": name, "title": item["title"], "format": path.suffix.lstrip("."),
+                     "category": "Projects" if item.get("project") else "Installed Titles",
+                     "has_autosave": _if_save_path(server, name).is_file()})
+    return rows
+
+
+def _if_story(server, name: str) -> bytes:
+    path = _if_story_path(server, name)
     story = path.read_bytes()
     if path.suffix != '.zblorb':
         if story[:1] not in (b'\x03', b'\x05', b'\x08'):
@@ -249,10 +270,8 @@ def _if_story(server, name: str) -> bytes:
 def _if_save_path(server, name: str, *, screen=None) -> Path:
     if name not in _if_server_catalog(server):
         raise ValueError('Unknown IF title')
-    steam = getattr(getattr(server, 'bedrock', None), 'install_root', None)
-    if not steam:
-        raise RuntimeError('IF saves require a resolved host Steam library')
-    root = steam / 'InteractiveFiction/Saves' / name
+    from runtime.CinterForgePaths import application_root
+    root = application_root() / 'InteractiveFiction/Saves' / name
     if root.is_symlink() or root.parent.is_symlink():
         raise ValueError('Unsafe IF save location')
     if screen is not None:

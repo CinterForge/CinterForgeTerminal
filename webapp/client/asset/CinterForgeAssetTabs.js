@@ -509,10 +509,17 @@
         group.tally.textContent = shown + ' of ' + group.entries.length;
       }
       count.textContent = visible + ' of ' + entries.length + ' games · ' + response.icons + ' icons';
+      count.title = response.icon_error || '';
     };
     search.addEventListener('input', refresh);
     osFilter.addEventListener('change', refresh);
-    shell.append(header, scroll);
+    shell.append(header);
+    if (response.icon_error) {
+      const issue = element('p', 'games-report-missing', response.icon_error);
+      issue.setAttribute('role', 'status');
+      shell.append(issue);
+    }
+    shell.append(scroll);
     refresh();
     state.computerView.append(shell);
     const buffer = state.makeBuffer();

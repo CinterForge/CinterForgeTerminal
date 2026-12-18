@@ -175,6 +175,16 @@ folders, user ZIPs, and `GameIcons` are included. Files are uploaded
 **individually** to the matching key in the existing R2 Assets folder.
 Empty directories are included in the manifest and recreated by Setup.
 Unsafe symlinks and paths fail explicitly instead of being skipped.
+**Native Games Report (December 18):** CraftMaster `publish assets internal`
+and `setup assets internal` now synchronize the native CinterForge `Assets`
+root, rather than the historical Builds asset path above. The desktop Games
+Report reads `Assets/GameIcons/manifest.json` and its referenced
+`System71/*.png` and `MacOS76/*.png` from that same native root, independently
+of DevTools or Story folder selection. Preserve the real extracted icon files
+and matching manifest together when moving the older authored library into
+native Assets. The report never creates or downloads substitute artwork.
+Close and reopen Games Report after synchronizing Assets.
+
 **Beta and release channels expose uploaded files publicly; review the complete
 Assets folder for secrets, private content, and redistribution rights before
 publishing.**

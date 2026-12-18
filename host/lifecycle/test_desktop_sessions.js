@@ -67,7 +67,7 @@ const path = require("node:path");
     const context = {
         window: {location: {protocol: "http:", port: "20300", pathname: "/"}},
         document: {getElementById: () => splash},
-        console: {log() {}, error() {}, warn() {}},
+        console: {log() {}, error() {}, warn() {}, info() {}},
         performance: {now: () => 0},
         fetch: async (url, options) => {
             requested.push(url);
@@ -110,15 +110,51 @@ const path = require("node:path");
     app.gDesktopDevelopmentAccess = false;
     app.gDesktopFullAccess = false;
     assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === "Code")), false);
-    assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === "Identifire")), false);
+    assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === "Identifire")), true);
+    assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === "Vault")), true);
     app.gDesktopDevelopmentAccess = true;
     app.gDesktopFullAccess = true;
-    for (const name of ["Terminal", "Collection", "Cinter", "Forge", "Universe", "Code", "Publish", "Convert", "Voxel"]) {
+    for (const name of ["Terminal", "Collection", "Cinter", "Forge", "Identifire", "Vault", "Universe", "Code", "Publish", "Convert", "Voxel"]) {
         assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === name)), true, name);
     }
-    for (const name of ["Plugin", "Mosaic", "Identifire", "Brewery", "Research", "Lobby", "DS", "ViewAR", "Template", "Help"]) {
+    for (const name of ["Plugin", "Mosaic", "Brewery", "Research", "Lobby", "DS", "ViewAR", "Template", "Help"]) {
         assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === name)), false, name);
     }
+    assert.deepEqual(registry.workspaces.filter(entry => app.IsWorkspaceAvailable(entry)).map(entry => entry.name),
+        ["Terminal", "Collection", "Cinter", "Forge", "Universe", "Code", "Publish", "Convert", "Voxel", "Identifire", "Vault"]);
+    assert.deepEqual(Array.from(app.GetIdentifireBuiltInPluginSpecs(), spec => spec.template_name),
+        ["UCREG-MAGIC", "UCREG-POKEMON", "UCREG-YUGIOH"]);
+    // In native developer mode, use the independently staged UCReg owner,
+    // not an embedded Registry database or a public download.
+    const originalFetch = context.fetch;
+    const originalRegistryLoader = app.LoadRegistryZipBytesForPublisher;
+    const originalGetPlugin = app.GetIdentifirePlugin;
+    const originalBundleLoader = app.EnsureIdentifirePluginBundleLoaded;
+    app.GetIdentifirePlugin = () => ({plugin_id:"UCREG-SCRY", publisher_code:"WIZCST"});
+    app.EnsureIdentifirePluginBundleLoaded = () => {throw new Error("Developer registry must not require Card payload");};
+    context.fetch = async (url, options) => {
+        assert.equal(url, "/card-service/identifire/registry?publisher=WIZCST");
+        assert.equal(options.cache, "no-store");
+        return {ok: true, arrayBuffer: async () => new Uint8Array([80,75,3,4]).buffer};
+    };
+    app.LoadRegistryZipBytesForPublisher = (publisher, bytes, source, callback, options) => {
+        assert.equal(publisher,"WIZCST");
+        assert.deepEqual(Array.from(bytes), [80,75,3,4]);
+        assert.equal(options.load_recognition, false);
+        return Promise.resolve({ok:true,cards:1});
+    };
+    assert.equal((await app.LoadIdentifirePluginRegistry("UCREG-SCRY", null, {load_recognition:false})).cards,1);
+    context.fetch = async () => ({ok:false,status:404,text:async()=>"Missing prepared UCReg archive"});
+    assert.match((await app.LoadIdentifirePluginRegistry("UCREG-SCRY", null, {})).error,/Missing prepared UCReg archive/);
+    context.fetch = originalFetch;
+    app.LoadRegistryZipBytesForPublisher = originalRegistryLoader;
+    app.GetIdentifirePlugin = originalGetPlugin;
+    app.EnsureIdentifirePluginBundleLoaded = originalBundleLoader;
+    const vaultEntry = registry.workspaces.find(entry => entry.name === "Vault");
+    assert.equal(vaultEntry.viewOf, undefined);
+    assert.equal(vaultEntry.html, "Vault.html");
+    assert.match(vaultEntry.json, /Vault\/Vault.json$/);
+    assert.equal(vaultEntry.nativeWorkspace, undefined);
     const universe = registry.workspaces.find(entry => entry.name === "Universe");
     assert.equal(universe.sharedWorkspace, undefined);
     const webSource = fs.readFileSync(webapp, "utf8");
@@ -127,6 +163,34 @@ const path = require("node:path");
     assert.equal(publish.tools[0].url, "http://127.0.0.1:20330/admin/");
     assert.equal(publish.tools[0].nativeOnly, true);
     assert.equal(publish.tools[1].hostedOnly, true);
+    // Cold-start Forge must initialize and use the same CardIO instance.
+    const coldCardIO = function () {
+        this.LoadCinterCardFromMemory = (image, blob, callback) => callback({fixture: true});
+        this.GetSVGTemplateBundle = (data, name) => ({svgSource: "<svg/>", name});
+    };
+    context.CinterCardIO = coldCardIO;
+    app.controlCardIO = null;
+    app.templateSourceBundles = {};
+    context.URL = {createObjectURL: () => "blob:fixture", revokeObjectURL: () => {}};
+    context.Image = class {set src(value) {this.onload();}};
+    vm.runInContext(fs.readFileSync(path.join(path.dirname(webapp), "Workspaces/Forge/Forge.js"), "utf8"), context);
+    const coldForge = Object.create(context.ForgeWorkspace.prototype);
+    coldForge.gCinter = app;
+    coldForge.buildTemplateCardUrl = () => "/fixture.jpg";
+    coldForge.registerTemplateCardBundle = (name, bundle) => bundle;
+    const originalDownload = app.DownloadItem;
+    app.DownloadItem = (url, key, type, callback) => callback({fixture: true});
+    assert.equal((await coldForge.loadTemplateCardBundle("AICTRL-Full-Silver", true)).svgSource, "<svg/>");
+    assert.ok(app.controlCardIO instanceof coldCardIO);
+    app.DownloadItem = originalDownload;
+    // Read the actual registry over the native startup transport, not a stale download queue.
+    app.gWorkspaceSettings = {};
+    reply.body = registry;
+    let loadedRegistry = false;
+    await app.LoadMasterWorkspaceJSON(() => {loadedRegistry = true;});
+    assert.equal(loadedRegistry, true);
+    assert.ok(app.gWorkspaceSettings.Identifire && app.gWorkspaceSettings.Vault);
+    console.log("Cold Forge CardIO and native workspace registry passed");
     // Actual public archive format and canonical CSV/UCI parser, with a
     // controlled HTTP response. Never accept an installed Registry fallback.
     const codeDir = path.dirname(webapp);
@@ -269,6 +333,130 @@ const path = require("node:path");
             assert.equal(timers, 0);
         }
     }
+    // Exercise real Collection selection, not a synthetic Pack Forge session.
+    const collectionContext = {window: {}, console: {log() {}, warn() {}, info() {}}};
+    vm.createContext(collectionContext);
+    const codeRoot = path.join(__dirname, "../../../CinterForgeWebApp/static/Code");
+    for (const file of ["CinterApplicationState.js", "Workspaces/Collection/Collection.js", "Workspaces/Vault/Vault.js"])
+        vm.runInContext(fs.readFileSync(path.join(codeRoot, file), "utf8"), collectionContext);
+    const cinter = {gCurrentControlCard: {metadata: {template_name: "AICTRL-Full-Silver"}}};
+    const state = new collectionContext.window.CinterApplicationState(cinter);
+    cinter.GetApplicationState = () => state;
+    cinter.SetCurrentApplicationCardType = (kind, options) => state.setCurrentCardType(kind, options.templateName);
+    const selectedBefore = cinter.gCurrentControlCard;
+    const collection = new collectionContext.CollectionWorkspace();
+    const vault = new collectionContext.VaultWorkspace();
+    assert.notEqual(vault, collection);
+    assert.ok(vault instanceof collectionContext.CollectionWorkspace);
+    assert.equal(vault.constructor, collectionContext.VaultWorkspace);
+    const vaultPanel = {getAttribute: name => name === "data-section-key" ? "vault" : null, open: false};
+    const panels = {children: [vaultPanel]};
+    let detailsVisible = false;
+    vault.getCollectionWorkspaceRoot = () => ({querySelector: () => panels,
+        classList: {remove: name => {detailsVisible = name === "ws--no-right";}}});
+    vault.configureCollectionView(true);
+    assert.equal(vaultPanel.open, true);
+    assert.equal(detailsVisible, true);
+    assert.equal(vault._vaultOnly, true);
+    assert.equal(collection._vaultOnly, undefined);
+    panels.children.push({getAttribute: () => "steam"});
+    assert.throws(() => vault.configureCollectionView(true), /dedicated Vault-only/);
+    console.log("Separate Vault controller and Vault-only mount passed");
+    collection.gCinter = cinter;
+    collection.getExplicitCardUrlFromGalleryItem = item => item.card_url;
+    collection.BuildCollectionGalleryKey = (scope, parent, folder) => [scope, parent, folder].join('/');
+    collection.GetCarouselEntryByUCI = () => null;
+    collection.GetCarouselEntryByFile = () => null;
+    collection.GetForgeTemplateKindForGalleryContext = () => 'pack';
+    collection._packManifest = {packs: [{artifact_name: 'PACK-FORGE-CraftMaster',
+        content_id: 'PACK-FORGE-CraftMaster', pack_title: 'CraftMaster',
+        contents: [{name: 'Included Card'}], installer: {kind: 'feature'}, payload_installed: true}]};
+    let panel, properties, inspector;
+    collection.panelRenderer = {setValues(values) {properties = values;}, setSchema(schema) {panel = schema;}, render() {}};
+    collection.renderTemplateMenu = () => {};
+    collection.renderPackContentsInspector = card => {inspector = card.__packManifestEntry;};
+    collection.UpdateViewer = () => {};
+    collection.loadCardFromURL = () => {throw Error('Catalog Pack should not decode an editable Card');};
+    const file = 'PACK-FORGE-CraftMaster.jpg';
+    collection.loadCardFromBrowserEntry({name: file, folder: 'CraftMaster', kind: 'pack',
+        scope: 'steam-packs', role: 'pack_card', card_url: '/cinter/file?ref=pack'}, 'CraftMaster', file, file, 'Packs');
+    assert.equal(properties.title, 'CraftMaster');
+    assert.equal(properties.install_status, 'Installed');
+    assert.equal(panel.cinterui.panel.sections[0].id, 'pack-identity');
+    assert.equal(inspector.contents[0].name, 'Included Card');
+    assert.equal(inspector.installer.kind, 'feature');
+    assert.equal(state.GetCollectionSelection().kind, 'pack');
+    assert.equal(state.currentCardType, 'aictrl-full');
+    assert.equal(cinter.gCurrentControlCard, selectedBefore);
+    assert.equal(state.GetSessionType('pack'), null);
+    collectionContext.window.CINTERFORGE_DESKTOP_HOST = true;
+    const packRows = collection.normalizePackContentRows({...inspector, models_folder_name: 'Builds/Packs/Built/Fake', steam_app_id: '42'});
+    assert.equal(packRows.length, 1);
+    assert.equal(collection.getPackAggregateStatus(packRows, inspector).button, 'Installed');
+    assert.equal(collection.getPackAggregateStatus(packRows, inspector).action, 'none');
+    assert.equal(collection.getPackAggregateStatus(packRows, {payload_installed:false}).button, 'Installer unavailable');
+    assert.equal(collection.getCachedPackContentStatus(packRows[0]).label, 'Included in Pack');
+    console.log('Collection Pack selection and native status passed; no DLC installer action');
+    // Native Cinter uses the same authenticated story and save APIs as the
+    // existing Terminal IFPlayer. VM boundary double tests orchestration only.
+    const ifCalls = [];
+    const ifContext = {window: {CINTERFORGE_DESKTOP_HOST: true}, URLSearchParams,
+        document: {documentElement:{dataset:{cphToken:'token'}}}, console,
+        fetch: async (url, options) => {
+            assert.equal(options.headers['X-CPH-Token'], 'token');
+            ifCalls.push([url, options.method || 'GET', options.body]);
+            const result = url === '/api/if/catalog' ? {stories:[{id:'example', title:'Example'}]} :
+                {found:false, story_sha256:'hash'};
+            return {ok:true, json:async()=>result, arrayBuffer:async()=>new Uint8Array([3]).buffer};
+        }};
+    vm.createContext(ifContext);
+    vm.runInContext(fs.readFileSync(path.join(codeRoot, 'Workspaces/Cinter/Cinter.js'), 'utf8'), ifContext);
+    ifContext.window.CinterZMachineRuntime = class {
+        constructor(binary, options) { assert.equal(options.host.zmachineBaseUrl, '/zmachine/'); this.ended=false; }
+        async start(state) { assert.equal(state, null); return 'Welcome'; }
+        async command(text) { assert.equal(text, 'look'); return 'Room'; }
+        async snapshot() {return {schema:'cinterforge.if.quetzal.v1',data_base64:'fixture'};}
+    };
+    const nativeFiction = new ifContext.CinterWorkspace();
+    nativeFiction.gCinter = {gInteractiveFiction:{stories:[]}};
+    nativeFiction.RenderInteractiveFictionStories = ()=>{}; nativeFiction.UpdateInteractiveFictionUi = ()=>{}; nativeFiction.RenderMessages = ()=>{};
+    await nativeFiction.LoadInteractiveFictionStateFromCinter();
+    assert.equal(nativeFiction.interactiveFiction.stories[0].id,'example');
+    const opened = await nativeFiction.NativeInteractiveFictionCommand('/interactive-fiction/start?story=example');
+    assert.equal(opened.output,'Welcome');
+    const move = await nativeFiction.NativeInteractiveFictionCommand('/interactive-fiction/input?text=look');
+    assert.equal(move.output,'Room');
+    await nativeFiction.TerminalIFSave();
+    const stopped = await nativeFiction.NativeInteractiveFictionCommand('/interactive-fiction/stop');
+    assert.equal(stopped.autosaved,true);
+    assert.equal(nativeFiction._terminalIFSession,null);
+    assert.equal(JSON.parse(ifCalls.find(row=>row[1]==='POST')[2]).vm_state.schema,'cinterforge.if.quetzal.v1');
+    console.log('Terminal Cinter authenticated IF catalog/start/turn/save/stop passed');
+    const viewerContext = {console, window:{}};
+    vm.createContext(viewerContext);
+    vm.runInContext(fs.readFileSync(path.join(codeRoot,'Cinter/Render/Cinter3D.js'),'utf8'),viewerContext);
+    const previewViewer = Object.create(viewerContext.Cinter3D.prototype);
+    const newScene={meshes:[{}]}, oldScene={};
+    const staleMesh={getScene:()=>oldScene}, currentMesh={getScene:()=>newScene};
+    previewViewer.scene=newScene; previewViewer._baseCardPreviewMeshes=[staleMesh,currentMesh]; previewViewer.IsPreviewCandidateMesh=()=>true;
+    assert.equal(previewViewer.GetPrimaryCardPreviewMeshes().length,1);
+    assert.equal(previewViewer.GetPrimaryCardPreviewMeshes()[0],currentMesh);
+    assert.equal(previewViewer.ApplyPrimaryCardTextureToMesh(currentMesh,{getScene:()=>oldScene}),false);
+    console.log('Card preview rejects stale mesh and texture scene ownership');
+    const canonicalBundle = {templateName:'CONV-CINTER', svgSource:'<svg/>', cacheKey:'template-card://CONV-CINTER'};
+    const legacyViewer = Object.create(viewerContext.Cinter3D.prototype);
+    let registered = null;
+    legacyViewer.gCinter = {
+        LoadTemplateCardBundle: async name => {assert.equal(name,'CONV-CINTER');return canonicalBundle;},
+        EnsureTemplateHostPluginLoaded: async name => {assert.equal(name,'CONV-CINTER'); registered={name};return registered;},
+        GetCinterForgePlugin: () => registered
+    };
+    assert.equal(await new Promise(resolve=>legacyViewer.LoadTemplateCardBundle('template-card://CONV-CINTER',resolve)),canonicalBundle);
+    legacyViewer.pluginInitState={}; legacyViewer.loadedPlugins={};
+    legacyViewer.CreatePluginInstanceForViewer=(name,plugin)=>plugin;
+    legacyViewer.RunPluginInitializeOnce=(name,plugin,callback)=>callback(plugin);
+    assert.equal((await new Promise(resolve=>legacyViewer.EnsurePlugin('CONV-CINTER',resolve))).name,'CONV-CINTER');
+    console.log('CONV SVG template reader and installed plugin loading passed');
     console.log("Steam host handshake and Terminal/browser isolation passed");
     console.log("Desktop startup: actual HTTP error, no fallback or retry, strict Desktop response passed");
     console.log("Desktop session adapter: open/select/close, preserved session surface, entitlement gate passed");

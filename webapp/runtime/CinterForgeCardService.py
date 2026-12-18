@@ -115,7 +115,13 @@ class CinterForgeCardService:
         env['CINTERFORGE_DESKTOP_SITE_ROOT'] = str(site)
         env['CINTERFORGE_DESKTOP_CATALOG_ROOT'] = str(script.parent.parent / 'Catalog')
         env['CINTERFORGE_DESKTOP_USER_DATA_ROOT'] = str(user_root)
-        command = [str(python), '-u', str(script), '--native-session',
+        # Exact existing CraftMaster package boundary; verify its receipt only
+        # on an Identifire operation, never block Terminal startup.
+        system = {'darwin': 'mac', 'linux': 'linux', 'win32': 'win'}[sys.platform]
+        package = (storage / 'Applications/CinterForgeCraftMaster/Stage' / system
+                   if env['CINTERFORGE_BUILD_MODE'] == 'Debug' else root / 'CinterForgeCraftMaster' / system)
+        env['CINTERFORGE_DESKTOP_CRAFTMASTER_PACKAGE'] = str(package)
+        command = [str(python), '-B', '-u', str(script), '--native-session',
                    '--http_server', str(cls.PORT)]
         if os.name != 'nt' and env['CINTERFORGE_BUILD_MODE'] == 'Debug':
             with developer_stage_lock(storage, exclusive=False) as descriptor:
