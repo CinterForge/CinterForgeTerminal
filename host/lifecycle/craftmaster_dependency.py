@@ -827,25 +827,38 @@ def craftmaster_world_command(builds: Path, args: list[str], *, optional: bool =
     subprocess.run([sys.executable, '-B', str(source / 'Cinter'), *args], cwd=source, env=env, check=True)
 
 def stage_developer_java(builds: Path) -> None:
-    """Update an existing consented Terminal development server from owner Setup.
+    """Materialize the native Java installation from verified owner Setup bytes.
 
-    The owner runtime and Terminal's writable Servers/Java are separate
-    installations. Never download here or accept a license for the user.
+    Finder Dev, browser Dev and the Java command all use the native Servers
+    directory. The owner's Build receipt is explicit consent for the same
+    CraftMaster application; migrate it only when native consent is absent.
+    Never override an existing declined/invalid receipt or download here.
     """
-    root = builds / 'Servers/Java'
-    if not root.is_dir():
-        return
+    root = application_root() / 'Servers/Java'
+    source_root = builds / 'Applications/CinterForgeCraftMaster/Server/Java'
     owner = craftmaster_bedrock_module(builds, 'CinterForgeJava')
-    if _local_craftmaster(builds):
-        source, _ = _source_roots(builds)
-        cm = owner.provider(source / 'lifecycle', staged=False)
-    else:
-        cm = owner.provider(_published_data(builds))
+    cm = owner.provider(builds / 'Applications/CinterForgeCraftMaster/Stage/mac/data')
+    receipt = root / 'eula-acceptance.json'
     if not cm.java_eula_accepted(root):
-        return
-    cached = (builds / 'Applications/CinterForgeCraftMaster/Server/Java'
-              / f'minecraft_server_{cm.JAVA_VERSION}.jar')
-    owner.server_jar(root, cm, acquire=True, cached=cached, cache_only=True)
+        if receipt.exists() or receipt.is_symlink():
+            print('[DEV] Native Java consent is not valid; review it with java install in Terminal.', flush=True)
+            return
+        if not cm.java_eula_accepted(source_root):
+            print('[DEV] No accepted CraftMaster Java license to migrate.', flush=True)
+            return
+        # Preserve the original explicit acceptance, including its timestamp.
+        cm.json_write(receipt, cm.json_read(source_root / receipt.name))
+        print('[DEV] Java EULA acceptance migrated: ' + str(receipt), flush=True)
+    target, arch = owner.native_target()
+    if target != 'mac':
+        raise RuntimeError('Native development Java staging requires macOS')
+    shared_jdk, filename, _ = cm.mac_jdk_paths(builds)
+    java = owner.provision_jdk(root, target, arch, cm, execute=True,
+                               cached_archive=shared_jdk / filename)
+    jar = owner.server_jar(root, cm, acquire=True,
+                           cached=source_root / f'minecraft_server_{cm.JAVA_VERSION}.jar',
+                           cache_only=True)
+    print(f'[DEV] Native Java installation verified: {java}; {jar}', flush=True)
 
 
 def refresh_craftmaster_java(builds: Path) -> None:

@@ -2665,26 +2665,83 @@ def test_dev_native_owner_environment_isolates_xcode_search_paths(tmp_path, monk
 
 
 
-def test_dev_java_stages_only_existing_consented_runtime(tmp_path, monkeypatch):
-    from host.lifecycle import craftmaster_dependency as cm
+@pytest.mark.parametrize('scenario', ['migrate', 'already-consented', 'no-consent', 'declined', 'bad-archive'])
+def test_dev_java_stages_only_existing_consented_runtime(tmp_path, monkeypatch, scenario):
+    """Exercise real owner receipt, pinned archive extraction and launch paths offline."""
+    import tarfile
+    from host.lifecycle import craftmaster_dependency as dep
+    source = REPO.parent / 'cinterforge-craftmaster'
+    if not (source / 'data/CinterForgeJava.py').is_file():
+        pytest.skip('CraftMaster sibling checkout required')
+    owner = load_module('java_native_stage_owner', source / 'data/CinterForgeJava.py')
+    cm = owner.provider(source / 'lifecycle', staged=False)
     builds = tmp_path / 'Builds'
-    root = builds / 'Servers/Java'
-    source = tmp_path / 'cinterforge-craftmaster'
-    calls = []
-    pin = SimpleNamespace(JAVA_VERSION='26.4.1', java_eula_accepted=lambda path: False)
-    owner = SimpleNamespace(provider=lambda path, staged: pin,
-                            server_jar=lambda *args, **kwargs: calls.append((args, kwargs)))
-    monkeypatch.setattr(cm, 'craftmaster_bedrock_module', lambda *_: owner)
-    monkeypatch.setattr(cm, '_local_craftmaster', lambda _: True)
-    monkeypatch.setattr(cm, '_source_roots', lambda _: (source, tmp_path / 'leveldb'))
-    cm.stage_developer_java(builds)
-    root.mkdir(parents=True)
-    cm.stage_developer_java(builds)
-    assert not calls
-    pin.java_eula_accepted = lambda path: path == root
-    cm.stage_developer_java(builds)
-    assert calls == [((root, pin), {'acquire': True, 'cache_only': True,
-        'cached': builds / 'Applications/CinterForgeCraftMaster/Server/Java/minecraft_server_26.4.1.jar'})]
+    native = tmp_path / 'CinterForge'
+    root = native / 'Servers/Java'
+    owner_root = builds / 'Applications/CinterForgeCraftMaster/Server/Java'
+    stage_data = builds / 'Applications/CinterForgeCraftMaster/Stage/mac/data'
+    shared = native / 'Toolchains/Java/mac/aarch64' / owner.VERSION
+    shared.mkdir(parents=True)
+    filename = owner.archive_name('mac', 'aarch64')
+    archive = shared / filename
+    # A real tar extraction and real subprocess version probe, not a JVM.
+    java_fixture = tmp_path / 'java'
+    java_fixture.write_text('#!/bin/sh\necho \'openjdk version "25.0.5.1"\'\necho "25.0.5.1+2"\n')
+    java_fixture.chmod(0o755)
+    with tarfile.open(archive, 'w:gz') as tar:
+        tar.add(java_fixture, arcname='jdk/Contents/Home/bin/java')
+    pin = cm.digest(archive)
+    monkeypatch.setattr(cm, 'MAC_JDK_PINS', {'arm64': ('aarch64', pin)})
+    monkeypatch.setattr(cm, 'mac_jdk_paths', lambda _: (shared, filename, pin))
+    monkeypatch.setattr(owner, 'native_target', lambda: ('mac', 'aarch64'))
+    def provider(path, *, staged=True):
+        assert path == stage_data and staged
+        return cm
+    monkeypatch.setattr(owner, 'provider', provider)
+    monkeypatch.setattr(dep, 'craftmaster_bedrock_module', lambda *args: owner)
+    monkeypatch.setattr(dep, 'application_root', lambda: native)
+    def no_network(*args, **kwargs):
+        pytest.fail('Native Java stage must not download or resolve remote metadata')
+    monkeypatch.setattr(cm, '_download', no_network)
+    monkeypatch.setattr(owner, '_asset', no_network)
+    if scenario != 'no-consent':
+        cm.require_java_eula(owner_root, interactive=True, input_fn=lambda _: 'accept')
+    jar = owner_root / f'minecraft_server_{cm.JAVA_VERSION}.jar'
+    jar.parent.mkdir(parents=True, exist_ok=True)
+    jar.write_bytes(b'fixture jar')
+    monkeypatch.setattr(cm, 'SERVER_SHA1', cm.digest(jar, 'sha1'))
+    receipt = root / 'eula-acceptance.json'
+    if scenario == 'already-consented':
+        cm.require_java_eula(root, interactive=True, input_fn=lambda _: 'accept')
+    elif scenario == 'declined':
+        cm.json_write(receipt, {'accepted': False})
+    original = receipt.read_bytes() if receipt.is_file() else None
+    if scenario == 'bad-archive':
+        archive.write_bytes(b'corrupt')
+        with pytest.raises(RuntimeError, match='SHA-256 mismatch'):
+            dep.stage_developer_java(builds)
+        assert not (root / jar.name).exists()
+        assert not (root / 'JDK/mac/aarch64' / owner.VERSION / 'Runtime').exists()
+        return
+    dep.stage_developer_java(builds)
+    if scenario in ('no-consent', 'declined'):
+        assert not (root / 'JDK').exists()
+        assert not (root / jar.name).exists()
+        assert (receipt.read_bytes() if receipt.is_file() else None) == original
+        return
+    assert cm.java_eula_accepted(root)
+    if original is None:
+        assert cm.json_read(receipt) == cm.json_read(owner_root / receipt.name)
+    else:
+        assert receipt.read_bytes() == original
+    java, installed_jar = owner.launch_runtime(root, cm, target='mac', arch='aarch64')
+    assert java.is_file() and java.is_relative_to(root)
+    assert installed_jar.read_bytes() == jar.read_bytes()
+    assert owner.java_status(root, stage_data)['installed'] is True
+    snapshot = {path: (path.stat().st_mtime_ns, cm.digest(path))
+                for path in root.rglob('*') if path.is_file()}
+    dep.stage_developer_java(builds)
+    assert {path: (path.stat().st_mtime_ns, cm.digest(path)) for path in snapshot} == snapshot
 
 
 def test_dev_database_setup_uses_selected_plugins_interpreter(tmp_path, monkeypatch):
