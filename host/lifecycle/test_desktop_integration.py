@@ -3033,8 +3033,148 @@ def test_development_converter_real_owner_http(tmp_path, monkeypatch):
         assert DESKTOP.proxy_development_converter(request, 'GET') and request.response[0] == 403
         request.path = DESKTOP.CONVERTER_API + '/health'
         owner.browser_debug = False
+        monkeypatch.setenv('CINTER_TERMINAL_RUNTIME_MODE', 'developer')
+        assert DESKTOP.proxy_development_converter(request, 'GET') and request.response[0] == 200
+        assert owner.converter_service is service
+        request.authenticated = False
+        assert DESKTOP.proxy_development_converter(request, 'GET') and request.response[0] == 403
+        request.authenticated = True
+        monkeypatch.setenv('CINTER_TERMINAL_RUNTIME_MODE', 'installed')
         assert DESKTOP.proxy_development_converter(request, 'GET') and request.response[0] == 403
     finally:
         if owner.converter_service:
             owner.converter_service.stop()
             assert owner.converter_service.process.poll() == 0
+
+
+def test_publish_and_craftmaster_command_share_management_owner(monkeypatch):
+    import threading
+    from collections import deque
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime import CinterForgeServerResources as resources
+    monkeypatch.setattr(resources, 'resource', lambda name, packaged: REPO.parent / 'CinterForgeServer/ServerSDK' / name)
+    from runtime import CinterForgeCraftMasterMap as cm
+    owner = SimpleNamespace(craftmaster_admin_lock=threading.RLock(),
+        asset_actions_lock=threading.RLock(), asset_actions=deque(),
+        craftmaster_admin_process=None)
+    # An existing owner on 20330 is reused, not replaced by Publish.
+    monkeypatch.setattr(cm, '_admin_ready', lambda: True)
+    def unexpected_launch(*args):
+        raise AssertionError('Existing management service must be reused')
+    monkeypatch.setattr(cm, '_launch_management', unexpected_launch)
+    workspace = cm.open_world_report(owner, enqueue=False)
+    assert workspace['url'] == 'http://127.0.0.1:20330/admin/'
+    assert not owner.asset_actions
+    command = cm.open_world_report(owner)
+    assert command['url'] == workspace['url']
+    assert command['request_id'] != workspace['request_id']
+    assert list(owner.asset_actions) == [command]
+    cm.open_world_report(owner, enqueue=False)
+    assert list(owner.asset_actions) == [command]
+
+
+def test_craftmaster_startup_failure_reports_child_error(tmp_path, monkeypatch):
+    import threading
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime import CinterForgeServerResources as resources
+    monkeypatch.setattr(resources, 'resource', lambda name, packaged: REPO.parent / 'CinterForgeServer/ServerSDK' / name)
+    from runtime import CinterForgeCraftMasterMap as cm
+    log = tmp_path / 'terminal-management.log'
+    log.write_text('Traceback...\nRuntimeError: actual controller error\n')
+    child = SimpleNamespace(poll=lambda: 1, returncode=1)
+    owner = SimpleNamespace(craftmaster_admin_lock=threading.RLock(),
+        craftmaster_admin_process=None, craftmaster_admin_log=log)
+    monkeypatch.setattr(cm, '_admin_ready', lambda: False)
+    monkeypatch.setattr(cm, '_launch_management', lambda _: child)
+    with pytest.raises(RuntimeError, match='actual controller error'):
+        cm.ensure_management(owner)
+
+
+def test_public_registry_origins_only_allowed_in_authored_desktop_shell(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.CinterForgeHTTPAuthorization import CinterForgeHTTPAuthorization
+    class Request(CinterForgeHTTPAuthorization):
+        path = '/'
+        def __init__(self):
+            self.headers_written = {}
+            self.wfile = io.BytesIO()
+        def send_response(self, code):
+            self.code = code
+        def send_header(self, name, value):
+            self.headers_written[name] = value
+        def end_headers(self):
+            pass
+    for desktop in (False, True):
+        request = Request()
+        request._send(200, b'test', 'text/html', desktop_shell=desktop)
+        policy = request.headers_written['Content-Security-Policy']
+        assert ('https://regzips.ucreg.io' in policy) is desktop
+        assert ('https://cards.scryfall.io' in policy) is desktop
+        assert "frame-ancestors 'none'" in policy
+        assert 'http://127.0.0.1:20330' in policy
+
+
+@pytest.mark.parametrize('mode', ['developer', 'installed'])
+def test_craftmaster_resolves_explicit_mode_stage(tmp_path, monkeypatch, mode):
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime import CinterForgeCommands as commands, CinterForgeSettings as settings
+    builds = tmp_path / 'Builds'
+    assets = builds / 'Python/Host/mac/arm64/2026.11.23/webapp'
+    assets.mkdir(parents=True)
+    monkeypatch.setattr(settings, 'ASSETS', assets)
+    monkeypatch.setattr(commands.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setenv('CINTER_TERMINAL_RUNTIME_MODE', mode)
+    monkeypatch.setenv('CINTER_BUILDS_ROOT', str(builds))
+    developer = builds / 'Applications/CinterForgeCraftMaster/Stage/mac'
+    installed = builds / 'CinterForgeCraftMaster/mac'
+    for package in (developer, installed):
+        binary = package / 'bin/CinterForgeCraftMaster'
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(str(package).encode())
+        binary.chmod(0o755)
+        (package / 'manifest.json').write_text(json.dumps({
+            'schema': 'cinterforge.craftmaster.stage.v1', 'platform': 'mac',
+            'files': {'bin/CinterForgeCraftMaster': hashlib.sha256(binary.read_bytes()).hexdigest()}}))
+    expected = (developer if mode == 'developer' else installed) / 'bin/CinterForgeCraftMaster'
+    assert commands._packaged_craftmaster() == expected
+    expected.unlink()
+    with pytest.raises(RuntimeError, match='Missing packaged CraftMaster'):
+        commands._packaged_craftmaster()  # never fall back to the other mode
+    if mode == 'developer':
+        monkeypatch.setenv('CINTER_BUILDS_ROOT', str(tmp_path))
+        with pytest.raises(RuntimeError, match='explicit sibling Builds'):
+            commands._packaged_craftmaster()
+
+
+def test_public_universe_archive_authenticated_fixed_route(monkeypatch):
+    events = []
+    owner = SimpleNamespace(server_port=20300, log_event=events.append)
+    class Request:
+        server = owner
+        headers = {'Host': '127.0.0.1:20300'}
+        path = '/api/universe/public-registry'
+        authenticated = False
+        def _native_if_display(self): return self.authenticated
+        def _json(self, status, body): self.response = status, body
+        def _send(self, status, body, content_type): self.response = status, body, content_type
+    request = Request()
+    calls = []
+    def fetch():
+        calls.append(DESKTOP.PUBLIC_REGISTRY_ARCHIVE)
+        return b'PK\x03\x04fixture'
+    monkeypatch.setattr(DESKTOP, 'fetch_public_registry_archive', fetch)
+    assert DESKTOP.serve_public_registry_archive(request) and request.response[0] == 403
+    assert not calls
+    request.authenticated = True
+    request.path += '?url=https://example.org'
+    assert DESKTOP.serve_public_registry_archive(request) and request.response[0] == 403
+    assert not calls
+    request.path = '/api/universe/public-registry'
+    assert DESKTOP.serve_public_registry_archive(request)
+    assert request.response == (200, b'PK\x03\x04fixture', 'application/zip')
+    assert calls == ['https://regzips.ucreg.io/reg/Cards.zip']
+    def fail(): raise RuntimeError('certificate verification failed')
+    monkeypatch.setattr(DESKTOP, 'fetch_public_registry_archive', fail)
+    assert DESKTOP.serve_public_registry_archive(request)
+    assert request.response == (503, {'error': 'certificate verification failed'})
+    assert 'certificate verification failed' in events[-1]

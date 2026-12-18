@@ -560,8 +560,8 @@ def _monitor_bedrock_install() -> int:
 def _packaged_craftmaster() -> Path:
     """Verify the single native CraftMaster packaged beside this staged webapp.
 
-    The selected developer Builds/Toolchains tree is not an application binary
-    search path.  The staged app owns exactly one platform-matched package.
+    Developer hosts use the explicit owner Stage; sealed hosts use only the
+    application package. Neither mode searches alternate paths.
     """
     from runtime import CinterForgeSettings as settings
 
@@ -574,7 +574,14 @@ def _packaged_craftmaster() -> Path:
             or assets.parents[4].name != 'Python'
             or assets.parents[5].name != 'Builds'):
         raise RuntimeError('Invalid staged CraftMaster application layout: ' + str(assets))
-    package = assets.parents[5] / 'CinterForgeCraftMaster' / system
+    builds = assets.parents[5]
+    if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer':
+        configured = os.environ.get('CINTER_BUILDS_ROOT')
+        if not configured or Path(configured).resolve(strict=True) != builds:
+            raise RuntimeError('Developer CraftMaster requires the explicit sibling Builds root')
+        package = builds / 'Applications/CinterForgeCraftMaster/Stage' / system
+    else:
+        package = builds / 'CinterForgeCraftMaster' / system
     manifest_path = package / 'manifest.json'
     binary = package / 'bin' / filename
     if (package.is_symlink() or manifest_path.is_symlink() or binary.is_symlink()

@@ -120,35 +120,119 @@ const path = require("node:path");
         assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === name)), false, name);
     }
     const universe = registry.workspaces.find(entry => entry.name === "Universe");
-    assert.equal(universe.sharedWorkspace, true);
+    assert.equal(universe.sharedWorkspace, undefined);
     const webSource = fs.readFileSync(webapp, "utf8");
-    assert.match(webSource, /const registry = "https:\/\/ucreg\.io\/registry\/"/);
     assert.match(webSource, /const sharedWorkspace = !nativeWorkspace && entry && entry\.sharedWorkspace;/);
     const publish = registry.workspaces.find(entry => entry.name === "Publish");
-    assert.equal(publish.tools[0].route, "/craftmaster-admin/");
+    assert.equal(publish.tools[0].url, "http://127.0.0.1:20330/admin/");
     assert.equal(publish.tools[0].nativeOnly, true);
     assert.equal(publish.tools[1].hostedOnly, true);
-    // Exercise the shared render path itself, including both host policies.
+    // Actual public archive format and canonical CSV/UCI parser, with a
+    // controlled HTTP response. Never accept an installed Registry fallback.
+    const codeDir = path.dirname(webapp);
+    const JSZip = require(path.join(codeDir, "Libs/Zip/jszip.min.js"));
+    const archive = new JSZip();
+    const magic = "WIZCSTSCRY1993LEA#1en", pokemon = "POKEMNPTCG1999BASE#2en";
+    archive.file("Cards/WIZCST/Cards.csv", "UCI,CardName,CardType,SetName,ImageURL\n" + magic + ',"Alpha, Card",Creature,Alpha,https://cards.scryfall.io/example.jpg\n');
+    archive.file("Cards/POKEMN/Cards.csv", "UCI,CardName,CardType,SetName,ImageURL\n" + pokemon + ",Public Pokemon,Creature,Base,https://images.pokemontcg.io/example.png\n");
+    const bytes = await archive.generateAsync({type: "uint8array"});
+    context.JSZip = JSZip;
+    context.URL = URL;
+    context.URLSearchParams = URLSearchParams;
+    vm.runInContext(fs.readFileSync(path.join(codeDir, "Cinter/Document/CinterUCI.js"), "utf8"), context);
+    vm.runInContext(fs.readFileSync(path.join(codeDir, "Workspaces/Universe/Universe.js"), "utf8"), context);
+    app.gUCIMode = "view";
+    app.gUCRegData = {WIZCST: {Cards: {index: ["private-card"], "private-card": {card_name: "Private"}}}};
+    const privateRegistry = app.gUCRegData;
+    app.ShowZoomify = () => {};
+    let status = "", shown = "";
+    app.UpdateStatus = text => {status = text;};
+    app.GetRegistryCompactMetadataForUCI = app.EnsureRegistryVirtualMetadataForPublisher = app.SetActiveRegistryPublisher = () => {throw new Error("Universe must not read local Registry");};
+    context.CinterZoomify = {UpdateZoomifyView() {}, GenerateZoomifyPOIs() {return {};}};
+    context.parent = {window: {Z: {showImage(id, url) {shown = url;}}}};
+    const viewer = new context.UniverseWorkspace();
+    viewer.gCinter = app;
+    viewer.properties = JSON.parse(fs.readFileSync(path.join(codeDir, "Workspaces/Universe/Universe.json"), "utf8"));
+    viewer.publicRegistryData = {}; viewer.publicRegistryEpoch = 0;
+    const menus = {};
+    viewer.FillOptGroup = (id, group, labels, current, values) => {menus[id] = {labels, current, values}; return true;};
+    let publicRequests = 0;
+    context.fetch = async (url, options) => {
+        publicRequests++;
+        assert.equal(url, "/api/universe/public-registry");
+        assert.equal(options.credentials, "same-origin");
+        return {ok: true, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)};
+    };
+    app.SetUCI(magic);
+    assert.equal(await viewer.LoadPublicRegistry(), true);
+    assert.equal(shown, "https://cards.scryfall.io/example.jpg");
+    assert.equal(viewer.GetRegistryRecordForUCI(app.GetCurrentUCI()).card_name, "Alpha, Card");
+    assert.ok(menus.Types.values.includes("publisher:POKEMN"));
+    assert.ok(menus.Cards.values.includes(magic));
+    assert.equal(await viewer.LoadPublisherAndSelectFirst("POKEMN"), true);
+    assert.equal(shown, "https://images.pokemontcg.io/example.png");
+    assert.equal(viewer.BuildRegistryCollectionCardRef(pokemon, null).snapshot.title, "Public Pokemon");
+    assert.equal(publicRequests, 1);
+    context.window.CINTERFORGE_DESKTOP_HOST = false;
+    context.fetch = async (url, options) => {
+        assert.equal(url, "https://regzips.ucreg.io/reg/Cards.zip");
+        assert.equal(options.credentials, "omit");
+        return {ok: true, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)};
+    };
+    assert.equal(await viewer.LoadPublicRegistry(), true);
+    context.window.CINTERFORGE_DESKTOP_HOST = true;
+    assert.equal(app.gUCRegData, privateRegistry);
+    assert.equal(privateRegistry.WIZCST.Cards.index[0], "private-card");
+    context.fetch = async () => ({ok: false, status: 503});
+    assert.equal(await viewer.LoadPublicRegistry(), false);
+    assert.match(status, /Public Registry unavailable: HTTP 503/);
+    assert.match(menus.Years.labels[0], /Public Registry unavailable: HTTP 503/);
+    assert.equal(viewer.GetFirstLoadedRegistryUCI(), "");
+    assert.equal(app.gUCRegData, privateRegistry);
+    // Exercise the direct Admin startup/navigation path and hosted isolation.
     function element(tag) {
         return {tag, children: [], attrs: {}, setAttribute(k,v) {this.attrs[k]=v;},
-            appendChild(child) {this.children.push(child);}, append(...children) {this.children.push(...children);},
-            replaceChildren(...children) {this.children=children;}, addEventListener() {}};
+            appendChild(child) {this.children.push(child); child.parentNode=this;}, append(...children) {children.forEach(child=>this.appendChild(child));},
+            replaceChildren(...children) {this.children=[]; this.append(...children);}, addEventListener() {}};
     }
     const container = element("workspace");
     context.document = {getElementById: () => container, createElement: element,
         documentElement: {dataset: {cinterBrowserDebug: "true"}}};
     context.window.location.href = "http://127.0.0.1:20300/";
     context.window.location.hostname = "127.0.0.1";
-    context.URL = URL;
-    app.HasAnyRegistryCardsLoaded = () => {throw new Error("Universe must not read local Registry");};
-    for (const native of [true, false]) {
-        context.window.CINTERFORGE_DESKTOP_HOST = native;
-        app.RenderSharedWorkspace(universe, 1);
-        assert.equal(container.children[0].children[1].children[0].src, "https://ucreg.io/registry/");
-        app.RenderSharedWorkspace(publish, 2);
-        assert.equal(container.children[0].children[1].children[0].src,
-            native ? "http://127.0.0.1:20300/craftmaster-admin/" : "https://candlewood.ucreg.io/atlas");
-    }
+    context.window.location.origin = "http://127.0.0.1:20300";
+    context.window.addEventListener = context.window.removeEventListener = () => {};
+    context.window.CINTERFORGE_DESKTOP_HOST = true;
+    let adminRequests = 0;
+    context.fetch = async (url, options) => {
+        adminRequests++;
+        assert.equal(url, "/api/bedrock/report/open");
+        assert.equal(options.method, "POST");
+        assert.equal(JSON.parse(options.body).workspace, "Publish");
+        return {ok: true, json: async () => ({kind: "craftmaster-admin", url: "http://127.0.0.1:20330/admin/", request_id: "test-view"})};
+    };
+    app._workspaceNavigation = 2;
+    await app.RenderSharedWorkspace(publish, 2);
+    const body = container.children[0].children[1];
+    const adminFrame = body.children.find(child => child.tag === "iframe");
+    assert.ok(adminFrame);
+    const adminURL = new URL(adminFrame.src);
+    assert.equal(adminURL.origin, "http://127.0.0.1:20330");
+    assert.equal(adminURL.pathname, "/admin/");
+    assert.equal(adminURL.searchParams.get("navigation_parent"), "http://127.0.0.1:20300");
+    assert.equal(adminURL.searchParams.get("view"), "test-view");
+    assert.equal(adminRequests, 1);
+    context.fetch = async () => ({ok: false, status: 503, json: async () => ({error: "Missing controller"})});
+    app._workspaceNavigation = 3;
+    await app.RenderSharedWorkspace(publish, 3);
+    const failureBody = container.children[0].children[1];
+    assert.match(failureBody.children[0].textContent, /CraftMaster Admin unavailable: Missing controller/);
+    assert.ok(!failureBody.children.some(child => child.tag === "iframe"));
+    context.window.CINTERFORGE_DESKTOP_HOST = false;
+    context.fetch = () => {throw new Error("Hosted Publish cannot open private Admin");};
+    app._workspaceNavigation = 4;
+    app.RenderSharedWorkspace(publish, 4);
+    assert.equal(container.children[0].children[1].children[0].src, "https://candlewood.ucreg.io/atlas");
     context.window.CINTERFORGE_DESKTOP_HOST = true;
     // The Steam transport requires the actual native reset handshake. A
     // Terminal page must neither send Steam messages nor wait on that bridge.

@@ -19,6 +19,8 @@ import secrets
 import subprocess
 import sys
 import threading
+import tempfile
+from urllib.request import Request
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 SITE = Path('WebApps/CinterForgeWebApp/2026/websites/dev')
@@ -249,8 +251,9 @@ def proxy_development_converter(handler, method):
     if route.path != CONVERTER_API and not route.path.startswith(CONVERTER_API + '/'):
         return False
     owner = handler.server
-    if not getattr(owner, 'browser_debug', False) or not native_request(handler):
-        handler._json(403, {'error': 'Converter requires authenticated browser development mode'})
+    if not native_request(handler) or not (getattr(owner, 'browser_debug', False) or
+            os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer'):
+        handler._json(403, {'error': 'Converter requires an authenticated development host'})
         return True
     if method != 'GET' or route.path not in (CONVERTER_API + '/health', CONVERTER_API + '/formats') or route.query:
         handler._json(403, {'error': 'Only Converter health and format inventory are connected in Terminal Dev mode'})
@@ -278,6 +281,56 @@ def proxy_development_converter(handler, method):
         owner.log_event(f'Converter request {route.path}: {error}')
         handler._json(503, {'error': str(error)})
     return True
+
+PUBLIC_REGISTRY_ARCHIVE = 'https://regzips.ucreg.io/reg/Cards.zip'
+PUBLIC_REGISTRY_LIMIT = 128 * 1024 * 1024
+
+
+def fetch_public_registry_archive():
+    """Fixed public endpoint only; no private registry or user-supplied URL."""
+    if sys.platform == 'darwin':
+        # Use system trust on Mac, not a relocated Python CA path. No redirects
+        # to other hosts, no curl user configuration, and no insecure option.
+        with tempfile.TemporaryFile() as output:
+            result = subprocess.run(['/usr/bin/curl', '-q', '--fail', '--silent',
+                '--show-error', '--proto', '=https', '--max-time', '90',
+                '--max-filesize', str(PUBLIC_REGISTRY_LIMIT),
+                PUBLIC_REGISTRY_ARCHIVE], stdout=output, stderr=subprocess.PIPE,
+                timeout=95, check=False)
+            if result.returncode:
+                raise RuntimeError('Public UCReg download failed: ' +
+                                   result.stderr.decode('utf-8', 'replace').strip())
+            output.seek(0)
+            data = output.read(PUBLIC_REGISTRY_LIMIT + 1)
+    else:
+        # Refuse cross-origin redirects; the published archive has one owner.
+        from urllib.request import HTTPRedirectHandler, build_opener
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                raise RuntimeError('Unexpected public Registry redirect')
+        with build_opener(NoRedirect()).open(Request(PUBLIC_REGISTRY_ARCHIVE), timeout=60) as response:
+            data = response.read(PUBLIC_REGISTRY_LIMIT + 1)
+    if len(data) > PUBLIC_REGISTRY_LIMIT or not data.startswith(b'PK\x03\x04'):
+        raise RuntimeError('Public UCReg response is not a bounded ZIP archive')
+    return data
+
+
+def serve_public_registry_archive(handler):
+    route = urlsplit(handler.path)
+    if route.path != '/api/universe/public-registry':
+        return False
+    if route.query or not native_request(handler):
+        handler._json(403, {'error': 'Authenticated native public Registry request required'})
+        return True
+    try:
+        data = fetch_public_registry_archive()
+        handler.server.log_event(f'Universe public UCReg archive: {len(data)} bytes')
+        handler._send(200, data, 'application/zip')
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        handler.server.log_event(f'Universe public UCReg acquisition failed: {error}')
+        handler._json(503, {'error': str(error)})
+    return True
+
 
 def desktop_project_catalog(owner):
     """Expose native project identities, not filesystem paths or VM titles."""

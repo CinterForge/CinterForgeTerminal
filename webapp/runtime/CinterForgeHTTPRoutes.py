@@ -246,7 +246,9 @@ class CinterForgeHTTPRoutes:
             except (OSError, ValueError, RuntimeError) as error:
                 self._json(500, {'error': str(error)})
             return
-        from runtime.CinterForgeDesktop import proxy_development_converter
+        from runtime.CinterForgeDesktop import proxy_development_converter, serve_public_registry_archive
+        if serve_public_registry_archive(self):
+            return
         if proxy_development_converter(self, 'GET'):
             return
         if proxy_card_service(self, 'GET'):
@@ -307,25 +309,6 @@ class CinterForgeHTTPRoutes:
                 return
             if _CinterForgeAssetViews.serve(self, path):
                 return
-        if path == '/craftmaster-admin/':
-            # The embedded Publisher uses the existing private management owner.
-            # Never start it from a remote browser or an unauthenticated frame.
-            from runtime.CinterForgeDesktop import native_request
-            if not native_request(self) or not self._code_authorized():
-                self._json(403, {'error': 'Local authenticated Terminal required'})
-                return
-            try:
-                _CinterForgeCraftMasterMap.ensure_management(self.server)
-            except (OSError, RuntimeError, ValueError) as error:
-                self.server.log_event('CraftMaster Admin startup failed: ' + str(error))
-                self._json(503, {'error': str(error)})
-                return
-            self.send_response(302)
-            self.send_header('Location', _CinterForgeCraftMasterMap.CRAFTMASTER_ADMIN_URL)
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('Content-Length', '0')
-            self.end_headers()
-            return
         if path in ('/bedrock-report/index.html', '/views/BedrockReport.html'):
             if not self._code_authorized() or self.client_address[0] not in ('127.0.0.1', '::1'):
                 self._json(403, {'error': 'Use the local CraftMaster Admin Console'})
@@ -1519,7 +1502,13 @@ class CinterForgeHTTPRoutes:
             if route == '/api/bedrock/report/open':
                 if self.client_address[0] not in ('127.0.0.1', '::1'):
                     raise ValueError('Use the local CraftMaster Admin Console.')
-                self._json(200, _CinterForgeCraftMasterMap.open_world_report(self.server))
+                publish = body.get('workspace') == 'Publish'
+                if publish:
+                    from runtime.CinterForgeDesktop import native_request
+                    if not native_request(self):
+                        self._json(403, {'error': 'Local authenticated Terminal required'})
+                        return
+                self._json(200, _CinterForgeCraftMasterMap.open_world_report(self.server, enqueue=not publish))
                 return
             if route == '/api/bedrock/world/select':
                 if self.server.bedrock is None:
