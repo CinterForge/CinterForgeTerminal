@@ -217,6 +217,27 @@ def mac_vm_tools_ready(repo, builds):
     return True
 
 
+def require_dev_java_consent(builds, *, allow_prompt):
+    """Check the owner's real installation receipt before starting Xcode.
+
+    Consent belongs to CraftMaster, not Terminal. Do not acquire or launch
+    Minecraft here, and never manufacture consent for a noninteractive build.
+    """
+    from host.lifecycle import craftmaster_dependency as craftmaster
+    source = craftmaster.dependency_source(builds, 'cinterforge-craftmaster')
+    owner = craftmaster.craftmaster_bedrock_module(builds, 'CinterForgeJava')
+    cm = owner.provider(source / 'lifecycle', staged=False)
+    root = builds / 'Applications/CinterForgeCraftMaster/Server/Java'
+    if not cm.java_eula_accepted(root):
+        if not allow_prompt or sys.stdin is None or not sys.stdin.isatty():
+            raise RuntimeError('Minecraft Java EULA acceptance required; run ./Cinter build dev '
+                               'in an interactive terminal before building in Xcode')
+        cm.require_java_eula(root, interactive=True)
+        if not cm.java_eula_accepted(root):
+            raise RuntimeError('CraftMaster did not record valid Minecraft Java EULA acceptance')
+    report('Minecraft Java EULA: accepted (CraftMaster installation receipt)')
+
+
 def require_dev_prerequisites(repo, builds, *, allow_install):
     """Only the interactive CLI may offer installation; Xcode is check-only."""
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
@@ -240,6 +261,7 @@ def require_dev_prerequisites(repo, builds, *, allow_install):
         if not ready(repo, builds):
             raise RuntimeError(f'{label} installation did not provide a usable toolchain')
         report(f'{label}: installed and verified')
+    require_dev_java_consent(builds, allow_prompt=allow_install)
 
 
 def write_json(path, value):

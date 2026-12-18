@@ -2257,6 +2257,7 @@ def test_dev_commands_delegate_without_publication(tmp_path, monkeypatch, operat
 @pytest.mark.parametrize('scenario', ['ready', 'approved', 'declined', 'noninteractive', 'xcode', 'broken'])
 def test_dev_prerequisite_install_before_build(tmp_path, monkeypatch, scenario):
     from host.lifecycle import development as dev
+    monkeypatch.setattr(dev, 'require_dev_java_consent', lambda *args, **kwargs: None)
     repo = tmp_path / 'CinterForgeTerminal'
     builds = tmp_path / 'Builds'
     for name in dev.REQUIRED:
@@ -2293,6 +2294,7 @@ def test_dev_prerequisite_install_before_build(tmp_path, monkeypatch, scenario):
 @pytest.mark.parametrize('scenario', ['ready', 'approved', 'declined', 'noninteractive', 'xcode', 'broken'])
 def test_dev_vm_prerequisite_independent_install(tmp_path, monkeypatch, scenario):
     from host.lifecycle import development as dev
+    monkeypatch.setattr(dev, 'require_dev_java_consent', lambda *args, **kwargs: None)
     repo = tmp_path / 'CinterForgeTerminal'
     builds = tmp_path / 'Builds'
     for name in dev.REQUIRED:
@@ -2323,6 +2325,51 @@ def test_dev_vm_prerequisite_independent_install(tmp_path, monkeypatch, scenario
             dev.require_dev_prerequisites(repo, builds, allow_install=scenario != 'xcode')
     assert calls == ([(repo / 'Cinter', 'install', 'devtools', 'vm-mac')]
                      if scenario in ('approved', 'declined', 'broken') else [])
+
+
+@pytest.mark.parametrize('scenario', ['accept', 'decline', 'noninteractive', 'xcode'])
+def test_dev_java_consent_owner_receipt_before_xcode(tmp_path, monkeypatch, scenario):
+    from host.lifecycle import development as dev, craftmaster_dependency as cmdep
+    source = REPO.parent / 'cinterforge-craftmaster'
+    if not (source / 'lifecycle/minecraft_data.py').is_file():
+        pytest.skip('CraftMaster sibling checkout required for owner consent integration')
+    owner = load_module('java_consent_owner', source / 'data/CinterForgeJava.py')
+    monkeypatch.setattr(cmdep, 'craftmaster_bedrock_module', lambda *args: owner)
+    monkeypatch.setattr(cmdep, 'dependency_source', lambda *args: source)
+    builds = tmp_path.resolve() / 'Builds'
+    receipt = builds / 'Applications/CinterForgeCraftMaster/Server/Java/eula-acceptance.json'
+    monkeypatch.setattr(dev.sys, 'stdin', SimpleNamespace(isatty=lambda: scenario != 'noninteractive'))
+    prompts = []
+    def answer(question):
+        prompts.append(question)
+        return 'accept' if scenario == 'accept' else 'decline'
+    monkeypatch.setattr('builtins.input', answer)
+    # Run the actual prerequisite gate; the two DevTools checks are unrelated.
+    monkeypatch.setattr(dev, 'require_checkouts', lambda *args: None)
+    monkeypatch.setattr(dev.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(dev.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(dev, 'mac_devtools_ready', lambda *args: True)
+    monkeypatch.setattr(dev, 'mac_vm_tools_ready', lambda *args: True)
+    repo = tmp_path / 'CinterForgeTerminal'
+    if scenario == 'accept':
+        dev.require_dev_prerequisites(repo, builds, allow_install=True)
+        before = receipt.read_bytes()
+        assert owner.provider(source / 'lifecycle', staged=False).java_eula_accepted(receipt.parent)
+        # Xcode check-only and subsequent CLI builds reuse the same receipt.
+        dev.require_dev_prerequisites(repo, builds, allow_install=False)
+        dev.require_dev_prerequisites(repo, builds, allow_install=True)
+        assert receipt.read_bytes() == before
+        assert len(prompts) == 1
+        # Invalid receipt cannot authorize a noninteractive build.
+        receipt.write_text('{}')
+        with pytest.raises(RuntimeError, match='EULA acceptance required'):
+            dev.require_dev_prerequisites(repo, builds, allow_install=False)
+        assert receipt.read_text() == '{}'
+    else:
+        with pytest.raises(RuntimeError, match='not accepted' if scenario == 'decline' else 'EULA acceptance required'):
+            dev.require_dev_prerequisites(repo, builds, allow_install=scenario != 'xcode')
+        assert not receipt.exists()
+        assert len(prompts) == (scenario == 'decline')
 
 
 def test_dev_vm_tools_require_real_executables_and_lima_entitlement(tmp_path, monkeypatch):
