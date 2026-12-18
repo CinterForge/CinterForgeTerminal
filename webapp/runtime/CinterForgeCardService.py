@@ -173,9 +173,9 @@ class CinterForgeCardService:
             return response.status, response.getheader('Content-Type'), response.read()
 
     @contextmanager
-    def open_response(self, method, path, *, body=None, content_type=None, accept=None, timeout=30):
+    def open_response(self, method, path, *, body=None, content_type=None, accept=None, range_header=None, if_range=None, timeout=30):
         """Own the authenticated upstream connection until the consumer finishes."""
-        if method not in ('GET', 'POST', 'PUT', 'DELETE'):
+        if method not in ('GET', 'HEAD', 'POST', 'PUT', 'DELETE'):
             raise ValueError('Unsupported Card service request method')
         if (not path.startswith('/') or path.startswith('//') or '\\' in path
                 or any(ord(character) < 32 for character in path)):
@@ -186,6 +186,11 @@ class CinterForgeCardService:
             headers['Content-Type'] = content_type
         if accept is not None:
             headers['Accept'] = accept
+        if method == 'GET':
+            if range_header is not None:
+                headers['Range'] = range_header
+            if if_range is not None:
+                headers['If-Range'] = if_range
         connection = HTTPConnection('127.0.0.1', self._port, timeout=timeout)
         try:
             connection.request(method, path, body=body, headers=headers)

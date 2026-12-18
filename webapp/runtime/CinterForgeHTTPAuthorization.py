@@ -56,6 +56,32 @@ from runtime.CinterForgeGuest import CinterForgeGuestSupervisor
 
 
 
+def byte_range(value, size):
+    """Resolve one HTTP byte range, including open-ended and suffix ranges."""
+    if value is None:
+        return 200, 0, size
+    match = re.fullmatch(r'bytes=([0-9]*)-([0-9]*)', value)
+    if not match or not any(match.groups()) or not size:
+        return 416, 0, 0
+    first, last = match.groups()
+    try:
+        start = int(first) if first else max(0, size - int(last))
+        end = min(size - 1, int(last)) if first and last else size - 1
+    except ValueError:
+        return 416, 0, 0
+    if start >= size or end < start:
+        return 416, 0, 0
+    return 206, start, end - start + 1
+
+
+def range_headers(handler, status, start, count, total):
+    handler.send_header('Accept-Ranges', 'bytes')
+    if status == 206:
+        handler.send_header('Content-Range', f'bytes {start}-{start + count - 1}/{total}')
+    elif status == 416:
+        handler.send_header('Content-Range', f'bytes */{total}')
+
+
 def _code_workspace_name_script(workspace) -> bytes:
     """Set only the label; the existing virtual root and authorization stay unchanged."""
     details = workspace.details()
@@ -174,9 +200,20 @@ class CinterForgeHTTPAuthorization:
 
 
     def _send(self, code: int, body: bytes, ctype='application/json; charset=utf-8', *, same_origin_frame: bool = False, desktop_shell: bool = False) -> None:
+        total = len(body)
+        # Range applies to byte representations, not JSON API responses.
+        if code == 200 and not ctype.startswith('application/json') and getattr(self, 'command', 'GET') == 'GET':
+            headers = getattr(self, 'headers', {})
+            requested = None if headers.get('If-Range') else headers.get('Range')
+            code, start, count = byte_range(requested, total)
+            body = body[start:start + count]
+        else:
+            start, count = 0, total
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
+        if code in (200, 206, 416) and not ctype.startswith('application/json'):
+            range_headers(self, code, start, count, total)
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'SAMEORIGIN' if same_origin_frame else 'DENY')
@@ -199,15 +236,16 @@ class CinterForgeHTTPAuthorization:
             script_eval = " 'unsafe-eval'" if native_eval else ""
             self.send_header('Content-Security-Policy',
                 "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'" + script_eval + "; "
-                "worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
-                "img-src 'self' data: blob: https://ucreg.io https://cards.scryfall.io https://c1.scryfall.com https://images.pokemontcg.io https://images.ygoprodeck.com; font-src 'self' data:; media-src 'self' blob: data:; "
+                "worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+                "img-src 'self' data: blob: https://ucreg.io https://cards.scryfall.io https://c1.scryfall.com https://images.pokemontcg.io https://images.ygoprodeck.com; font-src 'self' data: https://fonts.gstatic.com; media-src 'self' blob: data:; "
                 "connect-src 'self' data: blob: ws://*:20303 https://regzips.ucreg.io https://ucreg.io https://cards.scryfall.io https://c1.scryfall.com https://images.pokemontcg.io https://images.ygoprodeck.com; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330 https://candlewood.ucreg.io https://cinterforge.ucreg.io https://ucreg.io; "
                 "object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
         else:
             self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; " + images + "connect-src 'self' ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330; object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
         self.end_headers()
         try:
-            self.wfile.write(body)
+            if getattr(self, 'command', 'GET') != 'HEAD':
+                self.wfile.write(body)
         except BrokenPipeError:
             pass
 
@@ -282,32 +320,8 @@ class CinterForgeHTTPAuthorization:
             # Other static fixtures and simple diagnostic HTML keep their
             # original bytes; producer.validate_codeoss_web checks real builds.
         total = len(workbench_body) if workbench_body is not None else file.stat().st_size
-        start, end = 0, total - 1
-        status = 200
-        if is_lag and self.headers.get('Range'):
-            value = self.headers['Range']
-            if not value.startswith('bytes=') or ',' in value:
-                self._json(416, {'error': 'unsupported byte range'})
-                return True
-            start_text, sep, end_text = value[6:].partition('-')
-            try:
-                if not sep:
-                    raise ValueError()
-                if not start_text:
-                    suffix = int(end_text)
-                    if suffix <= 0:
-                        raise ValueError()
-                    start = max(0, total - suffix)
-                else:
-                    start = int(start_text)
-                    if end_text:
-                        end = min(total - 1, int(end_text))
-                if start < 0 or end < start or start >= total:
-                    raise ValueError()
-            except ValueError:
-                self._json(416, {'error': 'invalid byte range'})
-                return True
-            status = 206
+        requested = None if head or self.headers.get('If-Range') else self.headers.get('Range')
+        status, start, count = byte_range(requested, total)
         ctype = mimetypes.guess_type(file.name)[0] or 'application/octet-stream'
         if is_code:
             # Do not depend on the platform MIME database for browser modules
@@ -316,7 +330,8 @@ class CinterForgeHTTPAuthorization:
                      '.mjs': 'text/javascript'}.get(file.suffix.lower(), ctype)
         self.send_response(status)
         self.send_header('Content-Type', ctype)
-        self.send_header('Content-Length', str(end - start + 1))
+        self.send_header('Content-Length', str(count))
+        range_headers(self, status, start, count, total)
         self.send_header('X-Content-Type-Options', 'nosniff')
         # Stable local URLs must not retain a previous application build.
         self.send_header('Cache-Control', 'no-store' if is_code else 'private, max-age=3600')
@@ -325,21 +340,18 @@ class CinterForgeHTTPAuthorization:
             self.send_header('X-Frame-Options', 'SAMEORIGIN')
             self.send_header('Content-Security-Policy', "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' https:; img-src 'self' data: blob:; font-src 'self' data:; frame-src 'self' blob: https://*.vscode-cdn.net; frame-ancestors 'self'")
         else:
-            self.send_header('Accept-Ranges', 'bytes')
             self.send_header('Access-Control-Allow-Origin', 'https://infinitemac.org')
             self.send_header('Vary', 'Origin')
             self.send_header('Access-Control-Allow-Private-Network', 'true')
-            if status == 206:
-                self.send_header('Content-Range', f'bytes {start}-{end}/{total}')
         self.end_headers()
         if not head:
             try:
                 if workbench_body is not None:
-                    self.wfile.write(workbench_body)
+                    self.wfile.write(workbench_body[start:start + count])
                 else:
                     with file.open('rb') as stream:
                         stream.seek(start)
-                        remaining = end - start + 1
+                        remaining = count
                         while remaining:
                             block = stream.read(min(1024 * 1024, remaining))
                             if not block:
@@ -361,8 +373,21 @@ class CinterForgeHTTPAuthorization:
         from runtime.CinterForgePreview import serve_preview
         if serve_preview(self,urlsplit(self.path).path,head=True):
             return
-        if not self._serve_artifact(urlsplit(self.path).path, head=True):
-            self._json(404, {'error': 'not found'})
+        path = urlsplit(self.path).path
+        if self._lan_logged_in():
+            from runtime.CinterForgeDesktop import proxy_card_service, serve_desktop
+            from runtime.CinterForgeHTTPRoutes import _webapp_static_file
+            from runtime import CinterForgeSettings
+            if path in ('/cinter/file', '/user', '/card-service/cinter/file', '/card-service/user'):
+                if proxy_card_service(self, 'HEAD'):
+                    return
+            if self._serve_artifact(path, head=True):
+                return
+            if serve_desktop(self, path, CinterForgeSettings.ASSETS, _webapp_static_file):
+                return
+        elif self._serve_artifact(path, head=True):
+            return
+        self._json(404, {'error': 'not found'})
 
 
     def do_OPTIONS(self) -> None:

@@ -6,6 +6,7 @@ No public/LAN page receives the native Card service credential or private UI.
 """
 from __future__ import annotations
 
+import hashlib
 import html
 from http.client import HTTPConnection, HTTPException
 from concurrent.futures import Future, TimeoutError
@@ -162,6 +163,34 @@ def serve_desktop(handler, path, terminal, resolve_static):
 CONVERTER_API = '/creative-suite/media-encoder/api'
 
 
+def developer_converter_engine_environment(builds, env):
+    """Use the same verified Setup engine identities as native Converter Build.
+
+    Finder does not inherit the developer shell PATH. Do not copy dynamically
+    linked SDK binaries or probe arbitrary Homebrew locations at runtime.
+    """
+    receipt = Path(builds) / 'CreativeSuite/SDKs/cfconverter/mac/manifest.json'
+    if not receipt.exists():
+        # A self-contained local build may carry engines next to its CLI.
+        return
+    data = json.loads(receipt.read_text(encoding='utf-8'))
+    if (data.get('schema') != 'cinterforge.cfconverter.engines.v1'
+            or data.get('platform') != 'mac' or not isinstance(data.get('engines'), dict)):
+        raise RuntimeError(f'Invalid Converter Setup engine receipt: {receipt}')
+    for name in ('ffmpeg', 'ffprobe', 'magick', 'assimp'):
+        record = data['engines'].get(name)
+        if record is None:
+            continue
+        binary = Path(record.get('path', ''))
+        if not binary.is_absolute() or not binary.is_file() or not os.access(binary, os.X_OK):
+            raise RuntimeError(f'Converter Setup engine {name} unavailable: {binary}; run CC setup mac')
+        with binary.open('rb') as stream:
+            actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if actual != record.get('sha256'):
+            raise RuntimeError(f'Converter Setup engine {name} hash mismatch: {binary}; run CC setup mac')
+        env['CFCONVERTER_' + name.upper()] = str(binary)
+
+
 class DevelopmentConverter:
     """The staged Converter owner, with an ephemeral authenticated loopback port.
 
@@ -184,6 +213,7 @@ class DevelopmentConverter:
         for name in ('PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'):
             env.pop(name, None)
         env['PATH'] = str(application_root() / 'Toolchains/mac/env/bin') + os.pathsep + env.get('PATH', '')
+        developer_converter_engine_environment(builds, env)
         self.grant = secrets.token_urlsafe(36)
         self.ready = Future()
         self.startup_diagnostic = ""
@@ -449,7 +479,7 @@ def proxy_card_service(handler, method):
         handler._json(403, {'error': 'Native Desktop authorization required'})
         return True
     # Reject cross-origin forms even where a browser omits Sec-Fetch-Site.
-    if method != 'GET' and handler.headers.get('Origin') != 'http://' + handler.headers.get('Host', ''):
+    if method not in ('GET', 'HEAD') and handler.headers.get('Origin') != 'http://' + handler.headers.get('Host', ''):
         handler._json(403, {'error': 'Same-origin Desktop request required'})
         return True
     target = handler.path if path in aliases or virtual_folder else handler.path[len(SERVICE_PREFIX)-1:]
@@ -474,6 +504,7 @@ def proxy_card_service(handler, method):
                       (method == 'DELETE' and folder_item))
     if not ((folder_route and folder_allowed) or
             (not folder_route and method == 'GET' and route in reads) or
+            (method == 'HEAD' and route in ('/cinter/file', '/user')) or
             (not folder_route and method == 'POST' and route in writes)):
         handler._json(403, {'error': f'Card route not available in Desktop: {route}'})
         return True
@@ -504,6 +535,9 @@ def proxy_card_service(handler, method):
             except ValueError as error:
                 handler._json(403, {'error': str(error)})
                 return True
+    if method == 'HEAD' and urlsplit(target).path != '/cinter/file':
+        handler._json(405, {'error': 'HEAD is only supported for Card files'})
+        return True
     owner = handler.server
     if route == '/Code/Workspaces/app_mode.json' and owner.card_service is None:
         from runtime.CinterForgeCardService import CinterForgeCardService
@@ -528,7 +562,7 @@ def proxy_card_service(handler, method):
         length = int(handler.headers.get('Content-Length', '0'))
         if length < 0 or length > 64 * 1024 * 1024:
             raise ValueError('Card request exceeds size limit')
-        body = handler.rfile.read(length) if method != 'GET' else None
+        body = handler.rfile.read(length) if method not in ('GET', 'HEAD') else None
         if route == '/cinter.chat':
             # Stream the actual Server-owned events. Once headers have been sent,
             # a transport failure closes the response rather than emitting a second HTTP status.
@@ -548,6 +582,37 @@ def proxy_card_service(handler, method):
                         handler.wfile.flush()
                 except (OSError, HTTPException) as error:
                     handler.server.log_event(f'Desktop chat stream interrupted: {error}')
+            return True
+        if urlsplit(target).path == '/cinter/file' and method in ('GET', 'HEAD'):
+            # The Server owns file resolution and HTTP range semantics. Preserve
+            # its status, length and validators; never download the whole Card
+            # into the proxy to manufacture a partial response.
+            with service.open_response(method, target,
+                    accept=handler.headers.get('Accept'),
+                    range_header=handler.headers.get('Range'),
+                    if_range=handler.headers.get('If-Range')) as response:
+                handler.send_response(response.status)
+                for name in ('Content-Type', 'Content-Length', 'Content-Range',
+                             'Accept-Ranges', 'ETag', 'Last-Modified', 'Content-Encoding', 'Vary'):
+                    value = response.getheader(name)
+                    if value is not None:
+                        handler.send_header(name, value)
+                handler.send_header('Cache-Control', 'no-store')
+                handler.send_header('X-Content-Type-Options', 'nosniff')
+                handler.send_header('X-Frame-Options', 'DENY')
+                handler.send_header('Referrer-Policy', 'no-referrer')
+                handler.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+                if response.getheader('Content-Length') is None:
+                    handler.send_header('Connection', 'close')
+                    handler.close_connection = True
+                handler.end_headers()
+                if method == 'GET':
+                    try:
+                        while chunk := response.read(65536):
+                            handler.wfile.write(chunk)
+                    except (OSError, HTTPException) as error:
+                        handler.close_connection = True
+                        owner.log_event(f'Card file stream interrupted: {error}')
             return True
         status, content_type, data = service.request(method, target, body=body,
             content_type=handler.headers.get('Content-Type'), accept=handler.headers.get('Accept'))

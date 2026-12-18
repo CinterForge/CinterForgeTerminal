@@ -217,7 +217,7 @@ class Handler:
         self.native = native
         self.response = None
         self.calls = []
-        self.server = SimpleNamespace(server_port=20300, card_service=SimpleNamespace(request=self.request),
+        self.server = SimpleNamespace(server_port=20300, card_service=SimpleNamespace(request=self.request, open_response=self.open_response),
                                       log_event=lambda message: None)
 
     def _native_if_display(self):
@@ -226,6 +226,24 @@ class Handler:
     def request(self, method, target, **kwargs):
         self.calls.append((method, target))
         return 200, 'application/json', b'{"test":true}'
+
+    def open_response(self, method, target, **kwargs):
+        from contextlib import nullcontext
+        self.calls.append((method, target))
+        body = io.BytesIO(b'{"test":true}')
+        return nullcontext(SimpleNamespace(status=200, read=body.read,
+            getheader=lambda name: {'Content-Type': 'application/json', 'Content-Length': '13'}.get(name)))
+
+    def send_response(self, status):
+        self.response = (status, None)
+        self.response_headers = {}
+        self.wfile = io.BytesIO()
+
+    def send_header(self, name, value):
+        self.response_headers[name] = value
+
+    def end_headers(self):
+        pass
 
     def _json(self, status, body):
         self.response = (status, body)
@@ -268,6 +286,54 @@ def test_proxy_dispatches_real_route_contract(path, target):
     assert DESKTOP.proxy_card_service(handler, 'GET')
     assert handler.calls == [('GET', target)]
     assert handler.response[0] == 200
+
+
+@pytest.mark.parametrize('method,requested,status,expected_range,expected', [
+    ('GET', 'bytes=0-3', 206, 'bytes 0-3/10', b'abcd'),
+    ('GET', 'bytes=-3', 206, 'bytes 7-9/10', b'hij'),
+    ('GET', 'bytes=10-', 416, 'bytes */10', b''),
+    ('HEAD', None, 200, None, b''),
+])
+def test_card_proxy_preserves_range_transport(method, requested, status, expected_range, expected, monkeypatch):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.CinterForgeCardService import CinterForgeCardService
+    from runtime.CinterForgeHTTPAuthorization import byte_range, range_headers
+    data = b'abcdefghij'
+    calls = []
+    class Upstream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            calls.append((self.command, self.path, self.headers.get('Range'), self.headers.get('X-CPH-Token')))
+            code, start, count = byte_range(self.headers.get('Range') if self.command == 'GET' else None, len(data))
+            self.send_response(code)
+            self.send_header('Content-Type', 'image/jpeg')
+            self.send_header('Content-Length', str(count))
+            self.send_header('ETag', '"fixture"')
+            range_headers(self, code, start, count, len(data))
+            self.end_headers()
+            if self.command == 'GET': self.wfile.write(data[start:start+count])
+        do_HEAD = do_GET
+    with ThreadingHTTPServer(('127.0.0.1', 0), Upstream) as upstream:
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        try:
+            service = CinterForgeCardService.__new__(CinterForgeCardService)
+            service._token = 'test-private-owner'
+            service._port = upstream.server_port
+            service.check_running = lambda: None
+            handler = Handler('/cinter/file?ref=repo%3ABuilds%2FPlugIns%2FPacks%2FPACK-CINTER-Agatha-Assistant.jpg')
+            handler.server.card_service = service
+            if requested is not None: handler.headers['Range'] = requested
+            assert DESKTOP.proxy_card_service(handler, method)
+            assert handler.response[0] == status
+            assert handler.response_headers['Accept-Ranges'] == 'bytes'
+            assert handler.response_headers.get('Content-Range') == expected_range
+            assert handler.response_headers['ETag'] == '"fixture"'
+            assert handler.wfile.getvalue() == expected
+            assert calls == [(method, '/cinter/file?ref=PlugIns%2FPacks%2FPACK-CINTER-Agatha-Assistant.jpg', requested, 'test-private-owner')]
+        finally:
+            upstream.shutdown(); thread.join(timeout=5)
 
 
 @pytest.mark.parametrize('route', ['/cinter.conversation.list', '/cinter.conversation.load',
@@ -3164,7 +3230,8 @@ def test_native_collection_asset_owner(tmp_path, monkeypatch):
     assert native_collection_asset_path(native, 'Catalog/Packs/linked.jpg') is None
 
 
-def test_development_converter_real_owner_http(tmp_path, monkeypatch):
+@pytest.mark.parametrize("receipt_engine", [False, True])
+def test_development_converter_real_owner_http(tmp_path, monkeypatch, receipt_engine):
     """Real staged Python HTTP service; a synthetic CLI verifies transport only."""
     import shutil
     import threading
@@ -3183,11 +3250,26 @@ def test_development_converter_real_owner_http(tmp_path, monkeypatch):
         shutil.copy2(converter / 'api' / name, product / 'api' / name)
     executable = builds / 'CreativeSuite/Built/cfconverter/mac/2026/Output/Converter'
     executable.parent.mkdir(parents=True)
-    assimp = executable.parent / 'Engines/assimp'
-    assimp.parent.mkdir()
+    assimp = (tmp_path / 'external-sdk/bin/assimp' if receipt_engine
+              else executable.parent / 'Engines/assimp')
+    assimp.parent.mkdir(parents=True)
     assimp.write_text('#!/bin/sh\ncase "$1" in\n listext) echo "*.obj;*.fbx";;\n listexport) echo obj;;\n exportinfo) printf "obj\\nWavefront OBJ\\nFile extension: obj\\n";;\n *) exit 1;;\nesac\n')
     assimp.chmod(0o755)
     monkeypatch.delenv('CFCONVERTER_ASSIMP', raising=False)
+    if receipt_engine:
+        import hashlib
+        receipt = builds / 'CreativeSuite/SDKs/cfconverter/mac/manifest.json'
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps({'schema': 'cinterforge.cfconverter.engines.v1',
+            'platform': 'mac', 'engines': {'assimp': {'path': str(assimp),
+                'sha256': hashlib.sha256(assimp.read_bytes()).hexdigest(), 'packaged': False}}}))
+        monkeypatch.setenv('PATH', '/usr/bin:/bin')
+        # A stale receipt must be rejected, not silently treated as zero formats.
+        original = assimp.read_bytes()
+        assimp.write_bytes(original + b'\n# changed')
+        with pytest.raises(RuntimeError, match='assimp hash mismatch'):
+            DESKTOP.developer_converter_engine_environment(builds, {})
+        assimp.write_bytes(original)
     executable.write_text('#!/bin/sh\necho \'{"formats":[],"counts":{},"errors":{}}\'\n')
     executable.chmod(0o755)
     owner = SimpleNamespace(builds=builds, browser_debug=True, server_port=20300,
