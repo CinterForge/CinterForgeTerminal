@@ -36,10 +36,13 @@ def test_registry():
     assert [item['name'] for item in desktop if not item.get('entitlement')] == [
         'Terminal', 'Collection', 'Cinter', 'Forge', 'Universe', 'Identifire', 'Vault']
     assert [item['name'] for item in desktop] == [
-        'Terminal', 'Collection', 'Cinter', 'Forge', 'Universe', 'Code', 'Publish', 'Convert', 'Voxel', 'Identifire', 'Vault']
+        'Terminal', 'Collection', 'Cinter', 'Forge', 'Universe', 'Code', 'Publish', 'Media', 'Voxel', 'Identifire', 'Vault']
     assert {item['name'] for item in desktop if item.get('entitlement')} == {
-        'Code', 'Publish', 'Convert', 'Voxel'}
+        'Code', 'Publish', 'Media', 'Voxel'}
     assert desktop[0]['nativeWorkspace'] is True
+    media = next(item for item in desktop if item['name'] == 'Media')
+    assert media['entitlement'] == 'converter' and media['defaultTool'] == 'convert'
+    assert [tool['label'] for tool in media['tools']] == ['Suite', 'Search', 'Convert']
     vault = next(item for item in desktop if item['name'] == 'Vault')
     assert 'viewOf' not in vault and vault['html'] == 'Vault.html'
     assert (WEBAPP / 'static/Code/Workspaces/Vault/Vault.js').is_file()
@@ -3392,6 +3395,8 @@ def test_development_converter_real_owner_http(tmp_path, monkeypatch, receipt_en
     monkeypatch.syspath_prepend(str(REPO / 'webapp'))
     converter = REPO.parent / 'CinterForgeConverter'
     builds = tmp_path / 'Builds'
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path / 'Native'))
+    monkeypatch.delenv('CFCONVERTER_SEARCH_DB', raising=False)
     product = builds / 'CreativeSuite/Built/cfconverter/web/2026'
     (product / 'frontend').mkdir(parents=True)
     (product / 'frontend/index.html').write_text('fixture')
@@ -3438,6 +3443,29 @@ def test_development_converter_real_owner_http(tmp_path, monkeypatch, receipt_en
         def _send(self, code, body, content_type):
             assert content_type.startswith('application/json')
             self.response = code, json.loads(body)
+    # An actual read-only FTS index, isolated from the developer's real data.
+    import sqlite3
+    database = builds / 'Databases/ConverterSearch/converter_search.db'
+    database.parent.mkdir(parents=True)
+    with sqlite3.connect(database) as db:
+        db.executescript("""
+            CREATE TABLE meta(key TEXT, value TEXT);
+            INSERT INTO meta VALUES('schema','cinterforge.cfconverter.search.v1'),('complete','1');
+            CREATE TABLE providers(id INTEGER PRIMARY KEY,name TEXT,count INTEGER);
+            INSERT INTO providers VALUES(1,'pd12m',1);
+            CREATE TABLE url_bases(id INTEGER PRIMARY KEY,prefix TEXT);
+            CREATE TABLE assets(rowid INTEGER PRIMARY KEY,provider INTEGER,asset_id TEXT,title TEXT,description TEXT,mime_type TEXT,license TEXT,creator TEXT,source_base INTEGER,source_tail TEXT,thumb_base INTEGER,thumb_tail TEXT,kind TEXT,category TEXT);
+            INSERT INTO assets VALUES(1,1,'blue-one','Blue mountain','Fixture','image/jpeg','CC0','Artist',NULL,'',NULL,'','image','nature');
+            CREATE VIRTUAL TABLE asset_fts USING fts5(title,description,tags);
+            INSERT INTO asset_fts(rowid,title,description,tags) VALUES(1,'Blue mountain','Fixture','nature');
+        """)
+    # Use the exact staged API schema constant rather than assuming a version.
+    import ast
+    constants = ast.parse((converter / 'ConverterAPI.py').read_text())
+    schema = next(ast.literal_eval(node.value) for node in constants.body if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == 'SEARCH_SCHEMA' for t in node.targets))
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE meta SET value=? WHERE key='schema'", (schema,))
     request = Request()
     try:
         request.path = DESKTOP.CONVERTER_API + '/health'
@@ -3463,6 +3491,31 @@ def test_development_converter_real_owner_http(tmp_path, monkeypatch, receipt_en
         assert owner.converter_service is service
         assert DESKTOP.proxy_development_converter(request, 'POST') and request.response[0] == 403
         request.path = DESKTOP.CONVERTER_API + '/jobs'
+        assert DESKTOP.proxy_development_converter(request, 'GET') and request.response[0] == 200
+        assert request.response[1]['jobs'] == []
+        request.path = DESKTOP.CONVERTER_API + '/search?q=blue&source=pd12m&limit=1'
+        assert DESKTOP.proxy_development_converter(request, 'GET') and request.response[0] == 200, request.response
+        assert request.response[1]['sources'][0]['results'][0]['id'] == 'blue-one'
+        request.path = DESKTOP.CONVERTER_API + '/upload'
+        boundary = 'cinter-fixture'
+        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="test.png"\r\n'
+                f'Content-Type: image/png\r\n\r\nfixture bytes\r\n--{boundary}--\r\n').encode()
+        request.headers = {'Host': '127.0.0.1:20300', 'Origin': 'https://example.org',
+                           'Content-Type': 'multipart/form-data; boundary=' + boundary, 'Content-Length': str(len(body))}
+        request.rfile = io.BytesIO(body)
+        assert DESKTOP.proxy_development_converter(request, 'POST') and request.response[0] == 403
+        request.headers['Origin'] = 'http://127.0.0.1:20300'
+        assert DESKTOP.proxy_development_converter(request, 'POST') and request.response[0] == 200, request.response
+        ident = request.response[1]['job']['id']
+        assert (tmp_path / 'Native/Progress/Media/Jobs' / ident / 'input/source.png').read_bytes() == b'fixture bytes'
+        request.path = DESKTOP.CONVERTER_API + '/jobs'
+        assert DESKTOP.proxy_development_converter(request, 'GET') and request.response[1]['jobs'][0]['id'] == ident
+        request.path = DESKTOP.CONVERTER_API + '/remove/' + ident
+        request.headers.update({'Content-Type': 'application/json', 'Content-Length': '2'})
+        request.rfile = io.BytesIO(b'{}')
+        assert DESKTOP.proxy_development_converter(request, 'POST') and request.response[0] == 200
+        request.headers = {'Host': '127.0.0.1:20300'}
+        request.path = DESKTOP.CONVERTER_API + '/packs/plan'
         assert DESKTOP.proxy_development_converter(request, 'GET') and request.response[0] == 403
         request.path = DESKTOP.CONVERTER_API + '/health'
         owner.browser_debug = False
@@ -4239,6 +4292,12 @@ assert "Nice to meet you!" in formatted and "Current message: When is your birth
 assert "<|source_start|>" not in formatted and formatted.endswith("<|answer_start|>")
 mock.tokenizer_.hf_tokenizer.output = '<|answer_start|><ref name="<|source_id|>1">I don’t know my birthday yet.</ref>'
 assert adapter.generate(pleias) == "I don’t know my birthday yet."
+mock.tokenizer_.hf_tokenizer.output = '<|answer_start|><ref name="<|source_id|>1">I don’t know my birthday yet.'
+assert adapter.generate(pleias) == "I don’t know my birthday yet."
+mock.tokenizer_.hf_tokenizer.output = '<|answer_start|>Hello! <|source_id|>2'
+assert adapter.generate(pleias) == "Hello!"
+mock.tokenizer_.hf_tokenizer.output = '<|answer_start|>Hello! <|draft_start|>Unfinished unrelated continuation'
+assert adapter.generate(pleias) == "Hello!"
 # The same unsupported reference remains invalid on an actual grounded turn.
 pleias.conversation_mode = "grounded"
 pleias.rag_sources = ("Cinter is an assistant.",)

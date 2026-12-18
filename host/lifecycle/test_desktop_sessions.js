@@ -31,7 +31,7 @@ const path = require("node:path");
         { window, document: { getElementById: () => surface, activeElement: null } });
     const adapter = window.CinterForgeDesktop;
     adapter.synchronize();
-    for (const name of ["Publish", "Convert", "Voxel", "Publisher", "Converter", "Collection", "Forge", "Cinter", "Universe"])
+    for (const name of ["Publish", "Media", "Voxel", "Publisher", "Converter", "Collection", "Forge", "Cinter", "Universe"])
         assert.equal(adapter.isNativeWorkspace(name), false, name + " belongs to WebApp");
     assert.equal(adapter.isNativeWorkspace("Terminal"), true);
     assert.equal(adapter.isNativeWorkspace("Code"), true);
@@ -114,14 +114,14 @@ const path = require("node:path");
     assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === "Vault")), true);
     app.gDesktopDevelopmentAccess = true;
     app.gDesktopFullAccess = true;
-    for (const name of ["Terminal", "Collection", "Cinter", "Forge", "Identifire", "Vault", "Universe", "Code", "Publish", "Convert", "Voxel"]) {
+    for (const name of ["Terminal", "Collection", "Cinter", "Forge", "Identifire", "Vault", "Universe", "Code", "Publish", "Media", "Voxel"]) {
         assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === name)), true, name);
     }
     for (const name of ["Plugin", "Mosaic", "Brewery", "Research", "Lobby", "DS", "ViewAR", "Template", "Help"]) {
         assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === name)), false, name);
     }
     assert.deepEqual(registry.workspaces.filter(entry => app.IsWorkspaceAvailable(entry)).map(entry => entry.name),
-        ["Terminal", "Collection", "Cinter", "Forge", "Universe", "Code", "Publish", "Convert", "Voxel", "Identifire", "Vault"]);
+        ["Terminal", "Collection", "Cinter", "Forge", "Universe", "Code", "Publish", "Media", "Voxel", "Identifire", "Vault"]);
     assert.deepEqual(Array.from(app.GetIdentifireBuiltInPluginSpecs(), spec => spec.template_name),
         ["UCREG-MAGIC", "UCREG-POKEMON", "UCREG-YUGIOH"]);
     // In native developer mode, use the independently staged UCReg owner,
@@ -159,6 +159,37 @@ const path = require("node:path");
     assert.equal(universe.sharedWorkspace, undefined);
     const webSource = fs.readFileSync(webapp, "utf8");
     assert.match(webSource, /const sharedWorkspace = !nativeWorkspace && entry && entry\.sharedWorkspace;/);
+    // Media owns one title-bar switcher. Convert is initially active, Search
+    // uses the existing local index page, Suite offers external publishers.
+    const media = registry.workspaces.find(entry => entry.name === "Media");
+    const mediaElement = tag => ({tag, children: [], attributes: {},
+        append(...nodes) { this.children.push(...nodes); },
+        appendChild(node) { this.children.push(node); return node; },
+        replaceChildren(...nodes) { this.children = nodes; },
+        setAttribute(key, value) { this.attributes[key] = value; },
+        addEventListener(event, listener) { this[event] = listener; }});
+    const originalDocument = context.document;
+    const originalLocation = context.window.location;
+    const originalNativeHost = context.window.CINTERFORGE_DESKTOP_HOST;
+    const mediaRoot = mediaElement("workspace");
+    context.document = {getElementById: () => mediaRoot, createElement: mediaElement, documentElement: {dataset: {}}};
+    context.window.location = {href: "http://127.0.0.1:20300/", hostname: "127.0.0.1"};
+    context.window.CINTERFORGE_DESKTOP_HOST = true;
+    context.URL = URL;
+    app.RenderSharedWorkspace(media, 1);
+    const [mediaHeader, mediaBody] = mediaRoot.children[0].children;
+    const tabs = mediaHeader.children[1].children;
+    assert.deepEqual(tabs.map(button => button.textContent), ["Suite", "Search", "Convert"]);
+    assert.equal(tabs[2].attributes["aria-pressed"], "true");
+    assert.match(mediaBody.children[0].src, /MediaEncoder\/index.html\?embedded=1$/);
+    tabs[1].click();
+    assert.match(mediaBody.children[0].src, /DataSources\/index.html\?embedded=1$/);
+    tabs[0].click();
+    assert.equal(mediaBody.children[0].className, "media-suite");
+    assert.equal(mediaBody.children[0].children[2].children.length, media.suiteApps.length);
+    context.document = originalDocument;
+    context.window.location = originalLocation;
+    context.window.CINTERFORGE_DESKTOP_HOST = originalNativeHost;
     const publish = registry.workspaces.find(entry => entry.name === "Publish");
     assert.equal(publish.tools[0].url, "http://127.0.0.1:20330/admin/");
     assert.equal(publish.tools[0].nativeOnly, true);

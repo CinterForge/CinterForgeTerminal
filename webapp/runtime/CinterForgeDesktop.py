@@ -213,6 +213,7 @@ class DevelopmentConverter:
         for name in ('PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'):
             env.pop(name, None)
         env['PATH'] = str(application_root() / 'Toolchains/mac/env/bin') + os.pathsep + env.get('PATH', '')
+        env['CFCONVERTER_JOB_ROOT'] = str(application_root() / 'Progress/Media/Jobs')
         developer_converter_engine_environment(builds, env)
         self.grant = secrets.token_urlsafe(36)
         self.ready = Future()
@@ -270,17 +271,22 @@ class DevelopmentConverter:
             if not self.reader.is_alive():
                 self.process.stdout.close()
 
-    def request(self, method, route):
+    def request(self, method, route, payload=None, content_type=None):
         if self.process.poll() is not None:
             raise RuntimeError('Converter owner exited; restart debug dev')
         connection = HTTPConnection('127.0.0.1', self.port, timeout=30)
         try:
-            connection.request(method, route, headers={'X-Cinter-Converter-Owner': self.grant})
+            headers = {'X-Cinter-Converter-Owner': self.grant}
+            if content_type:
+                headers['Content-Type'] = content_type
+            connection.request(method, route, body=payload, headers=headers)
             response = connection.getresponse()
-            body = response.read(4 * 1024 * 1024 + 1)
-            if len(body) > 4 * 1024 * 1024:
-                raise RuntimeError('Converter inventory exceeds response limit')
-            return response.status, response.getheader('Content-Type', 'application/json'), body
+            mime = response.getheader('Content-Type', 'application/json')
+            limit = 128 * 1024 * 1024 if mime.startswith('application/octet-stream') else 4 * 1024 * 1024
+            body = response.read(limit + 1)
+            if len(body) > limit:
+                raise RuntimeError('Converter response exceeds limit')
+            return response.status, mime, body, response.getheader('Content-Disposition')
         finally:
             connection.close()
 
@@ -294,9 +300,35 @@ def proxy_development_converter(handler, method):
             os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer'):
         handler._json(403, {'error': 'Converter requires an authenticated development host'})
         return True
-    if method != 'GET' or route.path not in (CONVERTER_API + '/health', CONVERTER_API + '/formats') or route.query:
-        handler._json(403, {'error': 'Only Converter health and format inventory are connected in Terminal Dev mode'})
+    sub = route.path[len(CONVERTER_API):]
+    read_route = method == 'GET' and (sub in ('/health', '/formats', '/jobs', '/search') or
+        re.fullmatch(r'/search/preview/[1-9][0-9]*|/download/[0-9a-f]{32}', sub))
+    write_route = method == 'POST' and (sub in ('/upload', '/start') or
+        re.fullmatch(r'/(settings|cancel|remove)/[0-9a-f]{32}', sub))
+    if not (read_route or write_route) or (route.query and sub != '/search') or len(route.query) > 2048:
+        handler._json(403, {'error': 'Unsupported Media service operation'})
         return True
+    payload = None
+    content_type = None
+    if write_route:
+        # Private owner cookie alone is not a cross-origin write capability.
+        if handler.headers.get('Origin') != 'http://' + handler.headers.get('Host', ''):
+            handler._json(403, {'error': 'Same-origin Media write required'})
+            return True
+        content_type = handler.headers.get('Content-Type', '')
+        maximum = 128 * 1024 * 1024 if sub == '/upload' else 8192
+        try:
+            length = int(handler.headers.get('Content-Length', ''))
+        except ValueError:
+            length = -1
+        if (not 0 < length <= maximum or handler.headers.get('Transfer-Encoding') or
+                not content_type.startswith('multipart/form-data;' if sub == '/upload' else 'application/json')):
+            handler._json(400, {'error': 'Invalid Media request length or content type'})
+            return True
+        payload = handler.rfile.read(length)
+        if len(payload) != length:
+            handler._json(400, {'error': 'Incomplete Media request'})
+            return True
     try:
         with owner.converter_service_lock:
             if owner._stopping:
@@ -311,11 +343,19 @@ def proxy_development_converter(handler, method):
                     owner.converter_service_error = str(error) or 'Converter owner readiness timed out'
                     raise RuntimeError(owner.converter_service_error) from error
             service = owner.converter_service
-        status, content_type, body = service.request(method, route.path)
-        # Only the two JSON read endpoints are exposed here. Do not relay redirects.
-        if not content_type.startswith('application/json') or 300 <= status < 400:
-            raise RuntimeError('Unexpected Converter owner response')
-        handler._send(status, body, content_type)
+        target = route.path + ('?' + route.query if route.query else '')
+        status, mime, body, disposition = service.request(method, target, payload, content_type)
+        # No redirects, arbitrary HTML, or executable responses from the owner.
+        if 300 <= status < 400:
+            raise RuntimeError('Unexpected Converter owner redirect')
+        if mime.startswith('application/json'):
+            handler._send(status, body, mime)
+        elif status == 200 and sub.startswith('/search/preview/') and mime == 'image/svg+xml':
+            handler._send(status, body, mime)
+        elif status == 200 and sub.startswith('/download/') and mime == 'application/octet-stream':
+            handler._send(status, body, mime, attachment=disposition)
+        else:
+            raise RuntimeError('Unexpected Converter owner response: HTTP ' + str(status))
     except (OSError, RuntimeError, ValueError, HTTPException) as error:
         owner.log_event(f'Converter request {route.path}: {error}')
         handler._json(503, {'error': str(error)})

@@ -199,7 +199,7 @@ class CinterForgeHTTPAuthorization:
         return allowed
 
 
-    def _send(self, code: int, body: bytes, ctype='application/json; charset=utf-8', *, same_origin_frame: bool = False, desktop_shell: bool = False) -> None:
+    def _send(self, code: int, body: bytes, ctype='application/json; charset=utf-8', *, same_origin_frame: bool = False, desktop_shell: bool = False, attachment: str | None = None) -> None:
         total = len(body)
         # Range applies to byte representations, not JSON API responses.
         if code == 200 and not ctype.startswith('application/json') and getattr(self, 'command', 'GET') == 'GET':
@@ -212,6 +212,8 @@ class CinterForgeHTTPAuthorization:
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
+        if attachment and re.fullmatch(r'attachment; filename="[^"\r\n]+"', attachment):
+            self.send_header('Content-Disposition', attachment)
         if code in (200, 206, 416) and not ctype.startswith('application/json'):
             range_headers(self, code, start, count, total)
         self.send_header('Cache-Control', 'no-store')
@@ -223,7 +225,9 @@ class CinterForgeHTTPAuthorization:
                         urlsplit(self.path).path.startswith('/craftmaster-map/'))
         self.send_header('Referrer-Policy', 'same-origin' if map_document else 'no-referrer')
         images = "img-src 'self' data:; " if map_document else ''
-        if desktop_shell:
+        if ctype == 'image/svg+xml' and urlsplit(self.path).path.startswith('/creative-suite/media-encoder/api/search/preview/'):
+            self.send_header('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'")
+        elif desktop_shell:
             # The actual Hugo shell uses authored inline bootstrap/event code,
             # data/blob card images and browser workers. Do not apply this
             # policy to downloaded content, remote/LAN pages or native APIs.
@@ -234,10 +238,12 @@ class CinterForgeHTTPAuthorization:
             native_eval = (urlsplit(self.path).path in
                            ('/', '/index.html', '/Code/Libs/FileTree/tree.html'))
             script_eval = " 'unsafe-eval'" if native_eval else ""
+            search_preview = urlsplit(self.path).path == '/creative-suite/media-encoder/DataSources/index.html'
+            search_https = ' https:' if search_preview else ''
             self.send_header('Content-Security-Policy',
                 "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'" + script_eval + "; "
                 "worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-                "img-src 'self' data: blob: https://ucreg.io https://cards.scryfall.io https://c1.scryfall.com https://images.pokemontcg.io https://images.ygoprodeck.com; font-src 'self' data: https://fonts.gstatic.com; media-src 'self' blob: data:; "
+                "img-src 'self' data: blob: https://ucreg.io https://cards.scryfall.io https://c1.scryfall.com https://images.pokemontcg.io https://images.ygoprodeck.com" + search_https + "; font-src 'self' data: https://fonts.gstatic.com; media-src 'self' blob: data:" + search_https + "; "
                 "connect-src 'self' data: blob: ws://*:20303 https://regzips.ucreg.io https://ucreg.io https://cards.scryfall.io https://c1.scryfall.com https://images.pokemontcg.io https://images.ygoprodeck.com; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330 https://candlewood.ucreg.io https://cinterforge.ucreg.io https://ucreg.io; "
                 "object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
         else:
