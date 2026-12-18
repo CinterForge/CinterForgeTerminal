@@ -353,6 +353,16 @@ class CinterForgeCodeWorkspace:
             pending.write_bytes(data)
             os.replace(pending, target)
 
+    def _refresh_documentation_pdf(self, projects):
+        # The handbook is optional to Story authoring. Do not let an absent,
+        # corrupt or unwritable generated PDF prevent the user choosing folders.
+        # Keep the existing strict copy/path checks and report the real error.
+        try:
+            self._publish_documentation_pdf(projects)
+        except (OSError, ValueError) as error:
+            print('Documentation PDF unavailable; continuing with Story folders: '
+                  + str(error), flush=True)
+
     def _documentation_mount(self):
         return self.documentation if self.documentation and self.documentation.is_dir() else None
 
@@ -510,7 +520,7 @@ class CinterForgeCodeWorkspace:
         changed_workspace = False
         installed = []
         if group == 'projects':
-            self._publish_documentation_pdf(selected)
+            self._refresh_documentation_pdf(selected)
             if self.assets_folder is not None:
                 installed = self._sync_lobby(self.assets_folder, selected)
             previous = self.project_folder
@@ -574,7 +584,7 @@ class CinterForgeCodeWorkspace:
         from runtime.CinterForgeStoryFolders import LOBBY
         if not self._folders_ready():
             return self._story_state()
-        self._publish_documentation_pdf(self.project_folder)
+        self._refresh_documentation_pdf(self.project_folder)
         # Seed from the configured distribution, never an older installed Stage.
         installed = self._sync_lobby(self.assets_folder, self.project_folder)
         from runtime.CinterForgeRuntimeSDK import retire_legacy_copy

@@ -3643,3 +3643,82 @@ def test_dev_webapp_requires_canonical_catalog_contract(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match='Canonical Pack catalog missing'):
         dev.build_integrated_webapp(web, builds, site, '/fixture/hugo', {})
     assert len(calls) == 1
+
+
+def test_dev_documentation_receipt_rebuilds_only_when_needed(tmp_path, monkeypatch, capsys):
+    from host.lifecycle import development as dev, documentation as docs
+    repo = tmp_path / 'CinterForgeTerminal'
+    source = repo / 'docs/Documentation/01 - User Manual.md'
+    source.parent.mkdir(parents=True)
+    source.write_text('# User Manual')
+    builds = tmp_path / 'Builds'
+    builds.mkdir()
+    runtime = builds / 'RuntimeEnv.zip'
+    runtime.write_bytes(b'verified runtime fixture')
+    pdf = docs.built_pdf(builds)
+    calls = []
+    def render(root, output_root, *, developer):
+        assert root == repo and output_root == builds and developer
+        calls.append(source.read_text())
+        pdf.parent.mkdir(parents=True, exist_ok=True)
+        pdf.write_bytes(b'%PDF-1.4\n' + source.read_bytes())
+        return pdf
+    monkeypatch.setattr(docs, 'build_documentation', render)
+    monkeypatch.setattr(docs, 'developer_browser_available', lambda _: False)
+    receipts = builds / dev.DEV
+    assert dev.refresh_dev_documentation(dev.Receipts(receipts), repo, builds, runtime) == pdf
+    assert not pdf.exists() and not calls
+    assert 'no compatible installed' in capsys.readouterr().out
+    monkeypatch.setattr(docs, 'developer_browser_available', lambda _: True)
+    def refresh(): return dev.refresh_dev_documentation(dev.Receipts(receipts), repo, builds, runtime)
+    assert refresh() == pdf and calls == ['# User Manual']
+    assert refresh() == pdf and len(calls) == 1
+    source.write_text('# Updated User Manual')
+    refresh()
+    assert len(calls) == 2
+    pdf.unlink()
+    refresh()
+    assert len(calls) == 3
+    pdf.write_bytes(b'not a PDF')
+    refresh()
+    assert len(calls) == 4
+    staged = builds / 'Host/webapp/data' / docs.PDF_NAME
+    assert dev.staged_source_mismatches([(pdf, staged)]) == [str(staged)]
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(pdf.read_bytes())
+    assert dev.staged_source_mismatches([(pdf, staged)]) == []
+
+
+@pytest.mark.parametrize('problem', ['missing', 'corrupt', 'symlink'])
+def test_projects_folder_is_independent_of_generated_handbook(tmp_path, monkeypatch, capsys, problem):
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.CinterForgeCode import CinterForgeCodeWorkspace
+    from runtime.CinterForgeStoryFolders import LOBBY
+    monkeypatch.setenv('CINTER_USER_HOME', str(tmp_path))
+    monkeypatch.delenv('CINTERFORGE_ASSETS_ROOT', raising=False)
+    state = tmp_path / 'State'
+    projects, assets = tmp_path / 'Projects', tmp_path / 'Assets'
+    projects.mkdir(); assets.mkdir()
+    (projects / LOBBY).mkdir()  # Existing project must not be replaced.
+    pdf = tmp_path / 'Stage' / CinterForgeCodeWorkspace.DOCUMENTATION_PDF
+    pdf.parent.mkdir()
+    target = projects / pdf.name
+    target.write_bytes(b'%PDF-1.4\nprevious copy')
+    if problem == 'corrupt':
+        pdf.write_bytes(b'invalid')
+    elif problem == 'symlink':
+        pdf.symlink_to(target)
+    workspace = CinterForgeCodeWorkspace(state, system='mac', documentation=REPO / 'docs/Documentation', documentation_pdf=pdf)
+    def choose(group, path):
+        return workspace.operation({'operation':'application-command', 'args':['story','folders',group,str(path)]})
+    assert choose('projects', projects)['project_folder'] == str(projects)
+    assert choose('assets', assets)['folders_ready']
+    assert workspace.operation({'operation':'prepare-code'})['folders_ready']
+    assert json.loads(workspace.state_file.read_text())['project_folder'] == str(projects)
+    assert target.read_bytes() == b'%PDF-1.4\nprevious copy'
+    assert 'Documentation PDF unavailable; continuing with Story folders' in capsys.readouterr().out
+    # Once the real handbook is staged, the same operation updates the copy.
+    if pdf.is_symlink(): pdf.unlink()
+    pdf.write_bytes(b'%PDF-1.4\ncurrent copy')
+    assert workspace.operation({'operation':'prepare-code'})['folders_ready']
+    assert target.read_bytes() == pdf.read_bytes()

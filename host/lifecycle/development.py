@@ -504,6 +504,26 @@ def build_integrated_webapp(web, builds, site, hugo, env):
         '--collection-catalog-sha256', expected, env=env)
 
 
+def refresh_dev_documentation(state, repo, builds, runtime):
+    from host.lifecycle.documentation import built_pdf, build_documentation, developer_browser_available
+    pdf = built_pdf(builds)
+    if not developer_browser_available(builds):
+        report('Documentation PDF: no compatible installed Chrome/Edge or cached Playwright Chromium; '
+               'using authored Markdown in development (no browser download)')
+        return pdf
+    server = repo.parent / 'CinterForgeServer'
+    def verify():
+        if not pdf.is_file() or pdf.is_symlink():
+            return [str(pdf)]
+        with pdf.open('rb') as stream:
+            return [] if stream.read(5) == b'%PDF-' else [str(pdf)]
+    state.phase('Documentation PDF', [repo / 'docs/Documentation',
+                repo / 'host/lifecycle/documentation.py',
+                server / 'cf/io/CinterMarkdownPDF.py', server / 'cf/io/CinterChromium.py', runtime],
+                [pdf], lambda: build_documentation(repo, builds, developer=True), verify=verify)
+    return pdf
+
+
 def host_source_pairs(repo, host):
     # These three modules are explicitly supplied by the CraftMaster owner.
     owner_modules = {'CinterForgeBedrockAccess.py', 'CinterForgeBedrockProperties.py',
@@ -827,6 +847,7 @@ def _assemble_stopped(repo, builds, destination):
         state.phase('RuntimeEnv local materialization', [runtime, repo / 'webapp/runtime/CinterForgeDevTools.py'],
                     [runtime_root, builds / 'InteractiveFiction/Blockbench'],
                     lambda: prepare_runtime_environment(builds, 'mac'))
+        documentation_pdf = refresh_dev_documentation(state, repo, builds, runtime)
         from host.python.portable_python import provision
         py = builds / 'Python/Environments/mac/arm64/cinterterminalenv'
         state.phase('Host Python', [server_sdk / 'Common/Hosting/portable_python.py', repo / 'host/python/portable_python.py'],
@@ -983,11 +1004,14 @@ def _assemble_stopped(repo, builds, destination):
                              'from pathlib import Path; import sys; from host.lifecycle.assets_dependency import build_asset_engine; build_asset_engine(Path(sys.argv[1]))',
                              builds, env=env))
     host = builds / 'Python/Host/mac/arm64' / HOST_RELEASE
+    source_pairs = host_source_pairs(repo, host)
+    if documentation_pdf.is_file():
+        source_pairs.append((documentation_pdf, host / 'webapp/data' / documentation_pdf.name))
     state.phase('Terminal Host Stage', [repo / 'Cinter', repo / 'host', repo / 'webapp',
-                repo / 'docs/Documentation', *native_outputs, cm_stage, server_sdk, assets.release_root(builds)],
+                repo / 'docs/Documentation', documentation_pdf, *native_outputs, cm_stage, server_sdk, assets.release_root(builds)],
                 [host, host / 'manifest.json', host / 'bin/CinterForgeTerminal'],
                 lambda: owner(repo, 'host', 'stage'),
-                verify=lambda: staged_source_mismatches(host_source_pairs(repo, host)))
+                verify=lambda: staged_source_mismatches(source_pairs))
     clear_staged_runtime_bytecode(host)
     resources = destination / 'Contents/Resources'
     resources.mkdir(parents=True, exist_ok=True)
