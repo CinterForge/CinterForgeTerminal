@@ -493,6 +493,9 @@ def _stage_devtools_zip(archive_path, destination, release: str, artifact: dict)
                 last = now
     # Do not publish an installation receipt for an SDK whose host-native
     # binaries cannot execute. Runtime readiness must never trust that state.
+    if component == 'mac' and platform.system() == 'Darwin':
+        from runtime.CinterForgeNodeTools import repair_flattened_launchers
+        repair_flattened_launchers(application_root() / 'Toolchains/mac/env', installed_members)
     if ((component == 'mac' and platform.system() == 'Darwin') or
             (component == 'win' and platform.system() == 'Windows')):
         if not _verify_native_devtools(destination):
@@ -514,7 +517,7 @@ def _verify_native_devtools(destination) -> bool:
     targets = []
     root = application_root() / 'Toolchains'
     if platform.system() == 'Darwin':
-        for name in ('cmake', 'ninja', 'python3', 'node'):
+        for name in ('cmake', 'ninja', 'python3', 'node', 'npm', 'npx'):
             targets.append(root / 'mac/env/bin' / name)
     elif platform.system() == 'Windows':
         targets.append(root / 'Windows/MSYS2/usr/bin/bash.exe')
@@ -533,8 +536,11 @@ def _verify_native_devtools(destination) -> bool:
             complete = False
             continue
         try:
+            env = dict(os.environ)
+            if platform.system() == 'Darwin':
+                env['PATH'] = str(root / 'mac/env/bin') + os.pathsep + env.get('PATH', '')
             run = subprocess.run([str(exe), '--version'], text=True, capture_output=True,
-                                 check=False, timeout=30)
+                                 check=False, timeout=30, env=env)
             if run.returncode:
                 raise RuntimeError(run.stderr.strip() or f'exit={run.returncode}')
             print(f'[DEVTOOLS] version check {exe.name}: '
@@ -574,8 +580,12 @@ def _verify_installed_members(builds: Path, destination: Path, record: dict) -> 
             if parent == parent.parent:
                 return False
             parent = parent.parent
-        if not path.is_file() or path.is_symlink() or _file_sha256(path) != expected_sha:
+        if not path.is_file() or path.is_symlink():
             return False
+        if _file_sha256(path) != expected_sha:
+            from runtime.CinterForgeNodeTools import verified_derived_launcher
+            if not verified_derived_launcher(application_root() / 'Toolchains/mac/env', name, files):
+                return False
     return True
 
 
@@ -1176,6 +1186,11 @@ def _install_devtools_components(builds: Path, *, component: str = 'all',
             record = json.loads(receipt.read_text())
             if (record.get('artifact') == artifact and
                     _verify_installed_members(builds, root, record)):
+                if name == 'mac' and platform.system() == 'Darwin':
+                    from runtime.CinterForgeNodeTools import repair_flattened_launchers
+                    repair_flattened_launchers(application_root() / 'Toolchains/mac/env', record['files'])
+                    if not _verify_native_devtools(root):
+                        raise RuntimeError('DevTools native binary verification failed')
                 print(f'[DEVTOOLS] {name} already installed and verified', flush=True)
                 continue
         pending = _devtools_download_partial(builds, artifact['release'], artifact['filename'])
@@ -1350,6 +1365,9 @@ def uninstall_devtools() -> int:
     if input('Type UNINSTALL to confirm: ').strip() != 'UNINSTALL':
         return 1
     from pathlib import PurePosixPath
+    from runtime.CinterForgeNodeTools import verified_derived_launcher
+    derived = {name for name in files if verified_derived_launcher(
+        toolchains / 'mac/env', name, files)}
     deleted = 0
     for name, sha in files.items():
         parts = PurePosixPath(name).parts
@@ -1367,7 +1385,8 @@ def uninstall_devtools() -> int:
                 break
             if ancestor.is_symlink():
                 raise RuntimeError('Unsafe managed-file parent: ' + str(ancestor))
-        if target.is_file() and not target.is_symlink() and _file_sha256(target) == sha:
+        if (target.is_file() and not target.is_symlink() and
+                (_file_sha256(target) == sha or name in derived)):
             target.unlink()
             deleted += 1
     # Keep a stale receipt from authorizing a second destructive operation.

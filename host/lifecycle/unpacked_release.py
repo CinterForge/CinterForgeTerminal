@@ -952,7 +952,8 @@ def _require_devtools(builds: Path) -> None:
         'Toolchains/mac/env/bin/colima', 'Toolchains/mac/env/bin/docker',
         'Toolchains/mac/env/bin/docker-buildx', 'Toolchains/mac/env/bin/python3',
         'Toolchains/mac/env/bin/cmake', 'Toolchains/mac/env/bin/ninja',
-        'Toolchains/mac/env/bin/node', 'Toolchains/mac/env/bin/skopeo',
+        'Toolchains/mac/env/bin/node', 'Toolchains/mac/env/bin/npm',
+        'Toolchains/mac/env/bin/npx', 'Toolchains/mac/env/bin/skopeo',
         'Toolchains/mac/env/bin/wixl', 'Toolchains/mac/lima/bin/limactl',
         'Toolchains/mac/qemu/bin/qemu-system-x86_64',
         'Toolchains/mac/linuxkit/bin/linuxkit',
@@ -963,6 +964,8 @@ def _require_devtools(builds: Path) -> None:
         path = application_root() / rel
         if not path.is_file() or not path.resolve().is_relative_to(application_root() / 'Toolchains'):
             raise RuntimeError('DevTools prerequisite missing: ' + str(path))
+    from webapp.runtime.CinterForgeNodeTools import packaged_launchers
+    packaged_launchers(application_root() / 'Toolchains/mac/env')
     from host.devtools.devtooling import RETRO68_SCHEMA, RETRO68_IMAGE, RETRO68_SOURCE
     retro = application_root() / 'Toolchains/Retro68'
     receipt = retro / 'retro68-image.json'

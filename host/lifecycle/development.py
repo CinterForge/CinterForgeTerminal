@@ -13,6 +13,7 @@ from pathlib import Path
 import platform
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -149,6 +150,14 @@ def mac_devtools_ready(repo, builds):
                                  for name in executables.values()))
         if not (bootstrap_valid or receipt_valid):
             report(f'Native Mac DevTools have no valid Setup or component installation manifest: {root}')
+            return False
+        from webapp.runtime.CinterForgeNodeTools import repair_flattened_launchers
+        # The old ZIP flattened npm's symlink. Repair that exact local
+        # representation before probing, without downloading the SDK again.
+        try:
+            repair_flattened_launchers(root / 'env', files if receipt_valid else None)
+        except (OSError, RuntimeError) as error:
+            report(f'Managed Node launcher repair failed: {error}')
             return False
         return (_verify_native_devtools(receipt_path.parent)
                 and _probe_devtools_versions(root, (('env/bin/colima', '--version'),
@@ -628,6 +637,16 @@ def stage_development_app(builds, source, native_root=None):
     return destination
 
 
+def require_stopped_developer_runtime():
+    """Cover earlier apps without the lifetime lock, before expensive work."""
+    for port in (20300, 20380):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
+            connection.settimeout(0.25)
+            if connection.connect_ex(('127.0.0.1', port)) == 0:
+                raise RuntimeError(f'Runtime port {port} is active; quit Terminal or stop debug dev '
+                                   'before rebuilding. No running process was terminated.')
+
+
 def assemble(repo, builds, destination):
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         raise RuntimeError('Development Build currently requires an Apple Silicon Mac')
@@ -636,6 +655,13 @@ def assemble(repo, builds, destination):
         raise RuntimeError('Development app must be under sibling Builds/Xcode/Products')
     if destination.name != APP.name:
         raise RuntimeError(f'Unexpected development app name: {destination}')
+    from webapp.runtime.CinterForgeCardService import developer_stage_lock
+    with developer_stage_lock(builds, exclusive=True):
+        require_stopped_developer_runtime()
+        return _assemble_stopped(repo, builds, destination)
+
+
+def _assemble_stopped(repo, builds, destination):
     workspace = repo.parent
     require_dev_prerequisites(repo, builds, allow_install=False)
     from host import HOST_RELEASE
@@ -914,6 +940,11 @@ def command(repo, builds, argv):
     if platform.system() != 'Darwin':
         raise RuntimeError('Development application Build/Run/Debug requires macOS')
     if argv[0] == 'build':
+        # Do not spend minutes building only to discover the previous process
+        # is still importing from the staged interpreter.
+        from webapp.runtime.CinterForgeCardService import developer_stage_lock
+        with developer_stage_lock(builds, exclusive=True):
+            require_stopped_developer_runtime()
         require_dev_prerequisites(repo, builds, allow_install=True)
         from webapp.runtime.CinterForgePaths import application_root
         python, build_env = managed_build_environment(application_root(), os.environ)

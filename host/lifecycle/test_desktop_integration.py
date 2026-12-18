@@ -652,7 +652,7 @@ def test_packaged_card_service_registry_does_not_require_source_checkout(tmp_pat
     (site / 'index.html').write_text('<html></html>')
     observed = []
 
-    def check_launch(self, command, *, cwd, env, startup_timeout, log=None):
+    def check_launch(self, command, *, cwd, env, startup_timeout, log=None, pass_fds=()):
         result = subprocess.run([sys.executable, '-I', '-B', '-c',
             'import sys, json; sys.path.insert(0, sys.argv[1]); '
             'from cf.io import CinterIO as paths; '
@@ -2376,7 +2376,7 @@ def test_dev_mac_tools_manifest_and_executables(tmp_path, monkeypatch, manifest)
     binary.mkdir(parents=True)
     tools = {'cmake': 'cmake', 'ninja': 'ninja', 'python': 'python3', 'node': 'node',
              'colima': 'colima', 'docker': 'docker', 'buildx': 'docker-buildx'}
-    for name in tools.values():
+    for name in (*tools.values(), 'npm', 'npx'):
         exe = binary / name
         exe.write_text('#!/bin/sh\necho fixture-version\n')
         exe.chmod(0o755)
@@ -3258,3 +3258,146 @@ def test_numeric_terminal_http_bind_never_calls_dns(monkeypatch):
     with NumericHTTPServer(('127.0.0.1', 0), http.server.BaseHTTPRequestHandler) as server:
         assert server.server_name == '127.0.0.1'
         assert server.server_port == server.socket.getsockname()[1]
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX developer runtime lock')
+def test_dev_card_service_child_excludes_stage_replacement(tmp_path):
+    import sys
+    from webapp.runtime.CinterForgeCardService import developer_stage_lock
+    builds = tmp_path / 'Builds'
+    with developer_stage_lock(builds, exclusive=False) as descriptor:
+        process = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],
+                                   stdin=subprocess.PIPE, pass_fds=(descriptor,))
+    try:
+        # The parent already closed the descriptor. The child still owns it.
+        with pytest.raises(RuntimeError, match='Quit CinterForge Terminal'):
+            with developer_stage_lock(builds, exclusive=True):
+                pytest.fail('live child allowed stage replacement')
+    finally:
+        process.stdin.close()
+        process.wait(timeout=5)
+    with developer_stage_lock(builds, exclusive=True):
+        with pytest.raises(RuntimeError, match='runtime is being built'):
+            with developer_stage_lock(builds, exclusive=False):
+                pytest.fail('build allowed a new runtime')
+    with developer_stage_lock(builds, exclusive=False):
+        pass
+
+
+def test_dev_runtime_guard_detects_legacy_listener(monkeypatch):
+    from host.lifecycle import development as dev
+    class Listener:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def settimeout(self, timeout): pass
+        def connect_ex(self, address): return 0 if address[1] == 20380 else 61
+    monkeypatch.setattr(dev.socket, 'socket', lambda *args: Listener())
+    with pytest.raises(RuntimeError, match='Runtime port 20380 is active'):
+        dev.require_stopped_developer_runtime()
+
+
+def test_card_service_stage_replaces_verified_tree_by_rename(tmp_path, monkeypatch):
+    from host.lifecycle import development as dev
+    builds = tmp_path / 'Builds'
+    archive = builds / 'Applications/CinterForgeServer/Staged/0.1.0/Environments/mac/arm64/CinterEnv.zip'
+    archive.parent.mkdir(parents=True)
+    member = 'python/bin/python'
+    payload = b'new verified interpreter'
+    with zipfile.ZipFile(archive, 'w') as output:
+        info = zipfile.ZipInfo(member)
+        info.external_attr = 0o100755 << 16
+        output.writestr(info, payload)
+        output.writestr('manifest.json', json.dumps({
+            'schema': 'cinterforge.python-environment.candidate.v1', 'version': '0.1.0',
+            'profile': 'CinterEnv', 'inputs': {'platform': 'mac', 'arch': 'arm64'},
+            'files': {member: {'sha256': hashlib.sha256(payload).hexdigest(),
+                               'size': len(payload), 'mode': 0o755}}}))
+    destination = builds / dev.DEV / 'CardService'
+    (destination / 'python/bin').mkdir(parents=True)
+    (destination / member).write_bytes(b'old interpreter')
+    def app(source, output):
+        output.mkdir(); (output / 'CinterCore.py').write_text('new application')
+    def catalog(source, output, **kwargs):
+        output.mkdir(); (output / 'catalog.json').write_text('{}')
+    monkeypatch.setattr(STAGE, 'stage_card_application', app)
+    monkeypatch.setattr(STAGE, 'stage_card_catalog', catalog)
+    real_rmtree = dev.shutil.rmtree
+    def guarded_rmtree(path, *args, **kwargs):
+        assert Path(path) != destination, 'live tree must never be deleted in place'
+        return real_rmtree(path, *args, **kwargs)
+    monkeypatch.setattr(dev.shutil, 'rmtree', guarded_rmtree)
+    STAGE.stage_card_service(builds, 'mac', 'arm64', destination)
+    assert (destination / member).read_bytes() == payload
+    assert (destination / 'Application/CinterCore.py').read_text() == 'new application'
+    assert not list((builds / 'Intermediates/CinterForgeTerminal/CardServiceTransactions').iterdir())
+
+
+def test_managed_node_archive_launchers_repair_and_verify(tmp_path, monkeypatch):
+    """Reproduce the old flattened ZIP with real Node and relative JS imports."""
+    from webapp.runtime.CinterForgeNodeTools import (NAMES, MEMBER_PREFIX, cli_relative,
+        launcher_bytes, packaged_launchers, repair_flattened_launchers, verified_derived_launcher)
+    from host.lifecycle.universal_package import _files_under, _release_file_mode
+    import hashlib
+    import shutil
+    import subprocess
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('requires a real Node executable')
+    native = tmp_path / 'Application Support/CinterForge'
+    prefix = native / 'Toolchains/mac/env'
+    binary = prefix / 'bin'
+    binary.mkdir(parents=True)
+    shutil.copy2(node, binary / 'node')
+    lib = prefix / 'lib/node_modules/npm/lib'
+    lib.mkdir(parents=True)
+    (lib / 'cli.js').write_text("module.exports = () => console.log('fixture ' + process.argv.slice(2).join(' '));\n")
+    for name in NAMES:
+        cli = prefix / cli_relative(name)
+        cli.parent.mkdir(parents=True, exist_ok=True)
+        cli.write_text("#!/usr/bin/env node\nrequire('../lib/cli.js')();\n")
+        cli.chmod(0o755)
+        (binary / name).symlink_to('../' + cli_relative(name))
+    assets = _files_under(prefix, MEMBER_PREFIX.rstrip('/'))
+    overrides = packaged_launchers(prefix)
+    assert set(overrides) == {MEMBER_PREFIX + 'bin/' + n for n in NAMES}
+    assert all(_release_file_mode(k, v) == 0o755 for k, v in overrides.items())
+    # Legacy archive flattened the upstream link into a regular executable.
+    files = {k: hashlib.sha256(v.read_bytes()).hexdigest() for k, v in assets.items()}
+    for name in NAMES:
+        alias = binary / name
+        alias.unlink()
+        shutil.copy2(prefix / cli_relative(name), alias)
+    env = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ.get('PATH', ''))
+    failed = subprocess.run([str(binary / 'npm'), '--version'], env=env, capture_output=True, text=True)
+    assert failed.returncode and "Cannot find module '../lib/cli.js'" in failed.stderr
+    repair_flattened_launchers(prefix, files)
+    for name in NAMES:
+        alias = binary / name
+        assert not alias.is_symlink() and alias.read_bytes() == launcher_bytes(name)
+        assert subprocess.check_output([str(alias), '--version', 'two words'], env=env, text=True).strip() == 'fixture --version two words'
+        assert verified_derived_launcher(prefix, MEMBER_PREFIX + 'bin/' + name, files)
+    old_stat = (binary / 'npm').stat().st_mtime_ns
+    repair_flattened_launchers(prefix, files)
+    assert (binary / 'npm').stat().st_mtime_ns == old_stat
+    # The archive receipt is still the original hash, not an invented hash.
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime import CinterForgeDevTools as sdk
+    monkeypatch.setattr(sdk, 'application_root', lambda: native)
+    builds = tmp_path / 'Builds'
+    assert sdk._verify_installed_members(builds, builds / 'dummy', {'files': files})
+    (prefix / cli_relative('npm')).write_text('tampered')
+    assert not sdk._verify_installed_members(builds, builds / 'dummy', {'files': files})
+
+
+def test_managed_node_repair_refuses_unverified_legacy_launcher(tmp_path):
+    from webapp.runtime.CinterForgeNodeTools import cli_relative, repair_flattened_launchers
+    prefix = tmp_path / 'env'
+    alias = prefix / 'bin/npm'
+    alias.parent.mkdir(parents=True)
+    cli = prefix / cli_relative('npm')
+    cli.parent.mkdir(parents=True)
+    cli.write_text('#!/usr/bin/env node\nrequire("../lib/cli.js")()\n')
+    alias.write_bytes(cli.read_bytes())
+    with pytest.raises(RuntimeError, match='does not match archive receipt'):
+        repair_flattened_launchers(prefix, {})
+    assert alias.read_bytes() == cli.read_bytes()

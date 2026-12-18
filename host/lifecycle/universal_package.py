@@ -910,6 +910,10 @@ def _devtools_assets(builds: Path) -> dict[str, Path | bytes]:
         omit = frozenset({'mamba-cache'}) if rel == 'Toolchains/mac' else frozenset()
         assets.update(_files_under(application_root() / rel, 'DevTools/Builds/' + rel,
                                    exclude_top_level=omit))
+    # npm/npx are package-relative scripts, unlike native binary aliases.
+    # ZIPs stay symlink-free, but these two entrypoints must retain semantics.
+    from webapp.runtime.CinterForgeNodeTools import packaged_launchers
+    assets.update(packaged_launchers(application_root() / 'Toolchains/mac/env'))
     # The optional classic Mac compiler is a real offline OCI image, not a
     # Docker daemon cache. Verify the exact sealed member set before making it
     # part of the unified SDK and publishing its large archive.
@@ -1000,7 +1004,9 @@ def _release_file_mode(name: str, value: Path | bytes) -> int:
     python_entrypoint = ('Python' in parts and 'Environments' in parts and
                          'bin' in parts and parts[-1] in
                          ('python', 'python3', 'python3.11', 'python3.12', 'python3.13'))
-    return 0o755 if source_executable or launcher or python_entrypoint else 0o644
+    node_launcher = name in ('DevTools/Builds/Toolchains/mac/env/bin/npm',
+                             'DevTools/Builds/Toolchains/mac/env/bin/npx')
+    return 0o755 if source_executable or launcher or python_entrypoint or node_launcher else 0o644
 
 
 def _signed_mac_zip_assets(source: dict[str, Path | bytes], staging: Path,

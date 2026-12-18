@@ -303,6 +303,7 @@ def ensure_macos_tools(builds: Path) -> dict[str, str]:
     from host.devtools.assimp_library import assimp_ready, prebuilt_assimp
     expected = {'cmake': prefix / 'bin/cmake', 'ninja': prefix / 'bin/ninja',
                 'python': prefix / 'bin/python3', 'node': prefix / 'bin/node',
+                'npm': prefix / 'bin/npm', 'npx': prefix / 'bin/npx',
                 'go': prefix / 'bin/go',
                 'pkg-config': prefix / 'bin/pkg-config',
                 'colima': prefix / 'bin/colima', 'docker': prefix / 'bin/docker',
@@ -324,13 +325,16 @@ def ensure_macos_tools(builds: Path) -> dict[str, str]:
         _run([str(mamba), *command, '--channel', 'conda-forge', *PACKAGES],
              env=dict(os.environ, MAMBA_ROOT_PREFIX=str(tools / 'mamba-cache')))
     _quote_pkg_config_wrapper(prefix)
+    from webapp.runtime.CinterForgeNodeTools import repair_flattened_launchers
+    repair_flattened_launchers(prefix)
+    probe_env = dict(os.environ, PATH=str(prefix / 'bin') + os.pathsep + os.environ.get('PATH', ''))
     for name, path in expected.items():
         if not path.is_file():
             raise RuntimeError(f'Clean-Mac tool provisioning incomplete: {name} absent at {path}')
         # Go and Docker Buildx use the `version` subcommand, not `--version`.
         _run([str(path), 'version' if name in ('go', 'buildx') else
               '-version' if name in ('ffmpeg', 'ffprobe', 'magick') else
-              '--help' if name in ('msiinfo', 'msiextract') else '--version'])
+              '--help' if name in ('msiinfo', 'msiextract') else '--version'], env=probe_env)
     _run([str(expected['pkg-config']), '--modversion', 'cairo'])
     if not any((prefix / 'bin' / name).is_file() for name in ('7zz', '7z')):
         # Some 7zip builds use 7zz and others use 7z. Both can expand CAB.

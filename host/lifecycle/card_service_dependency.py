@@ -10,7 +10,6 @@ import json
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
-import tempfile
 import zipfile
 
 
@@ -126,9 +125,9 @@ def stage_card_service(builds: Path, target: str, arch: str, destination: Path, 
     source = Path(__file__).resolve().parents[3] / 'CinterForgeServer'
     if not (source / 'CinterCore.py').is_file():
         raise FileNotFoundError(f'Missing Server application source: {source}')
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='card-service-', dir=destination.parent) as temporary:
-        stage = Path(temporary) / 'CardService'
+    from host.lifecycle.development import replace_tree
+
+    def populate(stage):
         stage.mkdir()
         with zipfile.ZipFile(archive_path) as archive:
             manifest = json.loads(archive.read('manifest.json'))
@@ -172,9 +171,9 @@ def stage_card_service(builds: Path, target: str, arch: str, destination: Path, 
             'interpreter': 'CardService/' + entrypoint,
             'entrypoint': 'CardService/Application/CinterCore.py',
         }, indent=2) + '\n', encoding='utf-8')
-        if destination.is_symlink():
-            raise RuntimeError(f'Unsafe Card service stage destination: {destination}')
-        if destination.exists():
-            shutil.rmtree(destination)
-        stage.rename(destination)
+    # The old live path is never recursively deleted. Commit the verified
+    # candidate by rename, then remove the detached previous tree. A failed
+    # candidate or rename leaves the previous service intact.
+    replace_tree(destination, populate,
+                 scratch=builds / 'Intermediates/CinterForgeTerminal/CardServiceTransactions')
     return destination

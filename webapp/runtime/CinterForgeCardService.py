@@ -18,10 +18,28 @@ import sys
 import threading
 
 
+@contextmanager
+def developer_stage_lock(builds: Path, *, exclusive: bool):
+    """Serialize developer CardService use and replacement; never unlink the lock."""
+    import fcntl
+    path = builds / 'Intermediates/CinterForgeTerminal/Dev/runtime-stage.lock'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('a+b') as stream:
+        try:
+            fcntl.flock(stream.fileno(), (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            message = ('Quit CinterForge Terminal and stop debug dev before rebuilding its runtime'
+                       if exclusive else 'Development runtime is being built; launch Terminal after Build completes')
+            raise RuntimeError(message + f' ({path})') from error
+        # Close only, never explicitly unlock: the Card service child may
+        # inherit this open file description and must retain its lifetime lock.
+        yield stream.fileno()
+
+
 class CinterForgeCardService:
     PORT = 20380
 
-    def __init__(self, command, *, cwd, env, port=PORT, startup_timeout=60, log=None):
+    def __init__(self, command, *, cwd, env, port=PORT, startup_timeout=60, log=None, pass_fds=()):
         self._token = secrets.token_urlsafe(36)
         self.origin = f'http://127.0.0.1:{port}/'
         self._port = port
@@ -29,10 +47,11 @@ class CinterForgeCardService:
         self._lock = threading.Lock()
         self._log = log
         self._startup_output = deque(maxlen=12)
+        inherited = {'pass_fds': pass_fds} if pass_fds else {}
         self._process = subprocess.Popen(
             command, cwd=cwd, env=env, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            encoding='utf-8', errors='replace', bufsize=1,
+            encoding='utf-8', errors='replace', bufsize=1, **inherited,
         )
         self._reader = threading.Thread(target=self._read_output,
                                         name='cinter-card-service-output', daemon=True)
@@ -96,9 +115,13 @@ class CinterForgeCardService:
         env['CINTERFORGE_DESKTOP_SITE_ROOT'] = str(site)
         env['CINTERFORGE_DESKTOP_CATALOG_ROOT'] = str(script.parent.parent / 'Catalog')
         env['CINTERFORGE_DESKTOP_USER_DATA_ROOT'] = str(user_root)
-        return cls([str(python), '-u', str(script), '--native-session',
-                    '--http_server', str(cls.PORT)], cwd=storage, env=env,
-                   startup_timeout=900, log=log)
+        command = [str(python), '-u', str(script), '--native-session',
+                   '--http_server', str(cls.PORT)]
+        if os.name != 'nt' and env['CINTERFORGE_BUILD_MODE'] == 'Debug':
+            with developer_stage_lock(storage, exclusive=False) as descriptor:
+                return cls(command, cwd=storage, env=env, startup_timeout=900,
+                           log=log, pass_fds=(descriptor,))
+        return cls(command, cwd=storage, env=env, startup_timeout=900, log=log)
 
     def _startup_diagnostics(self):
         lines = list(self._startup_output)
