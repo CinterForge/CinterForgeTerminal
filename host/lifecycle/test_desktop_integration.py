@@ -2254,10 +2254,80 @@ def test_dev_commands_delegate_without_publication(tmp_path, monkeypatch, operat
     assert observed == expected
 
 
+
+@pytest.mark.parametrize('operation', ['all', 'build'])
+def test_dev_webview_provisioned_before_native_build(tmp_path, monkeypatch, operation):
+    import io
+    import sys
+    import tarfile
+    from host.lifecycle import development as dev, webview, craftmaster_dependency
+    from webapp.runtime import CinterForgeCardService
+    from contextlib import nullcontext
+    builds = tmp_path / 'Builds'
+    builds.mkdir()
+    native = tmp_path / 'Native'
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(native))
+    repo = tmp_path / 'CinterForgeTerminal'
+    for name in dev.REQUIRED:
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(dev.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(dev.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(dev, 'mac_devtools_ready', lambda *args: True)
+    monkeypatch.setattr(dev, 'mac_vm_tools_ready', lambda *args: True)
+    monkeypatch.setattr(dev, 'require_dev_java_consent', lambda *args, **kwargs: None)
+    monkeypatch.setattr(dev, 'managed_build_environment', lambda *args: (Path(sys.executable), dict(os.environ)))
+    monkeypatch.setattr(CinterForgeCardService, 'developer_stage_lock', lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr(dev, 'require_stopped_developer_runtime', lambda: None)
+    monkeypatch.setattr(dev, 'stage_development_app', lambda *args: None)
+    monkeypatch.setattr(craftmaster_dependency, 'refresh_craftmaster_java', lambda *args: None)
+    cache = builds / 'Intermediates/CinterForgeTerminal/WebView' / f'webview-{webview.TAG}.tar.gz'
+    cache.parent.mkdir(parents=True)
+    with tarfile.open(cache, 'w:gz') as archive:
+        data = b'add_library(webview_core INTERFACE)\n'
+        member = tarfile.TarInfo(f'webview-{webview.TAG}/CMakeLists.txt')
+        member.size = len(data)
+        archive.addfile(member, io.BytesIO(data))
+    source = native / 'Toolchains/WebView' / webview.TAG / 'source'
+    calls = []
+    def run(cwd, *args, **kwargs):
+        if '-c' in args:
+            calls.append('setup-webview')
+            # Execute the same owner operation as the subprocess, using a real cached archive.
+            assert 'repair=True' in args[args.index('-c') + 1]
+            assert kwargs['env']['CINTERFORGE_ROOT'] == str(native)
+            webview.provision(builds, repair=True)
+        else:
+            calls.append(str(args[0]))
+            assert webview.provision(builds) == source
+            if str(args[0]) == '/usr/bin/xcodebuild':
+                executable = builds / dev.APP / 'Contents/MacOS/CinterForgeTerminal'
+                executable.parent.mkdir(parents=True, exist_ok=True)
+                executable.write_bytes(b'test')
+    monkeypatch.setattr(dev, 'run', run)
+    with pytest.raises(webview.SourceStageUnavailable, match='build dev'):
+        dev.require_dev_prerequisites(repo, builds, allow_install=False)
+    assert not source.exists() and not calls
+    assert dev.command(repo, builds, [operation, 'dev']) == 0
+    assert calls[0] == 'setup-webview' and calls.count('setup-webview') == 1
+    receipt = source / 'manifest.json'
+    original = receipt.read_bytes(), receipt.stat().st_mtime_ns
+    assert dev.require_dev_prerequisites(repo, builds, allow_install=False) == source
+    assert dev.command(repo, builds, [operation, 'dev']) == 0
+    assert calls.count('setup-webview') == 1
+    assert (receipt.read_bytes(), receipt.stat().st_mtime_ns) == original
+    (source / 'CMakeLists.txt').write_text('damaged')
+    with pytest.raises(webview.SourceStageUnavailable):
+        dev.require_dev_prerequisites(repo, builds, allow_install=False)
+    assert dev.command(repo, builds, [operation, 'dev']) == 0
+    assert calls.count('setup-webview') == 2
+    assert receipt.read_bytes() == original[0]
+
+
 @pytest.mark.parametrize('scenario', ['ready', 'approved', 'declined', 'noninteractive', 'xcode', 'broken'])
 def test_dev_prerequisite_install_before_build(tmp_path, monkeypatch, scenario):
     from host.lifecycle import development as dev
     monkeypatch.setattr(dev, 'require_dev_java_consent', lambda *args, **kwargs: None)
+    monkeypatch.setattr(dev, 'require_dev_webview', lambda *args, **kwargs: None)
     repo = tmp_path / 'CinterForgeTerminal'
     builds = tmp_path / 'Builds'
     for name in dev.REQUIRED:
@@ -2295,6 +2365,7 @@ def test_dev_prerequisite_install_before_build(tmp_path, monkeypatch, scenario):
 def test_dev_vm_prerequisite_independent_install(tmp_path, monkeypatch, scenario):
     from host.lifecycle import development as dev
     monkeypatch.setattr(dev, 'require_dev_java_consent', lambda *args, **kwargs: None)
+    monkeypatch.setattr(dev, 'require_dev_webview', lambda *args, **kwargs: None)
     repo = tmp_path / 'CinterForgeTerminal'
     builds = tmp_path / 'Builds'
     for name in dev.REQUIRED:
@@ -2330,6 +2401,7 @@ def test_dev_vm_prerequisite_independent_install(tmp_path, monkeypatch, scenario
 @pytest.mark.parametrize('scenario', ['accept', 'decline', 'noninteractive', 'xcode'])
 def test_dev_java_consent_owner_receipt_before_xcode(tmp_path, monkeypatch, scenario):
     from host.lifecycle import development as dev, craftmaster_dependency as cmdep
+    monkeypatch.setattr(dev, 'require_dev_webview', lambda *args, **kwargs: None)
     source = REPO.parent / 'cinterforge-craftmaster'
     if not (source / 'lifecycle/minecraft_data.py').is_file():
         pytest.skip('CraftMaster sibling checkout required for owner consent integration')

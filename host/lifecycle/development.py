@@ -238,8 +238,33 @@ def require_dev_java_consent(builds, *, allow_prompt):
     report('Minecraft Java EULA: accepted (CraftMaster installation receipt)')
 
 
+def require_dev_webview(repo, builds, *, allow_install):
+    """Provision the existing pinned native source before entering Xcode.
+
+    This is a scoped Setup operation, not a release or foreign-platform build.
+    Reuse the owner's exact source receipt; use the managed CA environment for
+    acquisition. Xcode itself never repairs or downloads this dependency.
+    """
+    from host.lifecycle import webview
+    from webapp.runtime.CinterForgePaths import application_root
+    try:
+        source = webview.provision(builds)
+    except webview.SourceStageUnavailable:
+        if not allow_install:
+            raise
+        python, env = managed_build_environment(application_root(), os.environ)
+        env['CINTERFORGE_ROOT'] = str(application_root())
+        report(f'WebView {webview.TAG}: provisioning required native source')
+        run(repo, python, '-B', '-c',
+            'from pathlib import Path; import sys; from host.lifecycle.webview import provision; '
+            'provision(Path(sys.argv[1]), repair=True)', builds, env=env)
+        source = webview.provision(builds)
+    report(f'WebView {webview.TAG}: ready ({source})')
+    return source
+
+
 def require_dev_prerequisites(repo, builds, *, allow_install):
-    """Only the interactive CLI may offer installation; Xcode is check-only."""
+    """CLI provisions scoped inputs; direct Xcode is check-only."""
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         raise RuntimeError('Development Build currently requires an Apple Silicon Mac')
     require_checkouts(repo.parent)
@@ -262,6 +287,9 @@ def require_dev_prerequisites(repo, builds, *, allow_install):
             raise RuntimeError(f'{label} installation did not provide a usable toolchain')
         report(f'{label}: installed and verified')
     require_dev_java_consent(builds, allow_prompt=allow_install)
+    if allow_install:
+        builds.mkdir(parents=True, exist_ok=True)
+    return require_dev_webview(repo, builds, allow_install=allow_install)
 
 
 def write_json(path, value):
@@ -718,7 +746,7 @@ def assemble(repo, builds, destination):
 
 def _assemble_stopped(repo, builds, destination):
     workspace = repo.parent
-    require_dev_prerequisites(repo, builds, allow_install=False)
+    webview_source = require_dev_prerequisites(repo, builds, allow_install=False)
     from host import HOST_RELEASE
     from webapp.runtime.CinterForgePaths import application_root, projects_root
     from host.lifecycle import assets_dependency as assets
@@ -943,7 +971,8 @@ def _assemble_stopped(repo, builds, destination):
                       host_build / 'cinter-zeroconf-smoke']
     # CMake's application output is configured to the existing root directory.
     native_inputs = [repo / 'app/src', repo / 'app/include', repo / 'CMakeLists.txt',
-                     repo / 'host/python/manager.py', repo / 'host/lifecycle/webview.py']
+                     repo / 'host/python/manager.py', repo / 'host/lifecycle/webview.py',
+                     webview_source / 'manifest.json']
     state.phase('Terminal native', native_inputs, native_outputs,
                 lambda: owner(repo, 'host', 'build', '--application-shell'))
     # Asset engine can change without recompiling native C++.

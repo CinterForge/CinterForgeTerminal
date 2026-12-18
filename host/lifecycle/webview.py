@@ -41,6 +41,10 @@ URL = f'https://github.com/webview/webview/archive/refs/tags/{TAG}.tar.gz'
 SCHEMA = 'cinterforge.terminal.webview-source.v1'
 
 
+class SourceStageUnavailable(RuntimeError):
+    """The pinned source is missing or no longer matches its Setup receipt."""
+
+
 def _sha(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
@@ -148,7 +152,8 @@ def provision(builds: Path, *, repair: bool = False) -> Path:
     elif output.exists():
         raise RuntimeError('WebView source path is not a directory: ' + str(output))
     if not repair:
-        raise RuntimeError('WebView source missing or changed; run ./Cinter setup all: ' + str(output))
+        raise SourceStageUnavailable('WebView source missing or changed; run ./Cinter build dev '
+                                     'for local Mac development, or ./Cinter setup all for release: ' + str(output))
 
     expected = (original.get('archive_sha256') if isinstance(original, dict) and
                 original.get('schema') == SCHEMA and original.get('tag') == TAG and
