@@ -384,6 +384,25 @@ class Receipts:
         return True
 
 
+def plugins_setup_mismatches(report_path):
+    """Never adopt a partial or host-only Plugins Setup receipt."""
+    expected = ('database-dependencies', 'assistant-source', 'template-source',
+                'acquisition', 'assistant-rags', 'topic-rags', 'card-model')
+    try:
+        result = json.loads(Path(report_path).read_text(encoding='utf-8'))
+        tasks = result['completed']
+        if (result['schema'] == 'cinterforge.plugins.owner-cutover.v1'
+                and result['phase'] == 'setup' and result['ok'] is True
+                and not result['remaining']
+                and tuple(task['name'] for task in tasks) == expected
+                and all(task['returncode'] == 0 for task in tasks)
+                and [task['runtime'] for task in tasks] == ['host'] + ['Server CinterEnv'] * 5 + ['host']):
+            return []
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return [str(report_path) + ' (incomplete or obsolete producer environment policy)']
+
+
 def replace_tree(destination, populate, *, scratch=None):
     """Verify a candidate before replacing a tree; retain a failed rollback.
 
@@ -796,19 +815,24 @@ def _assemble_stopped(repo, builds, destination):
     # Plugins owns prepared databases, RAGs and Cards. Setup is scoped to missing
     # prerequisites or changed Setup recipes; ordinary code edits do not acquire.
     setup_inputs = [plugins / 'pipeline/setup', plugins / 'RAG',
+                    plugins / 'pipeline/production.py', plugins / 'lifecycle.py', cinter,
                     plugins / 'pipeline/build/models/input', converter / 'build.py',
                     converter / 'build/databases', builds / 'Templates/RAG']
-    setup_outputs = [builds / 'Intermediates/Plugins/source_index.json',
+    setup_report = builds / 'Intermediates/Plugins/OwnerCutover/setup.json'
+    setup_outputs = [setup_report, builds / 'Intermediates/Plugins/source_index.json',
                      builds / 'Packs/Built/Catalog', builds / 'Intermediates/RAG']
     # Existing producer input inventory is acceptable on first dev invocation.
     if not (builds / 'Databases').is_dir():
         state.phases.pop('Plugins Setup', None)
-    if 'Plugins Setup' not in state.phases and (builds / 'Databases').is_dir() and state.fingerprint(setup_outputs, required=True) is not None:
+    if ('Plugins Setup' not in state.phases and (builds / 'Databases').is_dir()
+            and not plugins_setup_mismatches(setup_report)
+            and state.fingerprint(setup_outputs, required=True) is not None):
         state.phases['Plugins Setup'] = {'source': state.fingerprint(setup_inputs),
                                        'output': state.fingerprint(setup_outputs, required=True)}
         state.save()
     state.phase('Plugins Setup', setup_inputs, setup_outputs,
-                lambda: owner(plugins, 'setup', 'plugins'))
+                lambda: owner(plugins, 'setup', 'plugins'),
+                verify=lambda: plugins_setup_mismatches(setup_report))
     local_manifest = dev / 'plugins_local.json'
     pack_stage = builds / 'Packs/Staged'
     approved = builds / 'Intermediates/Plugins/FAQ/Approved'

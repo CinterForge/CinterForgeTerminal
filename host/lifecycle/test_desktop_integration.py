@@ -2519,6 +2519,27 @@ def test_dev_receipts_detect_uncommitted_edit_deletion_and_output_damage(tmp_pat
     assert len(calls) == 6
 
 
+def test_dev_plugins_setup_rejects_incomplete_and_host_only_receipts(tmp_path):
+    from host.lifecycle import development as dev
+    report = tmp_path / 'setup.json'
+    names = ['database-dependencies', 'assistant-source', 'template-source', 'acquisition',
+             'assistant-rags', 'topic-rags', 'card-model']
+    doc = {'schema': 'cinterforge.plugins.owner-cutover.v1', 'phase': 'setup', 'ok': True,
+           'remaining': [], 'completed': [{'name': name, 'returncode': 0, 'runtime': 'host'} for name in names]}
+    assert dev.plugins_setup_mismatches(report)
+    report.write_text(json.dumps(doc))
+    assert dev.plugins_setup_mismatches(report)
+    for task in doc['completed'][1:-1]:
+        task['runtime'] = 'Server CinterEnv'
+    report.write_text(json.dumps(doc))
+    assert not dev.plugins_setup_mismatches(report)
+    doc['ok'] = False
+    doc['completed'] = doc['completed'][:2]
+    doc['remaining'] = names[2:]
+    report.write_text(json.dumps(doc))
+    assert dev.plugins_setup_mismatches(report)
+
+
 def test_dev_pull_skips_dirty_and_fast_forwards_clean_checkout(tmp_path, monkeypatch):
     from host.lifecycle import development as dev
     def git(cwd, *args):
