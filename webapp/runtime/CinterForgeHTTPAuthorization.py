@@ -201,7 +201,7 @@ class CinterForgeHTTPAuthorization:
                 "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'" + script_eval + "; "
                 "worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
                 "img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob: data:; "
-                "connect-src 'self' data: blob: ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330 https://candlewood.ucreg.io https://cinterforge.ucreg.io; "
+                "connect-src 'self' data: blob: ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330 https://candlewood.ucreg.io https://cinterforge.ucreg.io https://ucreg.io; "
                 "object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
         else:
             self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; " + images + "connect-src 'self' ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330; object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))

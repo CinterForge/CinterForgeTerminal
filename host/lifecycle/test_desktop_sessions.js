@@ -31,7 +31,7 @@ const path = require("node:path");
         { window, document: { getElementById: () => surface, activeElement: null } });
     const adapter = window.CinterForgeDesktop;
     adapter.synchronize();
-    for (const name of ["Publish", "Convert", "Voxel", "Publisher", "Converter", "Collection", "Forge", "Cinter"])
+    for (const name of ["Publish", "Convert", "Voxel", "Publisher", "Converter", "Collection", "Forge", "Cinter", "Universe"])
         assert.equal(adapter.isNativeWorkspace(name), false, name + " belongs to WebApp");
     assert.equal(adapter.isNativeWorkspace("Terminal"), true);
     assert.equal(adapter.isNativeWorkspace("Code"), true);
@@ -113,12 +113,43 @@ const path = require("node:path");
     assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === "Identifire")), false);
     app.gDesktopDevelopmentAccess = true;
     app.gDesktopFullAccess = true;
-    for (const name of ["Terminal", "Collection", "Cinter", "Forge", "Code", "Publish", "Convert", "Voxel"]) {
+    for (const name of ["Terminal", "Collection", "Cinter", "Forge", "Universe", "Code", "Publish", "Convert", "Voxel"]) {
         assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === name)), true, name);
     }
-    for (const name of ["Plugin", "Mosaic", "Identifire", "Brewery", "Research", "Universe", "Lobby", "DS", "ViewAR", "Template", "Help"]) {
+    for (const name of ["Plugin", "Mosaic", "Identifire", "Brewery", "Research", "Lobby", "DS", "ViewAR", "Template", "Help"]) {
         assert.equal(app.IsWorkspaceAvailable(registry.workspaces.find(entry => entry.name === name)), false, name);
     }
+    const universe = registry.workspaces.find(entry => entry.name === "Universe");
+    assert.equal(universe.sharedWorkspace, true);
+    const webSource = fs.readFileSync(webapp, "utf8");
+    assert.match(webSource, /const registry = "https:\/\/ucreg\.io\/registry\/"/);
+    assert.match(webSource, /const sharedWorkspace = !nativeWorkspace && entry && entry\.sharedWorkspace;/);
+    const publish = registry.workspaces.find(entry => entry.name === "Publish");
+    assert.equal(publish.tools[0].route, "/craftmaster-admin/");
+    assert.equal(publish.tools[0].nativeOnly, true);
+    assert.equal(publish.tools[1].hostedOnly, true);
+    // Exercise the shared render path itself, including both host policies.
+    function element(tag) {
+        return {tag, children: [], attrs: {}, setAttribute(k,v) {this.attrs[k]=v;},
+            appendChild(child) {this.children.push(child);}, append(...children) {this.children.push(...children);},
+            replaceChildren(...children) {this.children=children;}, addEventListener() {}};
+    }
+    const container = element("workspace");
+    context.document = {getElementById: () => container, createElement: element,
+        documentElement: {dataset: {cinterBrowserDebug: "true"}}};
+    context.window.location.href = "http://127.0.0.1:20300/";
+    context.window.location.hostname = "127.0.0.1";
+    context.URL = URL;
+    app.HasAnyRegistryCardsLoaded = () => {throw new Error("Universe must not read local Registry");};
+    for (const native of [true, false]) {
+        context.window.CINTERFORGE_DESKTOP_HOST = native;
+        app.RenderSharedWorkspace(universe, 1);
+        assert.equal(container.children[0].children[1].children[0].src, "https://ucreg.io/registry/");
+        app.RenderSharedWorkspace(publish, 2);
+        assert.equal(container.children[0].children[1].children[0].src,
+            native ? "http://127.0.0.1:20300/craftmaster-admin/" : "https://candlewood.ucreg.io/atlas");
+    }
+    context.window.CINTERFORGE_DESKTOP_HOST = true;
     // The Steam transport requires the actual native reset handshake. A
     // Terminal page must neither send Steam messages nor wait on that bridge.
     const bridgeSource = fs.readFileSync(path.join(__dirname,

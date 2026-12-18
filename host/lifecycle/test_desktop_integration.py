@@ -2918,8 +2918,16 @@ def test_development_converter_real_owner_http(tmp_path, monkeypatch):
     (product / 'frontend/index.html').write_text('fixture')
     for name in ('ConverterLocalServer.py', 'ConverterAPI.py'):
         shutil.copy2(converter / name, product / name)
+    (product / 'api').mkdir()
+    for name in ('__init__.py', 'suite_formats.py'):
+        shutil.copy2(converter / 'api' / name, product / 'api' / name)
     executable = builds / 'CreativeSuite/Built/cfconverter/mac/2026/Output/Converter'
     executable.parent.mkdir(parents=True)
+    assimp = executable.parent / 'Engines/assimp'
+    assimp.parent.mkdir()
+    assimp.write_text('#!/bin/sh\ncase "$1" in\n listext) echo "*.obj;*.fbx";;\n listexport) echo obj;;\n exportinfo) printf "obj\\nWavefront OBJ\\nFile extension: obj\\n";;\n *) exit 1;;\nesac\n')
+    assimp.chmod(0o755)
+    monkeypatch.delenv('CFCONVERTER_ASSIMP', raising=False)
     executable.write_text('#!/bin/sh\necho \'{"formats":[],"counts":{},"errors":{}}\'\n')
     executable.chmod(0o755)
     owner = SimpleNamespace(builds=builds, browser_debug=True, server_port=20300,
@@ -2951,7 +2959,13 @@ def test_development_converter_real_owner_http(tmp_path, monkeypatch):
         assert caught.value.code == 403
         request.path = DESKTOP.CONVERTER_API + '/formats'
         assert DESKTOP.proxy_development_converter(request, 'GET')
-        assert request.response == (200, {'formats': [], 'counts': {}, 'errors': {}})
+        assert request.response[0] == 200
+        inventory = request.response[1]
+        assert inventory['counts']['Assimp'] == 2, inventory
+        assert not inventory['errors'], inventory
+        rows = {row['name']: row for row in inventory['formats']}
+        assert rows['OBJ']['read'] and rows['OBJ']['write']
+        assert rows['FBX']['read'] and not rows['FBX']['write']
         assert owner.converter_service is service
         assert DESKTOP.proxy_development_converter(request, 'POST') and request.response[0] == 403
         request.path = DESKTOP.CONVERTER_API + '/jobs'
