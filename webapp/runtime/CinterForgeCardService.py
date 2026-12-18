@@ -13,6 +13,8 @@ from http.client import HTTPConnection
 import os
 from pathlib import Path
 import secrets
+import select
+import time
 import subprocess
 import sys
 import threading
@@ -45,6 +47,7 @@ class CinterForgeCardService:
         self._port = port
         self._ready = Future()
         self._lock = threading.Lock()
+        self._init_http_pool()
         self._log = log
         self._startup_output = deque(maxlen=12)
         inherited = {'pass_fds': pass_fds} if pass_fds else {}
@@ -168,6 +171,18 @@ class CinterForgeCardService:
         if code is not None:
             raise RuntimeError(f'CinterCore exited unexpectedly (exit {code})')
 
+    def _init_http_pool(self):
+        self._http_slots = threading.BoundedSemaphore(8)
+        self._http_lock = threading.Lock()
+        self._http_idle = deque()
+        self._http_stopped = False
+
+    def _close_http_pool(self):
+        with self._http_lock:
+            self._http_stopped = True
+            while self._http_idle:
+                self._http_idle.pop()[0].close()
+
     def request(self, method, path, *, body=None, content_type=None, accept=None):
         """Private server-to-server transport; never accept browser authorization.
 
@@ -197,20 +212,48 @@ class CinterForgeCardService:
                 headers['Range'] = range_header
             if if_range is not None:
                 headers['If-Range'] = if_range
-        connection = HTTPConnection('127.0.0.1', self._port, timeout=timeout)
+        if not self._http_slots.acquire(timeout=timeout):
+            raise TimeoutError('Card service connection pool is busy')
+        connection = None
+        reusable = False
         try:
+            with self._http_lock:
+                if self._http_stopped:
+                    raise RuntimeError('Card service transport is stopping')
+                while self._http_idle:
+                    candidate, parked = self._http_idle.pop()
+                    # Discard an expired/closed idle socket before sending any
+                    # bytes. There is no retry of a failed request.
+                    if (candidate.sock is not None and time.monotonic() - parked < 15
+                            and not select.select([candidate.sock], [], [], 0)[0]):
+                        connection = candidate
+                        break
+                    candidate.close()
+                if connection is None:
+                    connection = HTTPConnection('127.0.0.1', self._port, timeout=timeout)
+            connection.timeout = timeout
+            if connection.sock is not None:
+                connection.sock.settimeout(timeout)
             connection.request(method, path, body=body, headers=headers)
             response = connection.getresponse()
             try:
                 yield response
+                reusable = response.isclosed() and not response.will_close and connection.sock is not None
             finally:
                 response.close()
         finally:
-            connection.close()
+            if connection is not None:
+                with self._http_lock:
+                    if reusable and not self._http_stopped:
+                        self._http_idle.append((connection, time.monotonic()))
+                    else:
+                        connection.close()
+            self._http_slots.release()
 
     def stop(self):
         """Close the owner pipe; reap only our child, reporting any shutdown failure."""
         with self._lock:
+            self._close_http_pool()
             if not self._process.stdin.closed:
                 try:
                     self._process.stdin.close()

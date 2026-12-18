@@ -457,6 +457,20 @@ const path = require("node:path");
     legacyViewer.RunPluginInitializeOnce=(name,plugin,callback)=>callback(plugin);
     assert.equal((await new Promise(resolve=>legacyViewer.EnsurePlugin('CONV-CINTER',resolve))).name,'CONV-CINTER');
     console.log('CONV SVG template reader and installed plugin loading passed');
+    // Use the real save implementation with a failed native XHR.
+    context.window.CINTERFORGE_DESKTOP_HOST = true;
+    context.window.location.origin = 'http://127.0.0.1:20300';
+    app.viewerServiceBase = 'http://wrong-origin.invalid';
+    context.Blob = Blob;
+    context.FormData = class {append() {}};
+    let savedRequest;
+    context.XMLHttpRequest = class {
+        open(method, url) {savedRequest = [method, url];}
+        send() {this.status = 0; this.responseText = ''; this.onerror({type:'error'});}
+    };
+    await assert.rejects(app.SaveCardWithMetadataAsync({__cinterforgePreparedSaveRequest:true, uci:'fixture', embed_template_bundle:false}, new Blob(['jpeg'],{type:'image/jpeg'})), /Card save network error: POST http:\/\/127\.0\.0\.1:20300\/card-service\/saveCard\?fixture/);
+    assert.deepEqual(savedRequest, ['POST','http://127.0.0.1:20300/card-service/saveCard?fixture']);
+    console.log('Native Card save reports actionable transport errors');
     console.log("Steam host handshake and Terminal/browser isolation passed");
     console.log("Desktop startup: actual HTTP error, no fallback or retry, strict Desktop response passed");
     console.log("Desktop session adapter: open/select/close, preserved session surface, entitlement gate passed");

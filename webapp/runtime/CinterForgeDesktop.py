@@ -615,7 +615,7 @@ def proxy_card_service(handler, method):
                         handler.close_connection = True
                         owner.log_event(f'Card file stream interrupted: {error}')
             return True
-        if route == '/identifire/native-operation':
+        if route in ('/identifire/native-operation', '/saveCard'):
             with service.open_response(method, target, body=body, content_type=handler.headers.get('Content-Type'), timeout=180) as response:
                 handler._send(response.status, response.read(), response.getheader('Content-Type') or 'application/json')
             return True
@@ -623,6 +623,6 @@ def proxy_card_service(handler, method):
             content_type=handler.headers.get('Content-Type'), accept=handler.headers.get('Accept'))
         handler._send(status, data, content_type or 'application/octet-stream')
     except (OSError, HTTPException, RuntimeError, ValueError) as error:
-        handler.server.log_event(f'Card service request failed: {error}')
+        handler.server.log_event(f'Card service request failed: {method} {route}: {error}')
         handler._json(502, {'error': str(error)})
     return True

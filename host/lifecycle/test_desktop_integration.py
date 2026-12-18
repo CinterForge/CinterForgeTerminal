@@ -323,6 +323,7 @@ def test_card_proxy_preserves_range_transport(method, requested, status, expecte
         thread.start()
         try:
             service = CinterForgeCardService.__new__(CinterForgeCardService)
+            service._init_http_pool()
             service._token = 'test-private-owner'
             service._port = upstream.server_port
             service.check_running = lambda: None
@@ -338,6 +339,62 @@ def test_card_proxy_preserves_range_transport(method, requested, status, expecte
             assert calls == [(method, '/cinter/file?ref=PlugIns%2FPacks%2FPACK-CINTER-Agatha-Assistant.jpg', requested, 'test-private-owner')]
         finally:
             upstream.shutdown(); thread.join(timeout=5)
+
+
+def test_card_service_reuses_completed_http_connections(monkeypatch):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.CinterForgeCardService import CinterForgeCardService
+    peers = []
+    class Upstream(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        def do_POST(self):
+            peers.append((self.client_address, self.path, self.headers['X-CPH-Token']))
+            assert self.rfile.read(int(self.headers['Content-Length'])) == b'fixture'
+            self.send_response(200)
+            self.send_header('Content-Type','text/plain')
+            self.send_header('Content-Length','5')
+            self.end_headers()
+            self.wfile.write(b'saved')
+    with ThreadingHTTPServer(('127.0.0.1', 0), Upstream) as upstream:
+        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        thread.start()
+        service = CinterForgeCardService.__new__(CinterForgeCardService)
+        service._init_http_pool()
+        service._port = upstream.server_port
+        service._token = 'fixture-owner'
+        service.check_running = lambda: None
+        try:
+            for _ in range(20):
+                assert service.request('POST','/saveCard',body=b'fixture') == (200,'text/plain',b'saved')
+            assert len(peers) == 20 and len({peer[0] for peer in peers}) == 1
+            assert all(peer[2] == 'fixture-owner' for peer in peers)
+            # An abandoned body cannot go back into the pool.
+            with service.open_response('POST','/saveCard',body=b'fixture'):
+                pass
+            assert not service._http_idle
+            assert service.request('POST','/saveCard',body=b'fixture')[2] == b'saved'
+            assert peers[-1][0] != peers[0][0]
+        finally:
+            service._close_http_pool()
+            upstream.shutdown(); thread.join(timeout=5)
+
+
+def test_native_card_save_proxy_retains_actual_error():
+    from contextlib import contextmanager
+    handler = Handler('/card-service/saveCard?fixture', origin='http://127.0.0.1:20300')
+    handler.headers['Content-Type'] = 'multipart/form-data; boundary=test'
+    handler.headers['Content-Length'] = '7'
+    handler.rfile = io.BytesIO(b'fixture')
+    @contextmanager
+    def open_response(method, path, **kwargs):
+        assert method == 'POST' and path == '/saveCard?fixture'
+        assert kwargs['timeout'] == 180 and kwargs['body'] == b'fixture'
+        yield SimpleNamespace(status=422, read=lambda: b'Actual save error', getheader=lambda name: 'text/plain')
+    handler.server.card_service.open_response = open_response
+    assert DESKTOP.proxy_card_service(handler, 'POST')
+    assert handler.response == (422, b'Actual save error')
 
 
 @pytest.mark.parametrize('route', ['/cinter.conversation.list', '/cinter.conversation.load',
@@ -4120,7 +4177,83 @@ assert len(packs) == 2
 assert [p["owner_template"] for p in packs if brain._rag_matches_conversation(p, "CONV-CINTER")] == ["CONV-CINTER"]
 assert [p["owner_template"] for p in packs if brain._rag_matches_conversation(p, "CONV-HOPE")] == ["CONV-HOPE"]
 pleias = runtime.CinterTextRequest(prompt="hello", model_id="pleias-rag-1b-q4_k_m", model_path="Pleias-RAG-1B-Q4_K_M.gguf")
-assert runtime.CinterGGUFTextRuntime()._format_prompt(pleias).endswith("<|query_end|><|answer_start|>")
+adapter = runtime.CinterGGUFTextRuntime()
+assert adapter._format_prompt(pleias) == "<|query_start|>hello<|query_end|>\n<|answer_start|>"
+pleias.rag_query = "Where is the Lobby?"
+pleias.rag_sources = ("The Lobby is in Everwake.", "The map shows Everwake.")
+formatted = adapter._format_prompt(pleias)
+assert formatted.startswith("<|query_start|>Where is the Lobby?<|query_end|>")
+assert "<|source_start|><|source_id|>1 The Lobby is in Everwake.<|source_end|>" in formatted
+assert "<|source_start|><|source_id|>2 The map shows Everwake.<|source_end|>" in formatted
+assert formatted.endswith("<|language_start|>")
+assert "You are Cinter" not in formatted and "hello" not in formatted
+class MockTokenizer:
+    def get_vocab(self): return {"<|answer_end|>": 9, "<|query_start|>": 10, "<|end_of_text|>": 11}
+    def encode(self, text, add_special_tokens):
+        assert not add_special_tokens
+        self.prompt = text
+        return [3,4]
+    def decode(self, ids, skip_special_tokens):
+        assert not skip_special_tokens
+        assert ids == [5,6,7]
+        return self.output
+class MockLlama:
+    def __init__(self): self.tokenizer_ = types.SimpleNamespace(hf_tokenizer=MockTokenizer())
+    def n_ctx(self): return 4096
+    def token_eos(self): return 11
+    def generate(self, tokens, **kwargs):
+        assert tokens == [3,4]
+        assert kwargs['temp'] == pleias.temperature and kwargs['reset']
+        yield from [5,6,7,9,100]
+mock = MockLlama()
+adapter._load_llama = lambda request: mock
+mock.tokenizer_.hf_tokenizer.output = "<|language_end|>draft<|answer_start|>Everwake."
+assert adapter.generate(pleias) == "Everwake."
+assert mock.tokenizer_.hf_tokenizer.prompt == formatted
+mock.tokenizer_.hf_tokenizer.output = '<|answer_start|>The Lobby is in <ref name="<|source_id|>1">Everwake</ref>.'
+assert adapter.generate(pleias) == "The Lobby is in Everwake."
+mock.tokenizer_.hf_tokenizer.output = '<|answer_start|><ref name="<|source_id|>9">Missing source</ref>'
+try: adapter.generate(pleias)
+except RuntimeError as exc: assert "source that was not supplied" in str(exc)
+else: raise AssertionError("invented source accepted")
+mock.tokenizer_.hf_tokenizer.output = "<|draft_start|>unfinished analysis"
+try: adapter.generate(pleias)
+except RuntimeError as exc: assert "did not generate a final answer" in str(exc)
+else: raise AssertionError("reasoning trace accepted as answer")
+pleias.rag_sources = ()
+mock.tokenizer_.hf_tokenizer.output = "improve this answer | Your Answer | up vote"
+try: adapter.generate(pleias)
+except RuntimeError as exc: assert "web-text continuation" in str(exc)
+else: raise AssertionError("forum continuation accepted as answer")
+mock.tokenizer_.hf_tokenizer.output = "Hello!"
+assert adapter.generate(pleias) == "Hello!"
+# The native acceptance failure: RAG disabled, but the model emits a
+# source-reference wrapper anyway. A direct answer has no source contract.
+pleias.conversation_mode = "direct"
+pleias.rag_query = "When is your birthday?"
+pleias.system_prompt = "You are Cinter, a friendly AI ambassador."
+pleias.conversation_history = ("user: Hello", "assistant: Nice to meet you!")
+formatted = adapter._format_prompt(pleias)
+assert formatted.startswith("<|query_start|>You are Cinter")
+assert "Nice to meet you!" in formatted and "Current message: When is your birthday?" in formatted
+assert "<|source_start|>" not in formatted and formatted.endswith("<|answer_start|>")
+mock.tokenizer_.hf_tokenizer.output = '<|answer_start|><ref name="<|source_id|>1">I don’t know my birthday yet.</ref>'
+assert adapter.generate(pleias) == "I don’t know my birthday yet."
+# The same unsupported reference remains invalid on an actual grounded turn.
+pleias.conversation_mode = "grounded"
+pleias.rag_sources = ("Cinter is an assistant.",)
+formatted = adapter._format_prompt(pleias)
+assert "Respond in friendly, natural conversation" in formatted
+assert "<|source_start|><|source_id|>1 Cinter is an assistant.<|source_end|>" in formatted
+assert formatted.endswith("<|language_start|>")
+mock.tokenizer_.hf_tokenizer.output = '<|answer_start|><ref name="<|source_id|>9">Missing source</ref>'
+try: adapter.generate(pleias)
+except RuntimeError as exc: assert "source that was not supplied" in str(exc)
+else: raise AssertionError("invented grounded source accepted")
+pleias.rag_sources = ()
+try: adapter.generate(pleias)
+except RuntimeError as exc: assert "source that was not supplied" in str(exc)
+else: raise AssertionError("missing grounded source accepted")
 class VocabModel:
     def n_vocab(self): return 2
     def token_get_text(self, index): return ["foo", "bar"][index]
@@ -4241,6 +4374,10 @@ brain._apply_text_model_contract = lambda *args: None
 calls = []
 async def generate(prompt, cinter, user, **kwargs):
     calls.append(prompt)
+    assert kwargs.get("rag_query") in ("What is your name?", "Explain how AI works")
+    assert kwargs.get("conversation_mode") == "direct"
+    assert "CinterForge's friendly AI ambassador" in kwargs.get("system_prompt", "")
+    assert "Talk naturally" in kwargs.get("system_prompt", "")
     return 'Model response'
 brain.processPromptText = generate
 brain.save_conversation = lambda conv, **kwargs: conv
@@ -4266,6 +4403,21 @@ async def run():
     except RuntimeError as exc: assert str(exc)=='model failed'
     else: raise AssertionError('model failure hidden by fallback')
 asyncio.run(run())
+# Exercise the actual Speak request boundary and preserve ordinary dialogue.
+from cf.ai import CinterSpeak as speak
+async def conversational_model(request, *args):
+    assert request.conversation_mode == 'direct'
+    assert request.conversation_history == ('user: Hello',)
+    assert request.rag_query == 'Tell me a joke' and not request.rag_sources
+    assert 'friendly' in request.system_prompt
+    return 'I said, "Hello!"'
+speak._generate_text_for_request = conversational_model
+speak.cinterforgeDLCAssetPath = lambda path: path
+owner = types.SimpleNamespace(form={'llm_model_runtime':'gguf','llm_model_path':'Pleias-RAG-1B-Q4_K_M.gguf'})
+reply = asyncio.run(speak.processPromptText('Tell me a joke', owner, 'local',
+    system_prompt='You are a friendly assistant.', be_silent=True, rag_query='Tell me a joke',
+    conversation_mode='direct', conversation_history=('user: Hello',)))
+assert reply == 'I said, "Hello!"'
 # Real Diffusers adapter with the pipeline itself doubled; no model download.
 from cf.ai import CinterAIRuntime as runtime
 class Pipeline:
