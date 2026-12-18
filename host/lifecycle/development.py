@@ -840,7 +840,8 @@ def _assemble_stopped(repo, builds, destination):
                     builds / 'RAG', projects_root(), native_root / 'Assets/IFArtwork',
                     server / 'cf/io', server / 'cf/ifserver', runtime,
                     cm_sdk, builds / 'Packs/Built/Catalog', builds / 'Databases']
-    card_outputs = [local_manifest, builds / 'Templates/Output', pack_stage,
+    pack_catalog = builds / 'Intermediates/Packs/manifest.json'
+    card_outputs = [local_manifest, pack_catalog, builds / 'Templates/Output', pack_stage,
                     builds / 'Intermediates/Packs/PackMasters',
                     builds / 'Templates/Manifest/template_generation_report.json',
                     builds / 'Packs/Manifest/pack_dlc_manifest.json', approved,
@@ -881,12 +882,15 @@ def _assemble_stopped(repo, builds, destination):
         raise RuntimeError('Hugo is missing; install the existing Hugo tool or set CINTER_HUGO')
     site = dev / 'WebApp'
     web_inputs = [web / name for name in ('config', 'content', 'layouts', 'static', 'Assets', 'data', 'themes', 'tools', 'runtime')]
-    web_inputs += [converter_web, cm / 'terrain/studio', approved,
+    web_inputs += [converter_web, cm / 'terrain/studio', approved, pack_catalog,
                    builds / 'InteractiveFiction/CodeOSS/Web',
                    assets.voxel_root(builds) / 'Web', Path(hugo)]
     web_source_pairs = [(web / 'static' / name, site / 'websites/dev' / name)
                         for name in ('Code/CinterForge.js', 'Code/Workspaces/Workspaces.json',
                                      'Code/Workspaces/Universe/Universe.js')]
+    web_source_pairs += [(pack_catalog, site / 'websites/dev' / name)
+                         for name in ('Code/Workspaces/Collection/cinterforge_packs.json',
+                                      'data/cinterforge_packs.json')]
     state.phase('Integrated WebApp', web_inputs,
                 [site, site / 'websites/dev/index.html', site / 'websites/dev/cinterforge-web-components.json'],
                 lambda: run(web, sys.executable, '-B', web / 'tools/build_integrated_webapps.py',

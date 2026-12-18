@@ -143,7 +143,11 @@ def serve_desktop(handler, path, terminal, resolve_static):
         return True
     # Only the packaged owner's public static assets, never arbitrary Builds
     # files. The existing Terminal resolver excludes private runtime files.
-    file = resolve_static(site, path)
+    # Hugo and the owner Converter use directory-index URLs. Resolve them
+    # through the same safe static-file policy, only within the authenticated
+    # integrated site (not a filesystem directory listing).
+    static_path = path + 'index.html' if path.endswith('/') else path
+    file = resolve_static(site, static_path)
     if file is None:
         return False
     content_type = ('application/manifest+json' if file.suffix.lower() == '.webmanifest'
@@ -182,6 +186,7 @@ class DevelopmentConverter:
         env['PATH'] = str(application_root() / 'Toolchains/mac/env/bin') + os.pathsep + env.get('PATH', '')
         self.grant = secrets.token_urlsafe(36)
         self.ready = Future()
+        self.startup_diagnostic = ""
         self.process = subprocess.Popen([sys.executable, '-u', str(script),
             '--frontend', str(frontend), '--builds', str(builds), '--cli', str(executable),
             '--port', '0', '--owner-stdin'], cwd=product, env=env,
@@ -214,9 +219,13 @@ class DevelopmentConverter:
             else:
                 # The HTTP owner already records request status; avoid logging query strings.
                 if not re.search(r'"(?:GET|HEAD|POST) ', line):
-                    log('[Converter] ' + line.rstrip().replace(self.grant, '[redacted]')[:1800])
+                    diagnostic = line.rstrip().replace(self.grant, '[redacted]')[:1800]
+                    if diagnostic and not self.ready.done():
+                        self.startup_diagnostic = diagnostic
+                    log('[Converter] ' + diagnostic)
         if not self.ready.done():
-            self.ready.set_exception(RuntimeError('Converter owner exited before readiness'))
+            detail = ': ' + self.startup_diagnostic if self.startup_diagnostic else ''
+            self.ready.set_exception(RuntimeError('Converter owner exited before readiness' + detail))
 
     def stop(self):
         self.process.stdin.close()

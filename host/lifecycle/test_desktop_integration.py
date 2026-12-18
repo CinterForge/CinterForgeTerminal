@@ -3526,3 +3526,26 @@ def test_managed_node_repair_refuses_unverified_legacy_launcher(tmp_path):
     with pytest.raises(RuntimeError, match='does not match archive receipt'):
         repair_flattened_launchers(prefix, {})
     assert alias.read_bytes() == cli.read_bytes()
+
+
+def test_integrated_converter_directory_index_is_authenticated(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.CinterForgeHTTPRoutes import _webapp_static_file
+    from runtime import CinterForgeDesktop as desktop
+    monkeypatch.setenv('CINTER_TERMINAL_RUNTIME_MODE', 'developer')
+    site = desktop.desktop_site(tmp_path)
+    path = site / 'creative-suite/media-encoder/MediaEncoder/index.html'
+    path.parent.mkdir(parents=True)
+    path.write_text('<html>Actual Converter entrypoint</html>')
+    response = []
+    handler = SimpleNamespace(server=SimpleNamespace(builds=tmp_path, server_port=20300),
+                              headers={'Host':'127.0.0.1:20300'}, _native_if_display=lambda: True,
+                              _send=lambda *args, **kwargs: response.append((args, kwargs)))
+    route = '/creative-suite/media-encoder/MediaEncoder/'
+    assert desktop.serve_desktop(handler, route, tmp_path, _webapp_static_file)
+    assert response[0][0][0:2] == (200, path.read_bytes())
+    assert response[0][1]['same_origin_frame'] is True
+    assert not desktop.serve_desktop(handler, '/creative-suite/media-encoder/missing/', tmp_path, _webapp_static_file)
+    assert not desktop.serve_desktop(handler, '/creative-suite/media-encoder/../', tmp_path, _webapp_static_file)
+    handler._native_if_display = lambda: False
+    assert not desktop.serve_desktop(handler, route, tmp_path, _webapp_static_file)
