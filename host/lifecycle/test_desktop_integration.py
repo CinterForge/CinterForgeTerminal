@@ -3549,3 +3549,25 @@ def test_integrated_converter_directory_index_is_authenticated(tmp_path, monkeyp
     assert not desktop.serve_desktop(handler, '/creative-suite/media-encoder/../', tmp_path, _webapp_static_file)
     handler._native_if_display = lambda: False
     assert not desktop.serve_desktop(handler, route, tmp_path, _webapp_static_file)
+
+
+def test_dev_webapp_requires_canonical_catalog_contract(tmp_path, monkeypatch):
+    from host.lifecycle import development as dev
+    web, builds = tmp_path / 'WebApp', tmp_path / 'Builds'
+    producer = web / 'tools/build_integrated_webapps.py'
+    producer.parent.mkdir(parents=True)
+    producer.write_text('# owner source')
+    catalog = builds / 'Intermediates/Packs/manifest.json'
+    catalog.parent.mkdir(parents=True)
+    catalog.write_text('{"count": 0, "packs": []}')
+    calls = []
+    monkeypatch.setattr(dev, 'run', lambda cwd, *args, **kwargs: calls.append((cwd, args, kwargs)))
+    site = builds / 'Intermediates/CinterForgeTerminal/Dev/WebApp'
+    dev.build_integrated_webapp(web, builds, site, '/fixture/hugo', {})
+    assert len(calls) == 1
+    assert calls[0][0] == web
+    assert calls[0][1][-2:] == ('--collection-catalog-sha256', dev.sha(catalog))
+    catalog.unlink()
+    with pytest.raises(RuntimeError, match='Canonical Pack catalog missing'):
+        dev.build_integrated_webapp(web, builds, site, '/fixture/hugo', {})
+    assert len(calls) == 1

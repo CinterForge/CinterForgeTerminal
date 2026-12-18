@@ -462,6 +462,20 @@ def staged_source_mismatches(pairs):
             or sha(source) != sha(staged)]
 
 
+def build_integrated_webapp(web, builds, site, hugo, env):
+    """Require the WebApp producer to consume the same catalog we verify."""
+    producer = web / 'tools/build_integrated_webapps.py'
+    catalog = builds / 'Intermediates/Packs/manifest.json'
+    if not catalog.is_file() or catalog.is_symlink():
+        raise RuntimeError(f'Canonical Pack catalog missing or invalid: {catalog}')
+    expected = sha(catalog)
+    report(f'Integrated WebApp producer: {producer} sha256={sha(producer)}; '
+           f'canonical Pack catalog sha256={expected}')
+    run(web, sys.executable, '-B', producer, '--builds', builds,
+        '--local-dev', site, '--hugo', hugo,
+        '--collection-catalog-sha256', expected, env=env)
+
+
 def host_source_pairs(repo, host):
     # These three modules are explicitly supplied by the CraftMaster owner.
     owner_modules = {'CinterForgeBedrockAccess.py', 'CinterForgeBedrockProperties.py',
@@ -893,8 +907,7 @@ def _assemble_stopped(repo, builds, destination):
                                       'data/cinterforge_packs.json')]
     state.phase('Integrated WebApp', web_inputs,
                 [site, site / 'websites/dev/index.html', site / 'websites/dev/cinterforge-web-components.json'],
-                lambda: run(web, sys.executable, '-B', web / 'tools/build_integrated_webapps.py',
-                            '--builds', builds, '--local-dev', site, '--hugo', hugo, env=env),
+                lambda: build_integrated_webapp(web, builds, site, hugo, env),
                 verify=lambda: staged_source_mismatches(web_source_pairs))
     # Extract CinterEnv only when its bytes or extracted files change. Source and
     # Catalog updates use the existing Card Service producer's small substeps.
