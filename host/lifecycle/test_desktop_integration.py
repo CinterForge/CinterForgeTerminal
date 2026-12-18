@@ -2265,6 +2265,7 @@ def test_dev_prerequisite_install_before_build(tmp_path, monkeypatch, scenario):
     installed = scenario == 'ready'
     calls = []
     monkeypatch.setattr(dev, 'mac_devtools_ready', lambda *args: installed)
+    monkeypatch.setattr(dev, 'mac_vm_tools_ready', lambda *args: True)
 
     def run(cwd, *args, **kwargs):
         nonlocal installed
@@ -2285,6 +2286,65 @@ def test_dev_prerequisite_install_before_build(tmp_path, monkeypatch, scenario):
             dev.require_dev_prerequisites(repo, builds, allow_install=scenario != 'xcode')
     assert calls == ([(repo / 'Cinter', 'install', 'devtools', 'mac')]
                      if scenario in ('approved', 'declined', 'broken') else [])
+
+
+@pytest.mark.parametrize('scenario', ['ready', 'approved', 'declined', 'noninteractive', 'xcode', 'broken'])
+def test_dev_vm_prerequisite_independent_install(tmp_path, monkeypatch, scenario):
+    from host.lifecycle import development as dev
+    repo = tmp_path / 'CinterForgeTerminal'
+    builds = tmp_path / 'Builds'
+    for name in dev.REQUIRED:
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(dev.platform, 'system', lambda: 'Darwin')
+    monkeypatch.setattr(dev.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(dev.sys, 'stdin', SimpleNamespace(isatty=lambda: scenario != 'noninteractive'))
+    monkeypatch.setattr(dev, 'mac_devtools_ready', lambda *args: True)
+    installed = scenario == 'ready'
+    calls = []
+    monkeypatch.setattr(dev, 'mac_vm_tools_ready', lambda *args: installed)
+
+    def run(cwd, *args, **kwargs):
+        nonlocal installed
+        calls.append(args)
+        if scenario == 'declined':
+            raise subprocess.CalledProcessError(1, args)
+        installed = scenario != 'broken'
+
+    monkeypatch.setattr(dev, 'run', run)
+    if scenario in ('ready', 'approved'):
+        dev.require_dev_prerequisites(repo, builds, allow_install=True)
+    elif scenario == 'declined':
+        with pytest.raises(subprocess.CalledProcessError):
+            dev.require_dev_prerequisites(repo, builds, allow_install=True)
+    else:
+        with pytest.raises(RuntimeError, match='Mac VM DevTools'):
+            dev.require_dev_prerequisites(repo, builds, allow_install=scenario != 'xcode')
+    assert calls == ([(repo / 'Cinter', 'install', 'devtools', 'vm-mac')]
+                     if scenario in ('approved', 'declined', 'broken') else [])
+
+
+def test_dev_vm_tools_require_real_executables_and_lima_entitlement(tmp_path, monkeypatch):
+    from host.lifecycle import development as dev
+    from host.mac import mac_bootstrap
+    native = tmp_path / 'CinterForge'
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(native))
+    root = native / 'Toolchains/mac'
+    paths = ('lima/bin/limactl', 'linuxkit/bin/linuxkit', 'qemu/bin/qemu-img',
+             'qemu/bin/qemu-system-x86_64')
+    for relative in paths:
+        exe = root / relative
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text('#!/bin/sh\necho fixture-version\n')
+        exe.chmod(0o755)
+    (root / 'qemu/share/qemu').mkdir(parents=True)
+    monkeypatch.setattr(mac_bootstrap, '_lima_signature_state',
+                        lambda path: (True, {'com.apple.security.virtualization': True}))
+    assert dev.mac_vm_tools_ready(REPO, tmp_path / 'Builds')
+    (root / paths[0]).chmod(0o644)
+    assert not dev.mac_vm_tools_ready(REPO, tmp_path / 'Builds')
+    (root / paths[0]).chmod(0o755)
+    monkeypatch.setattr(mac_bootstrap, '_lima_signature_state', lambda path: (True, {}))
+    assert not dev.mac_vm_tools_ready(REPO, tmp_path / 'Builds')
 
 
 def test_dev_all_reports_missing_repos_before_any_work(tmp_path, monkeypatch):
@@ -2312,7 +2372,8 @@ def test_dev_mac_tools_manifest_and_executables(tmp_path, monkeypatch, manifest)
     root = native / 'Toolchains/mac'
     binary = root / 'env/bin'
     binary.mkdir(parents=True)
-    tools = {'cmake': 'cmake', 'ninja': 'ninja', 'python': 'python3', 'node': 'node'}
+    tools = {'cmake': 'cmake', 'ninja': 'ninja', 'python': 'python3', 'node': 'node',
+             'colima': 'colima', 'docker': 'docker', 'buildx': 'docker-buildx'}
     for name in tools.values():
         exe = binary / name
         exe.write_text('#!/bin/sh\necho fixture-version\n')

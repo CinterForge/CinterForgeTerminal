@@ -114,7 +114,8 @@ def mac_devtools_ready(repo, builds):
     from webapp.runtime.CinterForgePaths import application_root
     from host.mac.mac_bootstrap import SCHEMA as bootstrap_schema
     root = application_root() / 'Toolchains/mac'
-    executables = {'cmake': 'cmake', 'ninja': 'ninja', 'python': 'python3', 'node': 'node'}
+    executables = {'cmake': 'cmake', 'ninja': 'ninja', 'python': 'python3', 'node': 'node',
+                   'colima': 'colima', 'docker': 'docker', 'buildx': 'docker-buildx'}
     for name in executables.values():
         exe = root / 'env/bin' / name
         if (not exe.is_file() or not os.access(exe, os.X_OK) or
@@ -148,9 +149,62 @@ def mac_devtools_ready(repo, builds):
         if not (bootstrap_valid or receipt_valid):
             report(f'Native Mac DevTools have no valid Setup or component installation manifest: {root}')
             return False
-        return _verify_native_devtools(receipt_path.parent)
+        return (_verify_native_devtools(receipt_path.parent)
+                and _probe_devtools_versions(root, (('env/bin/colima', '--version'),
+                    ('env/bin/docker', '--version'), ('env/bin/docker-buildx', 'version'))))
     finally:
         sys.path.pop(0)
+
+
+def _probe_devtools_versions(root, commands):
+    for relative, argument in commands:
+        exe = root / relative
+        if (not exe.is_file() or not os.access(exe, os.X_OK) or
+                not exe.resolve().is_relative_to(root.resolve())):
+            report(f'DevTools missing or not executable: {exe}')
+            return False
+        try:
+            result = subprocess.run([str(exe), argument], capture_output=True,
+                                    text=True, check=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as error:
+            report(f'DevTools version check failed: {exe}: {error}')
+            return False
+        lines = (result.stdout or result.stderr).strip().splitlines()
+        if not lines:
+            report(f'DevTools version check returned no output: {exe}')
+            return False
+        report(f'DevTools version check {exe.name}: {lines[0]}')
+    return True
+
+
+def mac_vm_tools_ready(repo, builds):
+    """Check the separate VM-host package; never start a VM during preflight.
+
+    Existing Setup-owned installations remain valid across developer checkouts.
+    Check the exact managed executable paths rather than PATH/Homebrew tools.
+    """
+    from webapp.runtime.CinterForgePaths import application_root
+    from host.mac.mac_bootstrap import _lima_signature_state
+    root = application_root() / 'Toolchains/mac'
+    commands = (('lima/bin/limactl', '--version'),
+                ('linuxkit/bin/linuxkit', 'version'),
+                ('qemu/bin/qemu-img', '--version'),
+                ('qemu/bin/qemu-system-x86_64', '--version'))
+    if not _probe_devtools_versions(root, commands):
+        return False
+    lima = root / 'lima/bin/limactl'
+    if lima.is_symlink() or not (root / 'qemu/share/qemu').is_dir():
+        report('Mac VM DevTools missing the managed Lima or QEMU runtime closure')
+        return False
+    try:
+        signed, entitlements = _lima_signature_state(lima)
+    except (OSError, RuntimeError) as error:
+        report(f'Managed Lima signature check failed: {error}')
+        return False
+    if not signed or entitlements.get('com.apple.security.virtualization') is not True:
+        report(f'Managed Lima missing verified virtualization entitlement: {lima}')
+        return False
+    return True
 
 
 def require_dev_prerequisites(repo, builds, *, allow_install):
@@ -158,23 +212,24 @@ def require_dev_prerequisites(repo, builds, *, allow_install):
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         raise RuntimeError('Development Build currently requires an Apple Silicon Mac')
     require_checkouts(repo.parent)
-    if mac_devtools_ready(repo, builds):
-        report('Native Mac DevTools: ready')
-        return
-    command = './Cinter install devtools mac'
-    if not allow_install:
-        raise RuntimeError(f'Native Mac DevTools missing or incomplete; run {command} in Terminal before building in Xcode')
-    if sys.stdin is None or not sys.stdin.isatty():
-        raise RuntimeError(f'Native Mac DevTools missing or incomplete; run {command} interactively '
-                           f'or explicitly authorize installation with {command} --yes before building')
-    report('Native Mac DevTools missing or incomplete. Install required Mac component now?')
-    # The existing installer displays the actual download size and asks once
-    # for INSTALL before transferring any archive bytes. A declined or failed
-    # installation stops this lifecycle before content or Xcode is started.
-    run(repo, repo / 'Cinter', 'install', 'devtools', 'mac')
-    if not mac_devtools_ready(repo, builds):
-        raise RuntimeError('Native Mac DevTools installation did not provide a usable toolchain')
-    report('Native Mac DevTools: installed and verified')
+    components = (('mac', 'Native Mac DevTools', mac_devtools_ready),
+                  ('vm-mac', 'Mac VM DevTools', mac_vm_tools_ready))
+    for component, label, ready in components:
+        if ready(repo, builds):
+            report(f'{label}: ready')
+            continue
+        command = f'./Cinter install devtools {component}'
+        if not allow_install:
+            raise RuntimeError(f'{label} missing or incomplete; run {command} in Terminal before building in Xcode')
+        if sys.stdin is None or not sys.stdin.isatty():
+            raise RuntimeError(f'{label} missing or incomplete; run {command} interactively '
+                               f'or explicitly authorize installation with {command} --yes before building')
+        report(f'{label} missing or incomplete. Install required {component} component now?')
+        # The existing installer prints size and obtains consent before download.
+        run(repo, repo / 'Cinter', 'install', 'devtools', component)
+        if not ready(repo, builds):
+            raise RuntimeError(f'{label} installation did not provide a usable toolchain')
+        report(f'{label}: installed and verified')
 
 
 def write_json(path, value):
