@@ -4241,7 +4241,8 @@ assert "<|source_start|><|source_id|>2 The map shows Everwake.<|source_end|>" in
 assert formatted.endswith("<|language_start|>")
 assert "You are Cinter" not in formatted and "hello" not in formatted
 class MockTokenizer:
-    def get_vocab(self): return {"<|answer_end|>": 9, "<|query_start|>": 10, "<|end_of_text|>": 11}
+    def get_vocab(self): return {"<|answer_end|>": 9, "<|query_start|>": 10, "<|end_of_text|>": 11,
+                                 "<|answer_start|>": 12, "<|draft_start|>": 13, "<|source_id|>": 14}
     def encode(self, text, add_special_tokens):
         assert not add_special_tokens
         self.prompt = text
@@ -4257,6 +4258,14 @@ class MockLlama:
     def generate(self, tokens, **kwargs):
         assert tokens == [3,4]
         assert kwargs['temp'] == pleias.temperature and kwargs['reset']
+        if pleias.conversation_mode == 'direct' and not pleias.rag_sources:
+            assert len(kwargs['logits_processor']) == 1
+            import numpy as np
+            scores = kwargs['logits_processor'][0]([], np.zeros(15, dtype=np.float32))
+            assert np.isneginf(scores[[12,13,14]]).all()
+            assert (scores[:12] == 0).all()  # ordinary tokens and stop tokens unchanged
+        else:
+            assert 'logits_processor' not in kwargs
         yield from [5,6,7,9,100]
 mock = MockLlama()
 adapter._load_llama = lambda request: mock
@@ -4289,6 +4298,7 @@ pleias.conversation_history = ("user: Hello", "assistant: Nice to meet you!")
 formatted = adapter._format_prompt(pleias)
 assert formatted.startswith("<|query_start|>You are Cinter")
 assert "Nice to meet you!" in formatted and "Current message: When is your birthday?" in formatted
+assert "Stay on the current topic; explain in detail when helpful" in formatted
 assert "<|source_start|>" not in formatted and formatted.endswith("<|answer_start|>")
 mock.tokenizer_.hf_tokenizer.output = '<|answer_start|><ref name="<|source_id|>1">I don’t know my birthday yet.</ref>'
 assert adapter.generate(pleias) == "I don’t know my birthday yet."
@@ -4298,6 +4308,15 @@ mock.tokenizer_.hf_tokenizer.output = '<|answer_start|>Hello! <|source_id|>2'
 assert adapter.generate(pleias) == "Hello!"
 mock.tokenizer_.hf_tokenizer.output = '<|answer_start|>Hello! <|draft_start|>Unfinished unrelated continuation'
 assert adapter.generate(pleias) == "Hello!"
+# An answer without a repeated answer_start is valid: the prompt already opened it.
+mock.tokenizer_.hf_tokenizer.output = 'A detailed, relevant answer. ' * 100
+assert adapter.generate(pleias) == ('A detailed, relevant answer. ' * 100).strip()
+mock.tokenizer_.hf_tokenizer.output = 'Hello! <|draft_start|>Unfinished unrelated continuation'
+assert adapter.generate(pleias) == 'Hello!'
+mock.tokenizer_.hf_tokenizer.output = '<|draft_start|>unfinished analysis'
+try: adapter.generate(pleias)
+except RuntimeError: pass
+else: raise AssertionError('reasoning trace displayed as direct response')
 # The same unsupported reference remains invalid on an actual grounded turn.
 pleias.conversation_mode = "grounded"
 pleias.rag_sources = ("Cinter is an assistant.",)
@@ -4437,6 +4456,7 @@ async def generate(prompt, cinter, user, **kwargs):
     assert kwargs.get("conversation_mode") == "direct"
     assert "CinterForge's friendly AI ambassador" in kwargs.get("system_prompt", "")
     assert "Talk naturally" in kwargs.get("system_prompt", "")
+    assert "as much detail as the current question warrants" in kwargs["system_prompt"]
     return 'Model response'
 brain.processPromptText = generate
 brain.save_conversation = lambda conv, **kwargs: conv
