@@ -386,6 +386,13 @@ html:not([data-cinter-desktop]) a,
    font: inherit
 }
 
+/* A native PTY already wraps into physical rows. Do not wrap it a second time in CSS. */
+#terminal-output[data-vt-grid="true"] {
+   white-space: pre;
+   overflow-wrap: normal;
+   font-variant-ligatures: none;
+}
+
 /* Only the live, unsubmitted IF line. The underlying textarea retains native
    keyboard editing and selection; the interpreter alone commits on Enter. */
 #terminal-output[data-if-echo]::after {
@@ -602,14 +609,14 @@ html:not([data-cinter-desktop]) a,
    position: relative;
    width: 0;
    height: 1em;
-   vertical-align: text-bottom
+   vertical-align: -.15em
 }
 
 #terminal-output .terminal-cursor::after {
    content: '';
    position: absolute;
    left: 0;
-   top: .05em;
+   top: 0;
    width: .62ch;
    height: .95em;
    background: var(--accent);

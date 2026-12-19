@@ -197,16 +197,16 @@ def project_root() -> Path:
 
 
 def assets_root() -> Path:
-    """Return the shared Builds/Assets library without materializing it.
+    """Return native CinterForge Assets without materializing it.
 
-    Runtime reads must never recreate Builds/Assets. Writers own
-    creation of the specific destination directories they need.
+    Writers own creation of their destination directories; reads never create Assets.
     """
     contextual = _ASSETS_ROOT_CONTEXT.get()
     if contextual is not None:
         return contextual
     override = os.environ.get("CINTERFORGE_ASSETS_ROOT", "").strip()
-    return Path(override).expanduser().resolve() if override else interactive_fiction_root().parent / "Assets"
+    from runtime.CinterForgePaths import application_root
+    return Path(override).expanduser().resolve() if override else application_root(os.environ.get('CINTERFORGE_DESKTOP_USER_DATA_ROOT') or None) / "Assets"
 
 
 def _log_path() -> Path:

@@ -34,10 +34,25 @@ CinterForgeState.applyProfile = profile => {
   // Original source lines 1787–1793
 CinterForgeState.terminalSize = () => {
     const el = CinterForgeState.$('terminal-screen');
-    return {
-      cols: Math.max(40, Math.floor(el.clientWidth / 8.5)),
-      rows: Math.max(12, Math.floor(el.clientHeight / 19))
+    const output = CinterForgeState.$('terminal-output');
+    const style = getComputedStyle(el), textStyle = getComputedStyle(output || el);
+    const context = document.createElement('canvas').getContext('2d');
+    context.font = `${textStyle.fontWeight} ${textStyle.fontSize} ${textStyle.fontFamily}`;
+    const cell = context.measureText('MMMMMMMMMM').width / 10;
+    const lineHeight = textStyle.lineHeight.endsWith('px') ? parseFloat(textStyle.lineHeight) : parseFloat(textStyle.fontSize) * (parseFloat(textStyle.lineHeight) || 1.35);
+    const visible = el.clientWidth > 0 && el.clientHeight > 0;
+    // The initial native session is created while its WebApp mount is hidden.
+    // Never turn an unmeasurable width into a real twenty-column PTY.
+    if (!visible && CinterForgeState.lastTerminalSize) return CinterForgeState.lastTerminalSize;
+    const pad = name => parseFloat(style[name]) || 0;
+    const width = (visible ? el.clientWidth : window.innerWidth || 0) - pad('paddingLeft') - pad('paddingRight');
+    const height = (visible ? el.clientHeight : Math.max(0, (window.innerHeight || 0) - 150)) - pad('paddingTop') - pad('paddingBottom');
+    const size = {
+      cols: Math.max(20, Math.min(300, width > 0 && cell > 0 ? Math.floor(width / cell) : 80)),
+      rows: Math.max(5, Math.min(120, height > 0 && lineHeight > 0 ? Math.floor(height / lineHeight) : 24))
     };
+    if (visible) CinterForgeState.lastTerminalSize = size;
+    return size;
   };
 
   // Original source lines 1797–1827
@@ -240,7 +255,9 @@ CinterForgeState.openSession = async function openSession(profileId, backend = '
       CinterForgeState.showTerminal();
       CinterForgeState.applyProfile(profile);
       CinterForgeState.notice('Connecting to ' + profile.name + ' session…');
-      const created = await CinterForgeState.api('/api/terminal/open', { ...CinterForgeState.terminalSize(), profile: profile.id, backend });
+      const size = CinterForgeState.terminalSize();
+      tab.display.setSize(size);
+      const created = await CinterForgeState.api('/api/terminal/open', { ...size, profile: profile.id, backend });
       if (tab.closed) {
         await CinterForgeState.api('/api/terminal/close', { id: created.id }).catch(() => { });
         return;
@@ -347,8 +364,10 @@ CinterForgeState.reconnectTab = async function reconnectTab() {
     CinterForgeState.session = null;
     tab.display.reset();
     try {
+      const size = CinterForgeState.terminalSize();
+      tab.display.setSize(size);
       const created = await CinterForgeState.api('/api/terminal/open', {
-        ...CinterForgeState.terminalSize(),
+        ...size,
         profile: tab.profileId,
         backend: tab.backend || 'native'
       });
@@ -412,4 +431,20 @@ CinterForgeState.debuggerRequest = async function debuggerRequest() {
     }
   };
 
+  // Only a visible, connected PTY owns the current measured screen geometry.
+  const observeTerminalSize = () => {
+    const screen = CinterForgeState.$('terminal-screen');
+    if (!screen || typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(() => {
+      const tab = CinterForgeState.activeTab;
+      if (!tab?.session || tab.kind !== 'terminal' || !screen.clientWidth || !screen.clientHeight) return;
+      const size = CinterForgeState.terminalSize();
+      if (tab.display.cols === size.cols && tab.display.rows === size.rows) return;
+      tab.display.setSize(size);
+      CinterForgeState.terminalSocketCommand(tab, {type:'resize', ...size});
+    });
+    observer.observe(screen);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', observeTerminalSize, {once:true});
+  else observeTerminalSize();
 })();

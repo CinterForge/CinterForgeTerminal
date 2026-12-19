@@ -28,11 +28,9 @@ MAX_UNPACK_BYTES = 3 * 1024**3
 
 
 def root_for_state(state_root: Path) -> Path:
-    """Use the ONE explicitly selected DevTools Builds/Assets library.
+    """Use the native CinterForge Assets library or an explicit user selection.
 
-    Installed Terminal state belongs under Steam, but the user's established
-    asset library belongs to their selected sibling Builds. Never guess a
-    ~/Source path or materialize a Builds directory merely to view assets.
+    Viewing an asset does not require DevTools and never creates Builds/Assets.
     """
     explicit = os.environ.get('CINTERFORGE_ASSETS_ROOT', '').strip()
     if explicit:
@@ -40,14 +38,8 @@ def root_for_state(state_root: Path) -> Path:
         if not root.is_absolute():
             raise RuntimeError('CINTERFORGE_ASSETS_ROOT must be absolute')
     else:
-        from runtime import CinterForgeDevTools
-        try:
-            builds = CinterForgeDevTools._devtools_builds_root()
-        except RuntimeError as error:
-            # The installed app's mutable Steam state is NOT the canonical
-            # shared Assets library. Never silently import a second copy there.
-            raise RuntimeError('No selected shared Builds/Assets library: ' + str(error)) from error
-        root = builds / 'Assets'
+        from runtime.CinterForgePaths import application_root
+        root = application_root(os.environ.get('CINTERFORGE_DESKTOP_USER_DATA_ROOT') or None) / 'Assets'
     if root.is_symlink() or (root.exists() and not root.is_dir()):
         raise RuntimeError('Assets library root is not a normal directory: ' + str(root))
     return root
@@ -498,7 +490,7 @@ def _migrate_previous_pack(server, root: Path) -> None:
 
 
 def _pack_local_mode() -> bool:
-    """The requested cfdev JSON switches the view to local Builds output."""
+    """The requested cfdev JSON switches the view to native Assets output."""
     from runtime.assets import CinterForgeAssetCloudflare as cloudflare
     config = cloudflare._config_path()
     if config.is_symlink() or not config.is_file():
@@ -572,7 +564,7 @@ def pack_open(server) -> dict:
     if _pack_local_mode():
         index = root_for(server) / 'MCAddons/index.html'
         if not index.is_file() or index.is_symlink():
-            raise FileNotFoundError('Local Builds/Assets/MCAddons/index.html is missing')
+            raise FileNotFoundError('Local CinterForge Assets gallery is missing: ' + str(index))
     request = {'kind': 'packs', 'url': '/assets-library/packs/index.html'}
     with server.asset_actions_lock:
         server.asset_actions = type(server.asset_actions)(row for row in server.asset_actions if row['kind'] != 'packs')
@@ -1041,13 +1033,18 @@ def serve(handler, url_path: str) -> bool:
         if relative.startswith('packs/'):
             return serve_packs(handler, relative[len('packs/'):])
         if relative == 'workspace' or (relative == 'asset' and not
-                any(parse_qs(urlsplit(handler.path).query).get(key) for key in ('uci', 'job'))):
+                any(parse_qs(urlsplit(handler.path).query).get(key) for key in ('uci', 'job', 'candidate'))):
             # Retired source/category library and empty asset views go to the report.
             handler.send_response(302)
             handler.send_header('Location', '/assets-library/SVG/Assets/AssetGallery.html')
             handler.send_header('Cache-Control', 'no-store')
             handler.send_header('Content-Length', '0')
             handler.end_headers()
+            return True
+        if relative == 'SVG/Assets/VoxelGallery.html':
+            from runtime.assets.asset_gallery import render_gallery
+            page, _ = render_gallery(root_for(handler.server))
+            _html_response(handler, page.encode('utf-8'))
             return True
         if relative == 'asset':
             _html_response(handler, (base.parent.parent / 'views/asset.html').read_bytes())

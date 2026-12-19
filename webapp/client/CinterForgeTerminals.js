@@ -24,6 +24,10 @@
       this.lines = [''];
       this.history = [];
       this.current = 0;
+      this.row = 0;
+      this.cols = Infinity;
+      this.rows = 24;
+      this.wrapPending = false;
       this.esc = '';
     }
 
@@ -38,66 +42,80 @@
      * Interpret incoming printable text and supported ANSI controls, updating the current lines
      * and cursor.
      */
+    setSize({cols, rows}) {
+      if (!Number.isFinite(cols) || cols < 1) return;
+      const changed = this.cols !== cols;
+      this.cols = cols; this.rows = rows || this.rows;
+      if (changed) {
+        this.current = Math.min(this.current, cols - 1);
+        this.wrapPending = false;
+      }
+    }
+
     push(text) {
+      const moveRow = row => {
+        this.row = Math.max(0, row);
+        while (this.lines.length <= this.row) this.lines.push('');
+      };
       for (const c of text) {
         if (this.esc) {
           this.esc += c;
-          if (this.esc.length > 64) {
-            this.esc = '';
-            continue;
-          }
+          if (this.esc.length > 4096) { this.esc = ''; continue; }
           if (this.esc === '\u001b[' || this.esc === '\u001b]') continue;
           if (this.esc.startsWith('\u001b[')) {
-            if (/[A-Za-z~]/.test(c)) {
-              if (c === 'J') {
-                this.history.push(...this.lines);
-                this.lines = [''];
-                this.current = 0;
-              } else if (c === 'H') this.current = 0;
-              else if (c === 'K') {
-                // CSI K defaults to erasing from cursor, not entire draft.
-                const match = this.esc.match(/^\u001b\[([0-9;]*)K$/);
-                const mode = match && match[1] ? Number(match[1].split(';')[0] || 0) : 0;
-                const index = this.lines.length - 1;
-                const line = this.lines[index];
-                if (mode === 1) this.lines[index] = ' '.repeat(this.current) + line.slice(this.current);
-                else if (mode === 2) this.lines[index] = '';
-                else this.lines[index] = line.slice(0, this.current);
+            if (!/[@-~]/.test(c)) continue;
+            const match = this.esc.match(/^\u001b\[([0-9;]*)([@-~])$/);
+            if (match) {
+              const args = match[1].split(';').map(Number), n = args[0] || 1;
+              if (c !== 'm') this.wrapPending = false;
+              const screenTop = Math.max(0, this.lines.length - this.rows);
+              if (c === 'A') moveRow(Math.max(screenTop, this.row - n));
+              else if (c === 'B') moveRow(Math.min(screenTop + this.rows - 1, this.row + n));
+              else if (c === 'C') this.current = Math.min(this.cols - 1, this.current + n);
+              else if (c === 'D') this.current = Math.max(0, this.current - n);
+              else if (c === 'G') this.current = Math.min(this.cols - 1, n - 1);
+              else if (c === 'H' || c === 'f') {
+                moveRow(screenTop + Math.min(this.rows, n) - 1);
+                this.current = Math.min(this.cols - 1, (args[1] || 1) - 1);
+              } else if (c === 'J') {
+                if (args[0] === 2 || args[0] === 3) {
+                  this.history.push(...this.lines); this.lines = ['']; this.row = 0; this.current = 0;
+                } else if (args[0] === 1) {
+                  for (let i = screenTop; i < this.row; i++) this.lines[i] = '';
+                  this.lines[this.row] = ' '.repeat(this.current + 1) + this.lines[this.row].slice(this.current + 1);
+                } else {
+                  this.lines[this.row] = this.lines[this.row].slice(0, this.current);
+                  this.lines.splice(this.row + 1);
+                }
+              } else if (c === 'K') {
+                const line = this.lines[this.row];
+                if (args[0] === 1) this.lines[this.row] = ' '.repeat(this.current + 1) + line.slice(this.current + 1);
+                else if (args[0] === 2) this.lines[this.row] = '';
+                else this.lines[this.row] = line.slice(0, this.current);
               }
-              this.esc = '';
             }
+            this.esc = '';
           } else if (this.esc.startsWith('\u001b]')) {
             if (c === '\u0007' || this.esc.endsWith('\u001b\\')) this.esc = '';
           } else this.esc = '';
           continue;
         }
-        if (c === '\u001b') {
-          this.esc = c;
-          continue;
-        }
-        if (c === '\r') {
-          this.current = 0;
-          continue;
-        }
-        if (c === '\n') {
-          this.lines.push('');
-          this.current = 0;
-          continue;
-        }
-        if (c === '\b') {
-          this.current = Math.max(0, this.current - 1);
-          continue;
-        }
-        if (c === '\t') {
-          this.push(' '.repeat(8 - this.current % 8));
-          continue;
-        }
-        if (c.charCodeAt(0) < 32 && c !== '\u0000') continue;
-        const index = this.lines.length - 1, old = this.lines[index];
-        this.lines[index] = old.padEnd(this.current, ' ').slice(0, this.current) + c + old.slice(this.current + 1);
-        this.current++;
+        if (c === '\u001b') { this.esc = c; continue; }
+        if (c === '\r') { this.current = 0; this.wrapPending = false; continue; }
+        if (c === '\n') { moveRow(this.row + 1); this.current = 0; this.wrapPending = false; continue; }
+        if (c === '\b') { this.current = Math.max(0, this.current - 1); this.wrapPending = false; continue; }
+        if (c === '\t') { this.push(' '.repeat(8 - this.current % 8)); continue; }
+        if (c.charCodeAt(0) < 32 || c === '\u007f') continue;
+        if (this.wrapPending) { moveRow(this.row + 1); this.current = 0; this.wrapPending = false; }
+        const old = this.lines[this.row];
+        this.lines[this.row] = old.padEnd(this.current, ' ').slice(0, this.current) + c + old.slice(this.current + 1);
+        if (this.current + 1 >= this.cols) this.wrapPending = true;
+        else this.current++;
       }
-      if (this.lines.length > 2500) this.history.push(...this.lines.splice(0, this.lines.length - 2500));
+      if (this.lines.length > 2500) {
+        const removed = this.lines.length - 2500;
+        this.history.push(...this.lines.splice(0, removed)); this.row = Math.max(0, this.row - removed);
+      }
       this.render();
     }
 
@@ -112,6 +130,7 @@
       if (earlier[earlier.length - 1] === '') earlier.pop();
       if (!earlier.length) return;
       this.lines.unshift(...earlier);
+      this.row += earlier.length;
       this.render({ insertedAbove: true });
     }
 
@@ -121,6 +140,7 @@
      */
     render({ insertedAbove = false } = {}) {
       const activeTab = getActiveTab();
+      if (this.target.dataset) this.target.dataset.vtGrid = activeTab?.kind === 'terminal' ? 'true' : 'false';
       // Put the insertion marker at the real VT cursor, without adding any
       // character to the copied transcript or the live shell input.
       const parent = this.target.parentElement;
@@ -128,10 +148,11 @@
       const visibleDiscord = this.target === getElement('terminal-output') && activeTab?.kind === 'discord';
       const visibleBedrock = this.target === getElement('terminal-output') && activeTab?.kind === 'bedrock';
       const followTail = !visibleDiscord || activeTab.followTail;
-      const line = this.lines[this.lines.length - 1] || '';
-      const before = this.lines.slice(0, -1).join('\n');
-      const prefix = (this.lines.length > 1 ? before + '\n' : '') + line.slice(0, this.current);
-      const suffix = line.slice(this.current);
+      const line = this.lines[this.row] || '';
+      const before = this.lines.slice(0, this.row).join('\n');
+      const after = this.lines.slice(this.row + 1);
+      const prefix = (this.row > 0 ? before + '\n' : '') + line.padEnd(this.current, ' ').slice(0, this.current);
+      const suffix = line.slice(this.current) + (after.length ? '\n' + after.join('\n') : '');
       const caret = document.createElement('span');
       caret.className = 'terminal-cursor';
       caret.setAttribute('aria-hidden', 'true');
@@ -161,7 +182,7 @@
     reset() {
       this.lines = [''];
       this.history = [];
-      this.current = 0;
+      this.current = 0; this.row = 0; this.wrapPending = false; this.esc = '';
       this.render();
     }
   }

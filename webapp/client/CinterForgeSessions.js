@@ -203,6 +203,7 @@ CinterForgeState.activateTab = async function activateTab(tab) {
       CinterForgeState.focusTerminal();
       if (tab.session) {
         const size = CinterForgeState.terminalSize();
+        tab.display.setSize(size);
         CinterForgeState.terminalSocketCommand(tab, {type:'resize', ...size});
       }
     } else {

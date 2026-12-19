@@ -68,12 +68,62 @@ def test_one_desktop_document(tmp_path, platform, browser_debug):
     assert document.count('data-workspace-switcher') == 1
     assert document.count('id="terminal-output"') == 1
     assert document.index('CinterForgeDesktopBootstrap.js') < document.index('/Code/CinterForge.js')
+    assert '<script data-cinter-source="/client/CinterForgeDesktopBootstrap.js">' in document
+    assert '<script src="/client/CinterForgeDesktopBootstrap.js">' not in document
+    assert document.index('window.CINTERFORGE_DESKTOP_HOST = true;') < document.index('/Code/CinterForge.js')
     assert document.index('CinterForgeDesktop.js') < document.index('CinterForgeSessions.js')
     assert document.index('id="workspace"') < document.index('id="cinter-native-workspaces"')
     assert 'data-cph-token="test&amp;token"' in document
     assert f'data-cinter-platform="{platform}"' in document
     assert ('data-cinter-browser-debug="true"' in document) is browser_debug
     assert document.count('id="code-menu-zone"') == 1
+
+
+def test_desktop_failed_resource_does_not_enter_public_workspace(tmp_path):
+    import shutil
+    playwright = pytest.importorskip('playwright.sync_api')
+    executable = shutil.which('chromium') or shutil.which('chromium-browser')
+    if not executable:
+        pytest.skip('Chromium not installed')
+    (tmp_path / 'index.html').write_text('<html><head><script src="/Code/CinterForge.js"></script></head>'
+        '<body id="mainBody" onload="setTimeout(function(){Cinter.Initialize()}, 50)">'
+        '<div data-workspace-switcher></div><div data-workspace-container></div></body></html>')
+    document = DESKTOP.compose_desktop(tmp_path, REPO / 'webapp', 'fixture', 'mac').decode()
+    requested = []
+    with playwright.sync_playwright() as engine:
+        browser = engine.chromium.launch(executable_path=executable, args=['--no-sandbox'])
+        try:
+            page = browser.new_page()
+            def route_resource(route):
+                from urllib.parse import urlsplit
+                url = urlsplit(route.request.url)
+                requested.append((url.port, url.path))
+                if url.path == '/':
+                    route.fulfill(content_type='text/html', body=document)
+                elif url.path == '/Code/CinterForge.js':
+                    route.fulfill(content_type='application/javascript',
+                                  body=(WEBAPP / 'static/Code/CinterForge.js').read_text())
+                else:
+                    route.abort('connectionreset')
+            page.route('**/*', route_resource)
+            try:
+                page.goto('http://127.0.0.1:20300/', wait_until='load')
+            except playwright.Error as error:
+                if 'ERR_BLOCKED_BY_ADMINISTRATOR' in str(error):
+                    pytest.skip('Managed browser policy blocks loopback navigation')
+                raise
+            alert = page.get_by_role('alert')
+            assert 'Desktop startup resource load failed' in alert.inner_text()
+            assert '/client/CinterForgeAPI.js' in alert.inner_text()
+            assert alert.get_by_role('button', name='Reload Desktop').is_visible()
+            assert page.evaluate('window.CINTERFORGE_DESKTOP_HOST') is True
+            assert page.evaluate('Cinter.Web.enabled') is False
+            assert page.evaluate('async () => (await window.CinterForgeDesktopStartup.ready).ok') is False
+            assert page.evaluate('Boolean(window.__cinterInitialized)') is False
+            assert not any(port == 20383 or path == '/client/CinterForgeDesktopBootstrap.js'
+                           for port, path in requested)
+        finally:
+            browser.close()
 
 
 @pytest.mark.parametrize('browser_debug', [False, True])
@@ -104,6 +154,17 @@ def test_desktop_menu_default(tmp_path, monkeypatch, browser_debug):
     monkeypatch.setattr(sessions, '_load_bedrock_manager', no_bedrock)
     server = http.CinterForgeHTTPServer(builds, browser_debug=browser_debug)
     try:
+        # The startup burst must fit in the kernel queue even before the
+        # serving thread is scheduled (Python 3.11 default is only five).
+        import socket
+        assert server.request_queue_size >= 128
+        connections = []
+        try:
+            for _ in range(32):
+                connections.append(socket.create_connection(('127.0.0.1', server.server_port), timeout=1))
+        finally:
+            for connection in connections:
+                connection.close()
         class Request(routes.CinterForgeHTTPRoutes):
             path = '/api/ui/html-menus'
             def _local(self): return True
@@ -115,6 +176,47 @@ def test_desktop_menu_default(tmp_path, monkeypatch, browser_debug):
         request.server = server
         request.do_GET()
         assert request.response == (200, {'show': True})
+        # Check actual GET responses for every Terminal startup asset, not
+        # merely the presence of files or the composition of the HTML. The
+        # native shell and the two static owners share this HTTP listener.
+        from concurrent.futures import ThreadPoolExecutor
+        from http.client import HTTPConnection
+        import threading
+        from runtime import CinterForgeSettings
+        terminal = CinterForgeSettings.ASSETS
+        site = DESKTOP.desktop_site(builds)
+        site.mkdir(parents=True)
+        (site / 'index.html').write_text('<html><head><script src="/Code/CinterForge.js"></script></head>'
+            '<body data-workspace-container></body></html>')
+        (site / 'Code').mkdir()
+        (site / 'Code/CinterForge.js').write_text('/* WebApp owner fixture */')
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            def get(path):
+                connection = HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+                try:
+                    connection.request('GET', path, headers={'Cookie': 'cinter_native=' + server.native_cookie})
+                    response = connection.getresponse()
+                    return response.status, response.read()
+                finally:
+                    connection.close()
+            status, document = get('/')
+            assert status == 200 and b'data-cinter-desktop="true"' in document
+            parsed = DESKTOP._TerminalDocument()
+            parsed.feed((terminal / 'index.html').read_text(encoding='utf-8'))
+            paths = ['/css/terminal.css', '/css/card-frames.css',
+                     '/client/CinterForgeDesktop.js', *parsed.scripts]
+            assert len(paths) == len(set(paths))
+            # The WebApp serves its own assets independently from Terminal.
+            assert get('/Code/CinterForge.js') == (200, (site / 'Code/CinterForge.js').read_bytes())
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for path, result in zip(paths, pool.map(get, paths)):
+                    assert result == (200, (terminal / path[1:]).read_bytes()), path
+            assert get('/runtime/CinterForgeHTTPRoutes.py')[0] == 404
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
     finally:
         server.server_close()
         server.log.close()
@@ -417,6 +519,29 @@ def test_native_conversation_routes_require_exact_origin(route):
     assert handler.response[0] == 400 and not handler.calls
 
 
+@pytest.mark.parametrize('route', ['/chat', '/title'])
+def test_native_forge_text_generation_route(route):
+    path = '/card-service' + route + '?prompt=fixture'
+    handler = Handler(path, native=False)
+    assert DESKTOP.proxy_card_service(handler, 'GET')
+    assert handler.response[0] == 403 and not handler.calls
+    handler = Handler(path, origin='http://127.0.0.1:20300')
+    assert DESKTOP.proxy_card_service(handler, 'GET')
+    assert handler.calls == [('GET', route + '?prompt=fixture')]
+    assert handler.response[0] == 200
+
+
+def test_native_asset_root_without_devtools(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.assets.CinterForgeAssetViews import root_for_state
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path / 'CinterForge'))
+    monkeypatch.delenv('CINTERFORGE_DESKTOP_USER_DATA_ROOT', raising=False)
+    monkeypatch.delenv('CINTERFORGE_ASSETS_ROOT', raising=False)
+    assert root_for_state(tmp_path / 'Builds') == tmp_path / 'CinterForge/Assets'
+    assert not (tmp_path / 'Builds').exists()
+    assert not (tmp_path / 'CinterForge').exists()
+
+
 def test_native_feature_inventory_route():
     path = '/card-service/native/feature-inventory'
     handler = Handler(path, native=False)
@@ -489,6 +614,40 @@ def test_native_projects_catalog_uses_workspace_without_exposing_paths(tmp_path)
     result = DESKTOP.desktop_project_catalog(owner)
     assert [row['story_id'] for row in result['projects']] == ['STORY-Dracula', 'STORY-Zork-I']
     assert str(tmp_path) not in json.dumps(result)
+
+
+def test_native_story_packs_open_built_outputs_only(tmp_path, monkeypatch):
+    import threading
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.CinterForgePreview import resolve_preview
+    story = tmp_path / 'STORY-Example'
+    game = story / 'Game'
+    site = story / 'Site'
+    game.mkdir(parents=True)
+    site.mkdir()
+    (game / 'manifest.json').write_text(json.dumps({'schema': 'cinterforge.if.packs.v4',
+        'kind': 'playable-pack', 'story_id': story.name, 'entry': 'index.html', 'title': 'Example', 'author': 'Test'}))
+    (game / 'index.html').write_text('<html>Game</html>')
+    (game / 'thumbnail.png').write_bytes(b'fixture')
+    (site / 'index.html').write_text('<html>Site</html>')
+    author_only = tmp_path / 'STORY-Unbuilt'
+    author_only.mkdir()
+    workspace = SimpleNamespace(lock=threading.RLock(), roots=[('Projects', tmp_path)], html_previews={},
+        _story_projects=lambda: [story, author_only],
+        _story_project=lambda body: tmp_path / body['story'], _current_story=lambda: story)
+    owner = SimpleNamespace(code_workspace=workspace)
+    result = DESKTOP.desktop_story_pack_catalog(owner)
+    assert [row['title'] for row in result['packs']] == ['Example']
+    assert str(tmp_path) not in json.dumps(result)
+    assert result['packs'][0]['artwork'] == '/api/collection/story-packs/artwork/STORY-Example'
+    assert DESKTOP.desktop_story_pack_artwork(story, game) == game / 'thumbnail.png'
+    for mode, expected in [('game', game), ('site', site)]:
+        preview = DESKTOP.desktop_story_pack_preview(owner, story.name, mode)
+        assert resolve_preview(workspace, preview['url'])[1] == expected / 'index.html'
+        active = DESKTOP.desktop_story_pack_preview(owner, None, mode)
+        assert resolve_preview(workspace, active['url'])[1] == expected / 'index.html'
+    with pytest.raises(FileNotFoundError):
+        DESKTOP.desktop_story_pack_preview(owner, author_only.name, 'game')
 
 
 @pytest.mark.parametrize('target,arch', [('mac', 'arm64'), ('win', 'x64'), ('linux', 'x64')])
@@ -1111,8 +1270,12 @@ def test_current_catalog_and_checkout_free_initialization(tmp_path, monkeypatch)
     io_root.mkdir(parents=True)
     server = REPO.parent / 'CinterForgeServer/cf/io'
     for name in ('CinterHTTP.py', 'CinterLocalHTTP.py', 'CinterLog.py', 'CinterIO.py',
-                 'CinterFileIO.py', 'CinterSession.py', 'CinterSteam.py', 'CinterPluginCatalog.py'):
+                 'CinterFileIO.py', 'CinterSession.py', 'CinterSteam.py', 'CinterPluginCatalog.py', 'CinterPluginScripts.py'):
         shutil.copy2(server / name, io_root / name)
+    plugin_root = application / 'PluginCode'
+    plugin_root.mkdir()
+    shutil.copy2(REPO.parent / 'CinterForgePlugins/Assistants/Creative Suite/PluginCode/EXPERIENCE-TCG.js',
+                 plugin_root / 'EXPERIENCE-TCG.js')
     monkeypatch.setenv('CINTERFORGE_DESKTOP_APP_ROOT', str(app_builds))
     monkeypatch.setenv('CINTERFORGE_DESKTOP_SITE_ROOT', str(site))
     monkeypatch.setenv('CINTERFORGE_DESKTOP_CATALOG_ROOT', str(catalog))
@@ -1158,6 +1321,15 @@ async def verify():
     handle = await start_local_listener(http._make_app(token), "127.0.0.1", 0)
     try:
         async with ClientSession() as client:
+            script_url = f"http://127.0.0.1:{handle.port}/cinter/plugin-script?template=EXPERIENCE-TCG-Food"
+            async with client.get(script_url) as response:
+                assert response.status == 401
+            async with client.get(script_url, headers={"X-CPH-Token": token}) as response:
+                assert response.status == 200, await response.text()
+                assert response.content_type == "text/javascript"
+                assert await response.read() == (Path(sys.argv[1]) / "PluginCode/EXPERIENCE-TCG.js").read_bytes()
+            async with client.get(script_url.replace("EXPERIENCE-TCG-Food", "Missing"), headers={"X-CPH-Token": token}) as response:
+                assert response.status == 404
             url = f"http://127.0.0.1:{handle.port}/Code/Workspaces/app_mode.json?mode=Desktop"
             async with client.get(url) as response:
                 assert response.status == 401
@@ -4448,6 +4620,26 @@ uci.get_cached_embedded_json_blobs = lambda *args: blobs
 sys.modules[uci.__name__] = uci
 from cf.ai import CinterBrain as brain
 assert brain._embedded_conversation_data('fixture.jpg') == conv
+cards = Path(sys.argv[2]) / 'Cards'
+working = Path(sys.argv[2]) / 'WorkingJson'
+working.mkdir()
+imported = cards / 'CONV' / 'imported'
+imported.mkdir(parents=True)
+card_uci = 'TEST01CONV20261218CINTER#1en'
+draft_uci = 'TEST01CONV20261218CINTER#2en'
+(imported / (card_uci + '.jpg')).write_bytes(b'fixture')
+originals = (brain.cinterforgeCardsPath, brain._local_conv_user_folder, brain.conversations_dir)
+brain.cinterforgeCardsPath = lambda: str(cards)
+brain._local_conv_user_folder = lambda: 'Local (TEST01)'
+brain.conversations_dir = lambda: str(working)
+Path(brain.conversation_json_path(draft_uci)).write_text(json.dumps({**conv, 'uci': draft_uci, 'conv_type':'CONV-CINTER'}))
+rows = {row['uci']: row for row in brain.list_conversations()}
+assert rows[card_uci]['card_uri'] == '/user?/Cards/CONV/imported/TEST01CONV20261218CINTER%231en.jpg', rows
+assert rows[draft_uci]['draft'] and not rows[draft_uci]['thumbnail_uri'], rows
+assert brain.load_conversation(card_uci)['draft'] is False
+brain.cinterforgeCardStoragePathForUCI = lambda uci: str(imported)
+assert brain.load_conversation(draft_uci)['draft'] is True
+brain.cinterforgeCardsPath, brain._local_conv_user_folder, brain.conversations_dir = originals
 brain._apply_text_model_contract = lambda *args: None
 calls = []
 async def generate(prompt, cinter, user, **kwargs):
@@ -4497,6 +4689,14 @@ reply = asyncio.run(speak.processPromptText('Tell me a joke', owner, 'local',
     system_prompt='You are a friendly assistant.', be_silent=True, rag_query='Tell me a joke',
     conversation_mode='direct', conversation_history=('user: Hello',)))
 assert reply == 'I said, "Hello!"'
+assert speak._clean_helper_output('Neon ruins, shattered towers, blue fog', 'prompt') == 'Neon ruins, shattered towers, blue fog'
+assert speak._clean_helper_output('Neon Ruins', 'title') == 'Neon Ruins'
+for text, kind in [('Please write an image prompt for the theme Cyber Ruins', 'prompt'),
+                   ('I understand you are concerned about proper use','title'),
+                   ('Use only one visual phrase. ' * 20, 'prompt')]:
+    try: speak._clean_helper_output(text, kind)
+    except ValueError: pass
+    else: raise AssertionError('Invalid generated text accepted')
 # Real Diffusers adapter with the pipeline itself doubled; no model download.
 from cf.ai import CinterAIRuntime as runtime
 class Pipeline:
@@ -4517,7 +4717,7 @@ for slider, expected in [(0,1.0),(60,7.6),(100,12.0)]:
 assert len(pipe.calls)==3 and all(c['num_inference_steps']==31 for c in pipe.calls)
 '''
     run = subprocess.run([os.environ.get('PYTHON', 'python3'), '-c', script,
-                          str(REPO.parent / 'CinterForgeServer')], capture_output=True, text=True)
+                          str(REPO.parent / 'CinterForgeServer'), str(tmp_path)], capture_output=True, text=True)
     assert run.returncode == 0, run.stdout + run.stderr
 
 
@@ -4630,6 +4830,20 @@ def test_staged_host_scripts_use_authored_variants(tmp_path):
         selected = resolver.resolve_host_script(root, template)
         assert selected.name == script + '.js'
         assert f'RegisterCinterForgePlugin("{template}"' in selected.read_text()
+    # Cold start with a concrete authored SVG variant, not a preloaded family.
+    for template in ('EXPERIENCE-TCG-Food', 'EXPERIENCE-TCG-Land',
+                     'EXPERIENCE-TCG-Vehicle', 'EXPERIENCE-TCG-Item', 'EXPERIENCE-TCG-Warrarior'):
+        selected = resolver.resolve_host_script(root, template)
+        assert selected.name == 'EXPERIENCE-TCG.js'
+        assert 'RegisterCinterForgePlugin("EXPERIENCE-TCG"' in selected.read_text()
+    # An exact variant implementation wins over a family implementation.
+    exact = root / 'EXPERIENCE-TCG-Food.js'
+    exact.write_text('// exact variant fixture')
+    assert resolver.resolve_host_script(root, 'EXPERIENCE-TCG-Food') == exact
+    exact.unlink()
+    exact.symlink_to(root / 'EXPERIENCE-TCG.js')
+    with pytest.raises(FileNotFoundError, match='Unsafe staged host script'):
+        resolver.resolve_host_script(root, 'EXPERIENCE-TCG-Food')
     with pytest.raises(ValueError):
         resolver.resolve_host_script(root, '../CinterCore')
     with pytest.raises(FileNotFoundError):

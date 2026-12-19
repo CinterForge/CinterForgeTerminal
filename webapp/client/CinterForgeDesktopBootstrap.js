@@ -19,6 +19,41 @@ window.CinterForgeDesktopStartup = {
     }
 };
 
+// Catch failed top-level, same-origin startup resources before the WebApp
+// selects a workspace. In particular, a lost deferred Terminal script must
+// not leave a plausible-looking but nonfunctional partial desktop.
+(() => {
+    const failed = new Set();
+    const startup = window.CinterForgeDesktopStartup;
+    let loading = true;
+    window.addEventListener("error", event => {
+        const target = event.target;
+        if (!loading || target?.ownerDocument !== document) return;
+        const isScript = target.tagName === "SCRIPT" && target.src;
+        const isStyle = target.tagName === "LINK" && target.rel === "stylesheet" && target.href;
+        if (!isScript && !isStyle) return;
+        const url = new URL(isScript ? target.src : target.href, window.location.href);
+        if (url.origin === window.location.origin) failed.add(url.pathname);
+    }, true);
+    window.addEventListener("load", () => {
+        loading = false;
+        if (!failed.size) return;
+        const message = "Desktop startup resource load failed:\n" + [...failed].join("\n");
+        startup.complete(new Error(message));
+        console.error("[CinterForge Desktop] " + message);
+        // Independent of the WebApp's CSS, JS and splash implementation.
+        const panel = document.createElement("div");
+        panel.setAttribute("role", "alert");
+        panel.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:#101825;color:#fff;padding:32px;overflow:auto;font:16px system-ui;white-space:pre-wrap";
+        panel.textContent = message + "\n\nThe desktop did not start. Reload to try again.\n\n";
+        const reload = document.createElement("button");
+        reload.textContent = "Reload Desktop";
+        reload.addEventListener("click", () => window.location.reload());
+        panel.appendChild(reload);
+        document.body.appendChild(panel);
+    }, {once: true});
+})();
+
 // Only the authenticated external developer shell forwards browser diagnostics.
 // Do not serialize objects, request/response bodies, headers or stack traces.
 (() => {

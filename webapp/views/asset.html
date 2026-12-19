@@ -54,6 +54,41 @@ async function ensureBabylon(){if(!window.BABYLON)throw new Error('Staged origin
    if(window.CINTERFORGE_IF_HOST_API_READY!==true)throw new Error('Original IFPlayer authoring host not ready');
    const query=new URLSearchParams(location.search);
    const uci=query.get('uci');
+   if(query.get('candidate')==='1'&&!uci&&!query.get('job')){
+     const candidate=JSON.parse(sessionStorage.getItem('cfconverter.selectedAsset.v1')||'null');
+     if(!candidate||!candidate.id||!candidate.provider)throw new Error('Select an asset in Media Search first');
+     CIFAssetLibrary.savedLibrary=await CIFRuntime.assetCommand({operation:'saved-list'});
+     const matches=CIFAssetLibrary.AssignmentSavedRows().filter(row=>row.uci&&String(row.version.provider||'').toLowerCase()===String(candidate.provider).toLowerCase()&&String(row.version.asset_id||'')===String(candidate.id));
+     const ids=[...new Set(matches.map(row=>row.uci))];
+     if(ids.length===1){location.replace('/assets-library/asset?uci='+encodeURIComponent(ids[0]));return;}
+     const panel=document.getElementById('objaverse-results');
+     const section=document.createElement('section');section.style.cssText='padding:24px;color:inherit';
+     const title=document.createElement('h2');title.textContent=String(candidate.title||candidate.id);section.append(title);
+     const attribution=document.createElement('p');attribution.textContent=[candidate.provider,candidate.creator,candidate.license].filter(Boolean).join(' · ');section.append(attribution);
+     const info=document.createElement('p');info.textContent=ids.length?'Multiple imported versions match. Open the intended UCI from Voxel.':'No imported model found. Import a permitted GLB to preview, Re-Blockify or edit it here.';section.append(info);
+     try{const url=new URL(candidate.source_url);if(url.protocol==='https:'||url.protocol==='http:'){const link=document.createElement('a');link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';link.textContent='Open provider source';section.append(link);}}catch(_){}
+     if(!ids.length){const button=document.createElement('button');button.type='button';button.textContent='Import';button.style.margin='12px';button.onclick=async()=>{
+       try{
+         const native=window.top.CinterForgeClientState;
+         if(candidate.converted===true && candidate.provider==='Converter'){
+           if(!/^[A-Za-z0-9_-]+$/.test(String(candidate.id))||!/^.+\.glb$/i.test(String(candidate.title)))throw new Error('Invalid conversion output');
+           if(typeof native?.uploadAssetFile!=='function')throw new Error('Native import unavailable');
+           button.disabled=true;
+           const response=await fetch('/creative-suite/media-encoder/api/download/'+encodeURIComponent(candidate.id),{credentials:'same-origin'});
+           if(!response.ok)throw new Error('Converted GLB unavailable (HTTP '+response.status+')');
+           const limit=256*1024*1024;
+           if(Number(response.headers.get('Content-Length'))>limit)throw new Error('Converted GLB exceeds native picker limit; download and import by path');
+           const blob=await response.blob();
+           if(!blob.size||blob.size>limit)throw new Error('Invalid converted GLB size');
+           await native.uploadAssetFile(new window.top.File([blob],String(candidate.title).split(/[\\/]/).pop(),{type:'model/gltf-binary'}));
+         }else{
+           if(typeof native?.openAssetPicker!=='function')throw new Error('Native import picker unavailable');
+           native.openAssetPicker();
+         }
+       }catch(error){status.textContent=error.message;}finally{button.disabled=false;}
+     };section.append(button);}
+     panel.replaceChildren(section);return;
+   }
    if(!uci&&!query.get('job')){returnToReport();return;}
    const job=query.get('job');
    if(job&&!uci)document.documentElement.classList.add('asset-batch-running');

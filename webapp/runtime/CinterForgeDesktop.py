@@ -102,7 +102,13 @@ def compose_desktop(site: Path, terminal: Path, token: str, platform: str, *,
         attributes += ' data-cinter-browser-debug="true"'
     document = document[:opening.end()-1] + attributes + document[opening.end()-1:]
     head = re.search(r'<head\b[^>]*>', document, re.I)
-    bootstrap = '<script src="/client/CinterForgeDesktopBootstrap.js"></script>'
+    # Native identity and the startup handshake must not depend on a separate
+    # HTTP request. If that request is lost, the public WebApp otherwise starts
+    # in browser mode and silently attempts its unrelated 20383 preview API.
+    source = (terminal / 'client/CinterForgeDesktopBootstrap.js').read_text(encoding='utf-8')
+    if re.search(r'</script', source, re.I):
+        raise RuntimeError('Unsafe inline Desktop bootstrap')
+    bootstrap = '<script data-cinter-source="/client/CinterForgeDesktopBootstrap.js">' + source + '</script>'
     document = document[:head.end()] + bootstrap + document[head.end():]
     # Load Terminal styles after the WebApp styles. They are scoped to its
     # session surface; the WebApp workspace and status bar remain authoritative.
@@ -428,6 +434,67 @@ def desktop_project_catalog(owner):
     return {'projects': sorted(rows.values(), key=lambda row: row['title'].casefold())}
 
 
+def _playable_story_metadata(project, game):
+    manifest = game / 'manifest.json'
+    entry = game / 'index.html'
+    if any(p.is_symlink() for p in (project, game, manifest, entry)) or not manifest.is_file() or not entry.is_file():
+        return None
+    meta = json.loads(manifest.read_text(encoding='utf-8'))
+    if (meta.get('schema'), meta.get('kind'), meta.get('story_id'), meta.get('entry')) != (
+            'cinterforge.if.packs.v4', 'playable-pack', project.name, 'index.html'):
+        return None
+    return meta
+
+
+def desktop_story_pack_artwork(project, game):
+    """Use the actual built Pack artwork (or its authored Project thumbnail)."""
+    for folder in (game, project):
+        for name in ('thumbnail.png', 'thumbnail.jpg', 'thumbnail.jpeg', 'thumbnail.webp'):
+            path = folder / name
+            if (not any(p.is_symlink() for p in (project, folder, path)) and path.is_file()
+                    and path.resolve().is_relative_to(project.resolve()) and path.stat().st_size <= 16 * 1024 * 1024):
+                return path
+    return None
+
+
+def desktop_story_pack_catalog(owner):
+    """Only expose built, playable installed Story packs; not authoring-only projects."""
+    from runtime.assets.project_paths import project_game_root
+    workspace = owner.code_workspace
+    with workspace.lock:
+        rows = {}
+        for project in workspace._story_projects():
+            game = project_game_root(project)
+            meta = _playable_story_metadata(project, game)
+            if meta is None:
+                continue
+            rows.setdefault(project.name, {'story_id': project.name,
+                'title': meta.get('title') or project.name[6:].replace('-', ' '),
+                'description': meta.get('description') or '', 'author': meta.get('author') or '',
+                'version': meta.get('version') or '', 'site': (project / 'Site/index.html').is_file(),
+                'artwork': '/api/collection/story-packs/artwork/' + project.name if desktop_story_pack_artwork(project, game) else ''})
+        return {'packs': sorted(rows.values(), key=lambda row: row['title'].casefold())}
+
+
+def desktop_story_pack_preview(owner, story_id, mode):
+    from runtime.assets.project_paths import project_game_root
+    from runtime.CinterForgePreview import open_preview
+    if mode not in ('game', 'site'):
+        raise ValueError('Invalid Story Pack action')
+    workspace = owner.code_workspace
+    with workspace.lock:
+        project = workspace._story_project({'story': story_id}) if story_id else workspace._current_story()
+        if project is None or project not in workspace._story_projects():
+            raise FileNotFoundError('Select a built Story in Code first')
+        game = project_game_root(project)
+        if _playable_story_metadata(project, game) is None:
+            raise FileNotFoundError('Build the Story before playing')
+        entry = (game if mode == 'game' else project / 'Site') / 'index.html'
+        if any(p.is_symlink() for p in (entry, entry.parent, project)) or not entry.resolve().is_relative_to(project.resolve()):
+            raise ValueError('Unsafe Story Pack entry')
+        return open_preview(workspace, entry.resolve())
+
+
 def card_service_launch_contract(owner):
     """Resolve the one staged CardService for the explicit native runtime mode.
 
@@ -534,7 +601,7 @@ def proxy_card_service(handler, method):
     route = urlsplit(target).path
     reads = {'/Code/Workspaces/app_mode.json', '/gallery', '/user', '/nextControlCardUCI',
              '/api/v1/virtual-folders', '/native/feature-inventory', '/native/forge-models', '/native/forge-generation', '/native/forge-image',
-             '/automation/installed-plugins', '/cinter/file', '/cinter/plugin-script', '/identifire/image', '/identifire/registry'}
+             '/automation/installed-plugins', '/cinter/file', '/cinter/plugin-script', '/identifire/image', '/identifire/registry', '/chat', '/title'}
     writes = {'/saveCard', '/lastLoadedCard', '/api/v1/virtual-folders',
               '/identifire/native-cache', '/identifire/native-operation', '/registryCache', '/native/forge-models', '/native/forge-generation'} | conversation_routes
     folder_item = route.startswith(VIRTUAL_FOLDERS + '/')

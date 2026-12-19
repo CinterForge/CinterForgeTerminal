@@ -125,9 +125,8 @@ document.getElementById('filter').addEventListener('input',event=>{
 '''
 
 
-def generate(builds: Path) -> dict:
-    builds = Path(builds).expanduser().resolve()
-    library = builds / "Assets"
+def render_gallery(library: Path) -> tuple[str, int]:
+    library = Path(library).expanduser().resolve()
     if not library.is_dir():
         raise FileNotFoundError(f"Canonical shared assets library missing: {library}")
     cards = []
@@ -151,6 +150,12 @@ def generate(builds: Path) -> dict:
         cards.append(_card(manifest, source.parent, library))
     page = (HTML.replace("__COUNT__", str(len(cards)))
                 .replace("__CARDS__", "\n".join(cards)))
+    return page, len(cards)
+
+
+def generate(builds: Path) -> dict:
+    library = Path(builds).expanduser().resolve() / "Assets"
+    page, count = render_gallery(library)
     output = library / "AssetGallery.html"
     temp = library / "AssetGallery.html.partial"
     try:
@@ -158,7 +163,7 @@ def generate(builds: Path) -> dict:
         os.replace(temp, output)
     finally:
         temp.unlink(missing_ok=True)
-    return {"path": str(output), "assets": len(cards), "viewer": "terminal-asset-view"}
+    return {"path": str(output), "assets": count, "viewer": "terminal-asset-view"}
 
 
 def main(argv: list[str] | None = None) -> int:

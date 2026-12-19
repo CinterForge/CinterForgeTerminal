@@ -63,6 +63,12 @@ from runtime.CinterForgeWebSockets import NumericHTTPServer
 
 class CinterForgeHTTPServer(NumericHTTPServer):
     daemon_threads = True
+    # Python 3.11's default TCP accept backlog is only five. The integrated
+    # WebView fetches the Hugo shell and many deferred Terminal resources in
+    # parallel; macOS can reset queued connections when this backlog fills.
+    # Keep enough room for a startup burst, without changing the HTTP routes,
+    # authorization or the per-request execution model.
+    request_queue_size = 128
     # Unix permits reuse after a closed connection, not a second active listener.
     # Windows SO_REUSEADDR can steal an active port: keep exclusive ownership there.
     allow_reuse_address = os.name != 'nt'

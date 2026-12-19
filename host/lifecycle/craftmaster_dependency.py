@@ -586,7 +586,8 @@ def setup_receipts_present(builds: Path, targets: tuple[str, ...]) -> bool:
         if result.returncode != 0:
             return False
         owner = craftmaster_bedrock_module(builds, 'CinterForgeJava')
-        cm = owner.provider(source / 'lifecycle', staged=False)
+        cm = owner.provider(source / 'lifecycle', staged=False,
+                            reference_root=_host_saves_root(builds) / 'CinterForge/ReferenceData')
         root = builds / 'Applications/CinterForgeCraftMaster/Server/Java'
         if not cm.java_eula_accepted(root):
             return False
@@ -916,7 +917,8 @@ def setup_craftmaster(builds: Path, *, targets: tuple[str, ...] = TARGETS,
     if targets:
         owner = craftmaster_bedrock_module(builds, 'CinterForgeJava')
         source, _ = _source_roots(builds)
-        cm = owner.provider(source / 'lifecycle', staged=False)
+        cm = owner.provider(source / 'lifecycle', staged=False,
+                            reference_root=_host_saves_root(builds) / 'CinterForge/ReferenceData')
         root = builds / 'Applications/CinterForgeCraftMaster/Server/Java'
         cm.require_java_eula(root)
         cache = _host_saves_root(builds) / 'CinterForge/ReferenceData/Java' / cm.JAVA_VERSION

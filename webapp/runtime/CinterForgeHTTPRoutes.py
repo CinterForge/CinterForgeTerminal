@@ -252,6 +252,31 @@ class CinterForgeHTTPRoutes:
                 self._json(401, {'error': 'LAN login required'})
             return
         from runtime.CinterForgeDesktop import desktop_project_catalog, native_request, proxy_card_service, serve_desktop
+        if path.startswith('/api/collection/story-packs/artwork/') and native_request(self):
+            from runtime.CinterForgeDesktop import desktop_story_pack_artwork, _playable_story_metadata
+            from runtime.assets.project_paths import project_game_root
+            story = path.rsplit('/', 1)[-1]
+            try:
+                if not re.fullmatch(r'STORY-[A-Za-z0-9_-]+', story):
+                    raise ValueError('Invalid Story Pack identity')
+                workspace = self.server.code_workspace
+                with workspace.lock:
+                    project = workspace._story_project({'story': story})
+                    game = project_game_root(project)
+                    art = desktop_story_pack_artwork(project, game) if _playable_story_metadata(project, game) else None
+                    if art is None:
+                        raise FileNotFoundError('Built Story Pack artwork unavailable')
+                    self._send(200, art.read_bytes(), mimetypes.guess_type(art.name)[0] or 'application/octet-stream')
+            except (OSError, ValueError, RuntimeError):
+                self._json(404, {'error': 'Story Pack artwork unavailable'})
+            return
+        if path == '/api/collection/story-packs' and native_request(self):
+            try:
+                from runtime.CinterForgeDesktop import desktop_story_pack_catalog
+                self._json(200, desktop_story_pack_catalog(self.server))
+            except (OSError, ValueError, RuntimeError) as error:
+                self._json(500, {'error': str(error)})
+            return
         if path == '/ifplayer/api/projects' and native_request(self):
             try:
                 self._json(200, desktop_project_catalog(self.server))
@@ -1731,6 +1756,40 @@ class CinterForgeHTTPRoutes:
                         self.server.html_menus_override = action == 'show'
                     visible = self.server.html_menus_override
                 self._json(200, {'show': visible})
+                return
+            if route == '/api/collection/story-packs/open':
+                from runtime.CinterForgeDesktop import native_request, desktop_story_pack_preview
+                if not native_request(self) or self.headers.get('Origin') != 'http://' + self.headers.get('Host', ''):
+                    raise PermissionError('Native Story Pack request required')
+                story = body.get('story_id')
+                if body.get('active_story') is True and story is None:
+                    pass  # Resolve the current Code selection on the native host.
+                elif not isinstance(story, str) or not re.fullmatch(r'STORY-[A-Za-z0-9_-]+', story):
+                    raise ValueError('Invalid Story Pack identity')
+                self._json(200, desktop_story_pack_preview(self.server, story, body.get('mode')))
+                return
+            if route == '/api/code/story/open':
+                from runtime.CinterForgeDesktop import native_request
+                if not native_request(self) or self.headers.get('Origin') != 'http://' + self.headers.get('Host', ''):
+                    raise PermissionError('Native Code Story request required')
+                if not self._code_authorized():
+                    raise PermissionError('Code authorization required')
+                story = body.get('story_id')
+                if not isinstance(story, str) or not re.fullmatch(r'STORY-[A-Za-z0-9_-]+', story):
+                    raise ValueError('Invalid Story project identity')
+                result = self.server.code_workspace.operation({'operation': 'application-command', 'args': ['story', 'open', story]})
+                action = result.get('workspace_action')
+                if action == 'reload':
+                    with self.server.code_sessions_lock:
+                        previous = list(self.server.code_sessions.values())
+                        self.server.code_sessions.clear()
+                    for item in previous:
+                        if isinstance(item, _CinterForgeSessions.CinterForgeTerminalSession) and not _CinterForgeGuestShells._is_owned_guest_shell(self.server, item):
+                            item.close()
+                if action in ('reload', 'open'):
+                    with self.server.debug_lock:
+                        self.server.code_actions.append({'reload': action == 'reload'})
+                self._json(200, {'ok': True, **result})
                 return
             if route == '/api/code/open':
                 source_id = str(body.get('session_id', ''))

@@ -64,8 +64,10 @@ const path = require("node:path");
     const splash = {style: {}, querySelector: () => startupMessage};
     let reply = {ok: false, status: 503, body: {error: "CinterCore missing module"}};
     let requested = [];
+    const events = {};
     const context = {
-        window: {location: {protocol: "http:", port: "20300", pathname: "/"}},
+        window: {location: {protocol: "http:", port: "20300", pathname: "/", origin: "http://127.0.0.1:20300"},
+            addEventListener(name, fn) { events[name] = fn; }},
         document: {getElementById: () => splash},
         console: {log() {}, error() {}, warn() {}, info() {}},
         performance: {now: () => 0},
@@ -80,6 +82,39 @@ const path = require("node:path");
     vm.runInContext(fs.readFileSync(webapp, "utf8"), context);
     assert.equal(context.window.CINTERFORGE_HOST_MODE, "Terminal");
     const app = context.Cinter;
+    // Simulate WebKit losing a deferred script. Even with the bootstrap
+    // network request eliminated, partial startup must be visibly rejected.
+    {
+        const listeners = {};
+        const panels = [];
+        const makeElement = () => ({style: {}, setAttribute() {}, appendChild() {}, addEventListener() {}});
+        const doc = {documentElement: {dataset: {cinterDesktop: "true"}},
+            createElement: makeElement, body: {appendChild(panel) { panels.push(panel); }}};
+        const win = {location: {protocol: "http:", origin: "http://127.0.0.1:20300", port: "20300", pathname: "/"},
+            addEventListener(name, fn) { listeners[name] = fn; }};
+        const partial = vm.createContext({window: win, document: doc, URL,
+            console: {error() {}, log() {}, warn() {}}});
+        vm.runInContext(fs.readFileSync(bootstrap, "utf8"), partial);
+        vm.runInContext(fs.readFileSync(webapp, "utf8"), partial);
+        assert.equal(partial.Cinter.Web.enabled, false);
+        listeners.error({target: {tagName: "SCRIPT", ownerDocument: doc, src: win.location.origin + "/client/CinterForgeAPI.js"}});
+        listeners.error({target: {tagName: "IMG", ownerDocument: doc, src: win.location.origin + "/optional.png"}});
+        listeners.load();
+        const outcome = await win.CinterForgeDesktopStartup.ready;
+        assert.equal(outcome.ok, false);
+        assert.match(outcome.error, /CinterForgeAPI.js/);
+        assert.doesNotMatch(outcome.error, /optional.png/);
+        assert.equal(panels.length, 1);
+        partial.Cinter.Initialize();
+        assert.equal(win.__cinterInitialized, undefined);
+        // Also verify that an authenticated Desktop HTML marker alone prevents
+        // public API routing if the bootstrap is absent altogether.
+        delete win.CINTERFORGE_DESKTOP_HOST;
+        delete win.CINTERFORGE_WEB_MODE;
+        delete win.CinterForgeDesktopStartup;
+        vm.runInContext(fs.readFileSync(webapp, "utf8"), partial);
+        assert.equal(partial.Cinter.Web.enabled, false);
+    }
     app.viewerServiceBase = "http://127.0.0.1:20300/card-service";
     app.gWorkspaces = registry;
     app.gOriginalWorkspacesJSON = {...registry};
@@ -242,6 +277,49 @@ const path = require("node:path");
     assert.equal(loadedRegistry, true);
     assert.ok(app.gWorkspaceSettings.Identifire && app.gWorkspaceSettings.Vault);
     console.log("Cold Forge CardIO and native workspace registry passed");
+    // A concrete Experience SVG must cold-load the staged family plugin,
+    // initialize it, and retain the selected face through metadata/save prep.
+    const experienceSource = fs.readFileSync(path.join(__dirname,
+        "../../../CinterForgePlugins/Assistants/Creative Suite/PluginCode/EXPERIENCE-TCG.js"), "utf8");
+    const experienceDocument = context.document;
+    const experienceWindow = context.window;
+    const experienceState = app.ApplicationState;
+    const experiencePlugins = app.gPlugins;
+    const experienceLoads = app._templatePluginLoadPromises;
+    context.window.Cinter = app;
+    context.Blob = Blob;
+    context.CinterCompositor = function () { this.initialize = () => {}; };
+    context.setTimeout = setTimeout;
+    context.clearTimeout = clearTimeout;
+    app.gPlugins = {};
+    app._templatePluginLoadPromises = {};
+    app.ApplicationState = {RegisterSessionType: cfg => cfg.id};
+    context.document = {createElement: () => ({}), head: {appendChild(script) {
+        assert.equal(script.src, "/cinter/plugin-script?template=EXPERIENCE-TCG-Food");
+        vm.runInContext(experienceSource, context);
+        script.onload();
+    }}};
+    const experience = await coldForge.ensureTemplateHostPluginLoaded("EXPERIENCE-TCG-Food");
+    assert.equal(experience, app.GetCinterForgePlugin("EXPERIENCE-TCG"));
+    assert.equal(experience._forgeInitializationComplete, true);
+    assert.equal(experience.GetHostConfig().forgeUI.stage.mode, "canvas");
+    for (const face of ["EXPERIENCE-TCG-Food", "EXPERIENCE-TCG-Land"]) {
+        const card = {metadata: {template_name: face, title: "Existing artwork"}};
+        const save = experience.PrepareSaveMetadata(coldForge, {metadata: card.metadata}, card);
+        for (const field of ["template_name", "template", "template_id", "templateId"]) {
+            assert.equal(save[field], face);
+            assert.equal(save.metadata[field], face);
+        }
+        assert.equal(card.template_name, face);
+        assert.equal(save.metadata.title, "Existing artwork");
+    }
+    context.document = experienceDocument;
+    context.window = experienceWindow;
+    app.ApplicationState = experienceState;
+    app.gPlugins = experiencePlugins;
+    app._templatePluginLoadPromises = experienceLoads;
+    console.log("Cold Experience variant plugin registration and saved face identity passed");
+
     // Actual public archive format and canonical CSV/UCI parser, with a
     // controlled HTTP response. Never accept an installed Registry fallback.
     const codeDir = path.dirname(webapp);
@@ -304,6 +382,19 @@ const path = require("node:path");
     assert.match(menus.Years.labels[0], /Public Registry unavailable: HTTP 503/);
     assert.equal(viewer.GetFirstLoadedRegistryUCI(), "");
     assert.equal(app.gUCRegData, privateRegistry);
+    // Real renderer: a line at the right margin does not wrap until another
+    // printable cell; cursor-up edits the earlier physical row, not the tail.
+    const vtWindow = {};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../webapp/client/CinterForgeTerminals.js'), 'utf8'), {window:vtWindow});
+    const VT = vtWindow.CinterForgeTerminals.createVTOutput({getElement:()=>null,getActiveTab:()=>null,paintDiscordDraft:()=>{}});
+    const vt = new VT(null); vt.render = ()=>{}; vt.setSize({cols:5,rows:24});
+    vt.push('abcde'); assert.equal(vt.transcript(),'abcde');
+    vt.setSize({cols:5,rows:24}); // Repeated resize must preserve deferred wrap.
+    vt.push('f'); assert.equal(vt.transcript(),'abcde\nf');
+    vt.push('\x1b[1A\rZ'); assert.equal(vt.transcript(),'Zbcde\nf');
+    vt.push('\x1b[1B\rY'); assert.equal(vt.transcript(),'Zbcde\nY');
+    vt.push('\r\x1b[KQ'); assert.equal(vt.transcript(),'Zbcde\nQ');
+    vt.reset(); assert.equal(vt.transcript(),'');
     // Exercise the direct Admin startup/navigation path and hosted isolation.
     function element(tag) {
         return {tag, children: [], attrs: {}, setAttribute(k,v) {this.attrs[k]=v;},
@@ -337,6 +428,29 @@ const path = require("node:path");
     assert.equal(adminURL.searchParams.get("navigation_parent"), "http://127.0.0.1:20300");
     assert.equal(adminURL.searchParams.get("view"), "test-view");
     assert.equal(adminRequests, 1);
+    const modes = container.children[0].children[0].children[1].children;
+    assert.deepEqual(modes.slice(0,4).map(control=>control.textContent), ['Admin','Map','Site','Game']);
+    assert.equal(adminURL.searchParams.get('publish_embed'), '1');
+    assert.equal(modes[1].disabled,true);
+    assert.ok(modes.slice(2,4).every(control=>!control.disabled));
+    context.fetch = async (url, options) => {
+        assert.equal(url, '/api/collection/story-packs/open');
+        assert.deepEqual(JSON.parse(options.body), {active_story:true,mode:'game'});
+        return {ok:true,json:async()=>({url:'/code/preview/'+'b'.repeat(48)+'/index.html'})};
+    };
+    await modes[3].onclick();
+    assert.equal(new URL(adminFrame.src).pathname,'/code/preview/'+'b'.repeat(48)+'/index.html');
+    assert.equal(modes[3].attrs['aria-pressed'],'true');
+    modes[0].onclick();
+    const id = 'a'.repeat(24);
+    adminFrame.contentWindow = {};
+    app._publishNavigationHandler({origin:'http://127.0.0.1:20330', source:adminFrame.contentWindow,
+        data:{type:'cinterforge-admin-world', map:`/atlas/${id}/world.htm`, website:`/story-site/${id}/index.html`, game:`/story-game/${id}/index.html`}});
+    for (const [i, prefix, name] of [[1,'atlas','world.htm'],[2,'story-site','index.html'],[3,'story-game','index.html']]) {
+        assert.equal(modes[i].disabled,false);
+        modes[i].onclick(); assert.equal(adminFrame.src,`http://127.0.0.1:20330/${prefix}/${id}/${name}`);
+    }
+    modes[0].onclick(); assert.equal(new URL(adminFrame.src).pathname,'/admin/');
     context.fetch = async () => ({ok: false, status: 503, json: async () => ({error: "Missing controller"})});
     app._workspaceNavigation = 3;
     await app.RenderSharedWorkspace(publish, 3);
@@ -448,6 +562,52 @@ const path = require("node:path");
     assert.equal(collection.getPackAggregateStatus(packRows, {payload_installed:false}).button, 'Installer unavailable');
     assert.equal(collection.getCachedPackContentStatus(packRows[0]).label, 'Included in Pack');
     console.log('Collection Pack selection and native status passed; no DLC installer action');
+    // Story Pack Cards are produced by Plugins; actual JPEGs and explicit
+    // Story relationships are authoritative, including the Lobby's distinct ID.
+    vm.runInContext(fs.readFileSync(path.join(codeRoot, 'Workspaces/Collection/CollectionSidebarController.js'), 'utf8'), collectionContext);
+    const sidebar = new collectionContext.CollectionSidebarController();
+    const story = {story_id:'STORY-Lets-All-Go-to-the-Lobby',title:'Lets All Go to the Lobby',site:true};
+    const lobby = {content_id:'PACK-STORY-Welcome-To-The-Lobby',template_id:'PACK-STORY-Welcome-To-The-Lobby',pack_title:'Welcome to the Lobby',pack_card_image:'Catalog/Packs/PACK-STORY-Welcome-To-The-Lobby.jpg',card_references:[{kind:'interactive-fiction-story-pack',story_id:story.story_id}]};
+    const unavailable = {content_id:'PACK-STORY-Candlewood-Manor',pack_card_image:'Catalog/Packs/PACK-STORY-Candlewood-Manor.jpg'};
+    const rows = sidebar.buildPublishedStoryPackItems({packs:[lobby,unavailable,{content_id:'PACK-FORGE-Test',pack_card_image:'Catalog/Packs/PACK-FORGE-Test.jpg'}]},[story]);
+    assert.equal(rows.length,2);
+    const lobbyItem = rows.find(row=>row.name==='PACK-STORY-Welcome-To-The-Lobby.jpg');
+    assert.equal(lobbyItem.card_url,'/cinter/file?ref=repo%3ACatalog%2FPacks%2FPACK-STORY-Welcome-To-The-Lobby.jpg');
+    assert.equal(lobbyItem.pack.story_outputs[0],story);
+    assert.equal(lobbyItem.payload_installed,true);
+    assert.equal(rows.find(row=>row.name==='PACK-STORY-Candlewood-Manor.jpg').payload_installed,false);
+    let storyInspector;
+    collection.renderPublishedStoryPackActions = card => {storyInspector=card.__packManifestEntry;};
+    collection.loadCardFromBrowserEntry(lobbyItem,'Stories',lobbyItem.name,lobbyItem.name,'Packs');
+    assert.equal(storyInspector.story_outputs[0].story_id,story.story_id);
+    assert.equal(state.currentCardType,'aictrl-full');
+    const surfaceFixture = {hidden:false, replaceChildren(){this.cleared=true;},removeAttribute(){this.removed=true;}};
+    const physicalBrowser = {_reqItems:3,_reqFolders:4,galleryGrid:{hidden:true},root:{querySelector:()=>surfaceFixture}};
+    sidebar.beginGalleryRoute(physicalBrowser);
+    assert.equal(physicalBrowser._reqItems,4);
+    assert.equal(physicalBrowser._reqFolders,5);
+    assert.equal(surfaceFixture.hidden,true);
+    assert.equal(surfaceFixture.cleared,true);
+    assert.equal(physicalBrowser.galleryGrid.hidden,false);
+    let resolveCatalog;
+    const pendingCatalog = new Promise(resolve => {resolveCatalog=resolve;});
+    sidebar.readStaticPackManifestFallback = () => pendingCatalog;
+    collectionContext.fetch = async () => ({ok:true,json:async()=>({packs:[story]})});
+    collectionContext.document = {documentElement:{dataset:{}},createElement:()=>({textContent:''})};
+    collectionContext.CustomEvent = class {constructor(name,options){this.type=name;this.detail=options.detail;}};
+    const routeSurface = {hidden:true, removeAttribute(){},setAttribute(){},replaceChildren(){}};
+    const rendered = [];
+    const routeBrowser = {options:{},state:{},galleryGrid:{hidden:false},root:{querySelector:selector=>selector==='[data-cardfile-empty]'?null:routeSurface,dispatchEvent(){}}};
+    const routeWrapper = {browser:routeBrowser,renderItems(items,folder){rendered.push({items,folder});}};
+    sidebar.beginGalleryRoute(routeWrapper);
+    const loading = sidebar.renderPublishedPacks(routeWrapper,'Stories');
+    sidebar.beginGalleryRoute(routeWrapper);
+    routeBrowser.options.scope='control';
+    resolveCatalog({packs:[lobby]});
+    await loading;
+    assert.equal(rendered.length,1,'a delayed Story catalog must not render over Control Cards');
+    assert.equal(routeBrowser.galleryGrid.hidden,false);
+    console.log('Story Pack Catalog faces, authored relationships and stale route invalidation passed');
     // Native Cinter uses the same authenticated story and save APIs as the
     // existing Terminal IFPlayer. VM boundary double tests orchestration only.
     const ifCalls = [];

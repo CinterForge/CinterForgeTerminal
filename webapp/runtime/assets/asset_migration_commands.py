@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote as url_quote
 
-from .terminal_paths import cinterforgeBuildsRootPath
 
 _HTML_ESCAPE = html.escape
 
@@ -197,6 +196,229 @@ def _asset_migration_destination_is_current_and_complete(
     resolution: int,
 ) -> bool:
     return bool(_asset_migration_destination_status(destination, resolution).get("current"))
+
+def _write_if_changed(path: Path, data: bytes) -> None:
+    if path.is_symlink():
+        raise ValueError(f"Unsafe generated gallery destination: {path}")
+    if not path.is_file() or path.read_bytes() != data:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + "-", delete=False) as stream:
+            candidate = Path(stream.name)
+            try:
+                stream.write(data)
+                stream.flush()
+                stream.close()
+                candidate.chmod(0o644)
+                candidate.replace(path)
+            finally:
+                candidate.unlink(missing_ok=True)
+
+
+def _copy_if_changed(source: Path, destination: Path) -> None:
+    _write_if_changed(destination, source.read_bytes())
+
+
+def generate_content_pack_galleries(assets_root: Path, runtime_root: Path, *, pack_names=None) -> dict:
+    """Render existing assembled packs; never invoke Blockify or repack assets."""
+    root = assets_root / "MCAddons"
+    if root.is_symlink() or (root.exists() and not root.is_dir()):
+        raise ValueError(f"Unsafe Minecraft pack directory: {root}")
+    if pack_names is None and not root.is_dir():
+        raise FileNotFoundError(f"Generated Minecraft pack directory is missing: {root}")
+    content_root = assets_root / "ContentPacks"
+    background_width = 1536
+    background_height = 864
+
+    # Work from the packs that the ORIGINAL pack builder actually
+    # assembled, not from a historic list of possible content themes.
+    # Artwork is optional presentation input: an absent banner must
+    # never discard a successfully assembled pack or its HTML catalog.
+    preferred_order = [
+        "Heroes of the Realm", "Monsters of the Realm", "Dragons & Wild Things",
+        "Dungeons & Adventures", "Beyond the Stars", "Wild Kingdom",
+        "Things in the Dark", "Everyday Heroes", "People & Places",
+        "Modern Life", "City Stories", "Moves & Actions", "Unassigned",
+    ]
+    if pack_names is not None:
+        # The published CSV owns membership, independently of Minecraft export readiness.
+        generated_pack_names = list(pack_names)
+        if not generated_pack_names:
+            raise ValueError("No published Content Packs specified")
+        for name in generated_pack_names:
+            if not name or name.startswith('.') or any(c in name for c in '/\\:\x00'):
+                raise ValueError(f"Invalid Content Pack name: {name!r}")
+            folder = root / name
+            addon = folder / f"{name}.mcaddon"
+            if folder.is_symlink() or addon.is_symlink() or (folder.exists() and not folder.is_dir()) or (addon.exists() and not addon.is_file()):
+                raise ValueError(f"Unsafe Content Pack output: {folder}")
+        root.mkdir(parents=True, exist_ok=True)
+        for name in generated_pack_names:
+            (root / name).mkdir(exist_ok=True)
+    else:
+        assembled = {
+            folder.name for folder in root.iterdir()
+            if folder.is_dir() and not folder.is_symlink()
+            and (folder / f"{folder.name}.mcaddon").is_file()
+            and not (folder / f"{folder.name}.mcaddon").is_symlink()
+        }
+        if not assembled:
+            raise FileNotFoundError(f"No assembled Minecraft packs found in {root}")
+        generated_pack_names = ([name for name in preferred_order if name in assembled]
+                                + sorted(assembled - set(preferred_order)))
+    missing_addons = [name for name in generated_pack_names
+                      if not (root / name / f"{name}.mcaddon").is_file()]
+
+    # Keep the original pinned viewer libraries; never use a CDN or
+    # substitute runtime. Verify their staged bytes before publishing.
+    runtime_root = Path(runtime_root)
+    viewer_root = root / "_viewer"
+    if viewer_root.is_symlink():
+        raise ValueError(f"Unsafe gallery runtime directory: {viewer_root}")
+    viewer_root.mkdir(parents=True, exist_ok=True)
+    for library_name in ("babylon.js", "babylonjs.loaders.min.js"):
+        source_library = runtime_root / library_name
+        if not source_library.is_file():
+            raise FileNotFoundError(f"Babylon gallery runtime is missing: {source_library}")
+        _copy_if_changed(source_library, viewer_root / library_name)
+
+    artwork_warnings = []
+    for pack_name in generated_pack_names:
+        pack_folder = root / pack_name
+        art_folder = content_root / pack_name
+        if art_folder.is_symlink():
+            raise ValueError(f"Pack artwork directory is a symlink: {art_folder}")
+        # Keep the original neutral Unassigned covers when Pillow is
+        # installed, but do not make Pillow a requirement for viewing
+        # otherwise completed Minecraft packs.
+        if pack_name == "Unassigned" and not all(
+                (pack_folder / name).is_file()
+                for name in ("banner.png", "thumbnail.png")):
+            try:
+                from PIL import Image, ImageDraw, ImageFont
+            except ImportError:
+                pass
+            else:
+                for name, size, subtitle in (
+                    ("banner.png", (1536, 864), "Review · classify · run Blockify All again"),
+                    ("thumbnail.png", (512, 288), "Assets awaiting pack assignment"),
+                ):
+                    destination = pack_folder / name
+                    if destination.is_symlink():
+                        raise ValueError(f"Pack cover is a symlink: {destination}")
+                    if destination.is_file():
+                        continue
+                    cover = Image.new("RGB", size, (18, 26, 34))
+                    draw = ImageDraw.Draw(cover)
+                    font = ImageFont.load_default()
+                    draw.rectangle((0, 0, size[0] - 1, size[1] - 1),
+                                   outline=(90, 116, 135), width=max(2, size[0] // 256))
+                    draw.text((size[0] * .06, size[1] * .40), "UNASSIGNED",
+                              fill=(235, 241, 245), font=font)
+                    draw.text((size[0] * .06, size[1] * .52), subtitle,
+                              fill=(156, 181, 198), font=font)
+                    cover.save(destination, format="PNG")
+        for art_name in ("banner.png", "thumbnail.png"):
+            source = art_folder / art_name
+            destination = pack_folder / art_name
+            if source.is_symlink() or destination.is_symlink():
+                raise ValueError(f"Pack cover is a symlink: {source} or {destination}")
+            if source.is_file():
+                _copy_if_changed(source, destination)
+            elif not destination.is_file():
+                artwork_warnings.append(f"{pack_name}/{art_name}")
+
+    nav_rows = [
+        {"name": name, "href": f"../{url_quote(name, safe='')}/index.html",
+         "thumbnail": (f"../{url_quote(name, safe='')}/thumbnail.png"
+                       if (root / name / "thumbnail.png").is_file() else "")}
+        for name in generated_pack_names
+    ]
+    total_assets = 0
+    generated_packs = 0
+
+    # Write a navigable root entry point before any individual asset
+    # page is validated. A later failure remains a failure, but can no
+    # longer strand a successful pack build without any index.html.
+    root_index_path = root / "index.html"
+    first_pack_href = url_quote(f"{generated_pack_names[0]}/index.html", safe="/")
+    root_index = (
+        '<!doctype html><meta charset="utf-8"><title>CinterForge Content Packs</title>'
+        f'<script>location.replace({json.dumps(first_pack_href)})</script>'
+        f'<a href="{_HTML_ESCAPE(first_pack_href)}">Open CinterForge Content Packs</a>\n'
+    )
+    _write_if_changed(root_index_path, root_index.encode("utf-8"))
+
+    page_template = r'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>__TITLE__ - CinterForge</title><style>
+    *{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#050a0f;font-family:Arial,Helvetica,sans-serif;color:#fff}body{padding:18px;background:radial-gradient(circle at 50% 0,#17344a 0,#0a1721 38%,#050a0f 100%)}#stage{width:min(1500px,100%);margin:0 auto;display:grid;grid-template-columns:235px minmax(0,1fr) 465px;grid-template-rows:auto auto 1fr;gap:15px;padding:15px;border:1px solid #29485d;border-radius:16px;background:#08131d;box-shadow:0 18px 60px #000a}#packRail{grid-column:1;grid-row:1/4;display:flex;flex-direction:column;gap:7px;max-height:820px;overflow-y:auto;padding-right:5px;scrollbar-width:thin;scrollbar-color:#168dcc #05090d}.pack{display:grid;grid-template-columns:62px minmax(0,1fr);align-items:center;gap:9px;min-height:53px;border:1px solid #20394a;border-radius:8px;background:#0b1822;color:#fff;text-decoration:none;padding:6px}.pack:hover{border-color:#72d9ff}.pack.active{border-color:#42bfff;background:#0b4164;box-shadow:0 0 16px #009ee855}.pack img{width:62px;height:38px;object-fit:cover;border-radius:5px}.pack span{font-size:14px;line-height:1.08;font-weight:800}#hero{grid-column:2;grid-row:1;display:grid;gap:11px;min-width:0}#banner{display:block;width:100%;height:225px;object-fit:cover;border:1px solid #35546a;border-radius:12px;background:#000}#stats{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}.stat{text-align:center;padding:8px 3px;border:1px solid #29485d;border-radius:8px;background:#0b1822}.stat b{display:block;font-size:21px}.stat small{font-size:10px;letter-spacing:.07em;color:#9fb4c3}#viewer{grid-column:3;grid-row:1/3;position:relative;min-height:330px;border:1px solid #35546a;border-radius:12px;overflow:hidden;background:linear-gradient(#496879,#263d4b)}#renderCanvas{width:100%;height:100%;min-height:330px;display:block;outline:0;touch-action:none}#assetInfo{position:absolute;left:12px;top:12px;padding:7px 10px;background:#07121ddd;border-radius:6px;font-weight:900;text-shadow:0 2px 3px #000}#assetInfo small{display:block;color:#c2ccd5;margin-top:2px}#play{position:absolute;right:12px;top:12px;border:1px solid #73d9ff;background:#087ec3;color:#fff;border-radius:6px;padding:8px 14px;font-weight:900;cursor:pointer}#actions{grid-column:2;grid-row:2;display:flex;gap:9px}#download,#minecraft{flex:1;min-height:44px;display:flex;align-items:center;justify-content:center;border-radius:8px;font-weight:900}#download{border:1px solid #e4ad2b;background:linear-gradient(#ffc94c,#d99a16);color:#171008;text-decoration:none}#minecraft{border:1px solid #35546a;background:#102332;color:#fff}#gridWrap{grid-column:2/4;grid-row:3;min-width:0}#gridHeader{display:flex;justify-content:space-between;align-items:end;margin:2px 2px 8px}#gridHeader strong{font-size:17px}#gridHeader small{color:#91a8b8}#grid{display:grid;grid-template-columns:repeat(13,minmax(0,1fr));grid-auto-rows:86px;gap:7px}.slot{position:relative;padding:0;border:2px solid #29485d;border-radius:7px;overflow:hidden;background:#111a21;cursor:pointer}.slot img{display:block;width:100%;height:100%;object-fit:contain;background:#101820}.slot span{position:absolute;left:0;right:0;bottom:0;padding:3px 4px;background:#05080be8;font-size:8px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.slot.character{border-color:#087fbd}.slot.creature{border-color:#a61d2a}.slot.object{border-color:#a36c0c}.slot.character:hover,.slot.character.selected{border-color:#6bdcff;box-shadow:0 0 10px #00a9ff}.slot.creature:hover,.slot.creature.selected{border-color:#ff7782;box-shadow:0 0 10px #ff3345}.slot.object:hover,.slot.object.selected{border-color:#ffe36c;box-shadow:0 0 10px #ffbd22}.slot.empty{cursor:default;border-color:#15232d;background:#0a1117}@media(max-width:1100px){#stage{grid-template-columns:190px minmax(0,1fr)}#packRail{grid-row:1/4}#hero{grid-column:2}#viewer{grid-column:2;grid-row:2;min-height:360px}#actions{grid-column:2;grid-row:3}#gridWrap{grid-column:1/3;grid-row:4;overflow-x:auto}#grid{grid-template-columns:repeat(13,90px)}}</style></head><body><main id="stage"><nav id="packRail"></nav><section id="hero"><img id="banner" src="banner.png" alt=""><div id="stats"></div></section><div id="viewer"><canvas id="renderCanvas"></canvas><div id="assetInfo">Select an asset<small>Click a thumbnail below</small></div><button id="play" type="button">Play</button></div><div id="actions"><a id="download" download>Download Pack</a><button id="minecraft" type="button">Set as Current Pack</button></div><section id="gridWrap"><div id="gridHeader"><strong>Pack Assets</strong><small>Characters → Creatures → Objects</small></div><div id="grid"></div></section></main>
+    <script>window.CINTERFORGE_PACK_DATA=__DATA__;</script><script src="../_viewer/babylon.js"></script><script src="../_viewer/babylonjs.loaders.min.js"></script><script>(()=>{"use strict";const d=window.CINTERFORGE_PACK_DATA,$=id=>document.getElementById(id);for(const p of d.packs){const a=document.createElement("a");a.className="pack"+(p.name===d.currentPack?" active":"");a.href=p.href;const i=document.createElement(p.thumbnail?"img":"span");if(p.thumbnail){i.src=p.thumbnail;i.alt=""}else{i.textContent="Pack";i.className="pack-no-art"}const s=document.createElement("span");s.textContent=p.name;a.append(i,s);$("packRail").appendChild(a)}const ordered=[...d.assets.filter(a=>a.type==="character").sort(byName),...d.assets.filter(a=>a.type==="creature").sort(byName),...d.assets.filter(a=>a.type==="object").sort(byName)];const c={character:ordered.filter(a=>a.type==="character").length,creature:ordered.filter(a=>a.type==="creature").length,object:ordered.filter(a=>a.type==="object").length};$("stats").innerHTML=[["ASSETS",ordered.length],["CHARACTERS",c.character],["CREATURES",c.creature],["OBJECTS",c.object]].map(([k,v])=>`<div class="stat"><b>${v}</b><small>${k}</small></div>`).join("");if(d.mcaddon){$("download").href=d.mcaddon}else{$("download").textContent="Minecraft Pack not built";$("download").setAttribute("aria-disabled","true");$("download").style.opacity=".6";$("minecraft").disabled=true}const buttons=[];const slotCount=Math.max(39,ordered.length);for(let n=0;n<slotCount;n++){const x=ordered[n],b=document.createElement("button");b.type="button";if(!x){b.className="slot empty";b.disabled=true}else{b.className="slot "+x.type;const i=document.createElement("img");i.src=x.thumbnail;i.alt=x.name;i.loading="lazy";const s=document.createElement("span");s.textContent=x.name;b.append(i,s);b.onclick=()=>select(x,b)}$("grid").appendChild(b);buttons.push(b)}let engine=null,scene=null,camera=null,container=null;if(window.BABYLON){engine=new BABYLON.Engine($("renderCanvas"),true,{alpha:true,preserveDrawingBuffer:true,stencil:true});scene=new BABYLON.Scene(engine);scene.clearColor=new BABYLON.Color4(.22,.32,.38,1);camera=new BABYLON.ArcRotateCamera("camera",-Math.PI/2,Math.PI/2.25,4,new BABYLON.Vector3(0,1,0),scene);camera.attachControl($("renderCanvas"),true);camera.wheelPrecision=45;const key=new BABYLON.HemisphericLight("key",new BABYLON.Vector3(0,1,0),scene);key.intensity=2.15;const fill=new BABYLON.HemisphericLight("fill",new BABYLON.Vector3(0,-1,0),scene);fill.intensity=.8;engine.runRenderLoop(()=>scene.render());addEventListener("resize",()=>engine.resize())}async function select(a,b){document.querySelectorAll(".slot.selected").forEach(x=>x.classList.remove("selected"));b.classList.add("selected");$("assetInfo").innerHTML=esc(a.name)+`<small>${a.type[0].toUpperCase()+a.type.slice(1)}${a.animated?" - Animated":""}</small>`;$("play").style.display=a.animated?"block":"none";if(!scene||!a.gltf)return;try{if(container){container.removeAllFromScene();container.dispose();container=null}container=await BABYLON.SceneLoader.LoadAssetContainerAsync("",a.gltf,scene);container.addAllToScene();frame();playFirst()}catch(e){console.error("[CinterForge pack viewer] preview load failed",a,e);$("assetInfo").innerHTML=esc(a.name)+"<small>Preview failed</small>"}}function frame(){const m=container.meshes.filter(x=>x.getBoundingInfo&&x.isEnabled());if(!m.length)return;let min=new BABYLON.Vector3(Infinity,Infinity,Infinity),max=new BABYLON.Vector3(-Infinity,-Infinity,-Infinity);for(const x of m){x.computeWorldMatrix(true);const b=x.getBoundingInfo().boundingBox;min=BABYLON.Vector3.Minimize(min,b.minimumWorld);max=BABYLON.Vector3.Maximize(max,b.maximumWorld)}camera.target=min.add(max).scale(.5);camera.radius=Math.max(max.subtract(min).length()*1.25,.75)}function playFirst(){if(!container)return;for(const g of container.animationGroups)g.stop();if(container.animationGroups.length)container.animationGroups[0].start(true)}$("play").onclick=playFirst;function byName(a,b){return a.name.localeCompare(b.name)}function esc(s){const e=document.createElement("div");e.textContent=s;return e.innerHTML}if(ordered.length)select(ordered[0],buttons[0]);else $("assetInfo").textContent="No local asset previews available"})();</script></body></html>'''
+
+    for pack_name in generated_pack_names:
+        pack_folder = root / pack_name
+        asset_rows = []
+        for metadata_path in sorted(pack_folder.glob("*/asset.json"), key=lambda path: path.parent.name.casefold()):
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            command_name = str(metadata.get("command_name") or metadata_path.parent.name)
+            preview_model = str(metadata.get("preview_model") or "").strip()
+            if not preview_model:
+                continue
+            model_path = metadata_path.parent / preview_model
+            if not model_path.is_file():
+                raise FileNotFoundError(f"Pack preview model is missing: {model_path}")
+            category = str(metadata.get("category") or "").strip().casefold()
+            if category not in {"character", "creature", "object"}:
+                raise ValueError(f"Pack asset category is invalid for {metadata_path}: {category!r}")
+            try:
+                model_document = json.loads(model_path.read_text(encoding="utf-8"))
+                animated = bool(model_document.get("animations"))
+            except Exception as exc:
+                raise RuntimeError(f"Cannot inspect pack preview GLTF {model_path}: {exc}") from exc
+            thumbnail = metadata_path.parent / f"{command_name}.png"
+            if not thumbnail.is_file():
+                raise FileNotFoundError(f"Pack thumbnail is missing: {thumbnail}")
+            asset_rows.append({
+                "name": str(metadata.get("minecraft_name") or metadata.get("asset_name") or command_name),
+                "type": category,
+                "thumbnail": f"{command_name}/{command_name}.png",
+                "gltf": f"{command_name}/{preview_model}",
+                "animated": animated,
+            })
+        addon_name = f"{pack_name}.mcaddon"
+        addon = pack_folder / addon_name
+        data = {
+            "currentPack": pack_name,
+            "packs": nav_rows,
+            "mcaddon": addon_name if addon.is_file() else "",
+            "assets": asset_rows,
+        }
+        data_json = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+        page = (
+            page_template
+            .replace("__TITLE__", _HTML_ESCAPE(pack_name))
+            .replace("__DATA__", data_json)
+            .replace("__CANVAS_WIDTH__", str(background_width))
+            .replace("__CANVAS_HEIGHT__", str(background_height))
+        )
+        if not (pack_folder / "banner.png").is_file():
+            # Text-only fallback: do not fabricate copyrighted/authored
+            # pack artwork, and do not expose a broken image.
+            page = page.replace(
+                '<img id="banner" src="banner.png" alt="">',
+                '<div id="banner" role="img" style="display:flex;align-items:center;'
+                'justify-content:center;font-size:26px;font-weight:bold">'
+                + _HTML_ESCAPE(pack_name) + '</div>',
+            )
+        if (pack_folder / 'ContentPack.jpg').is_file() and not (pack_folder / 'ContentPack.jpg').is_symlink():
+            page = page.replace('<div id="actions">', '<div id="actions">'
+                '<a class="pack-card-download" style="flex:1;display:grid;place-items:center;'
+                'border:1px solid #35546a;border-radius:8px;color:#fff;text-decoration:none" '
+                'href="ContentPack.jpg" download>Pack Card</a>', 1)
+        _write_if_changed(pack_folder / "index.html", page.encode("utf-8"))
+        generated_packs += 1
+        total_assets += len(asset_rows)
+
+    return _ok(packs=generated_packs, assets=total_assets, path=str(root_index_path),
+               missing_artwork=artwork_warnings, missing_addons=missing_addons)
+
+
 
 def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dict[str, Any] | None:
         if operation == "asset-migration-block-thumbnail":
@@ -384,9 +606,8 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
                     # Minecraft artifact + rendered thumbnail + metadata are duplicated.
                     # The large Solid/Block GLTF trees remain single-copy canonical data.
                     if pack_name:
-                        from runtime.assets.asset_management import project_root
                         safe_pack = re.sub(r"[^A-Za-z0-9 &'-]+", "", pack_name).strip()
-                        staged_folder = cinterforgeBuildsRootPath() / "Assets" / "MCAddons" / safe_pack / command_name
+                        staged_folder = root / "MCAddons" / safe_pack / command_name
                         staged_folder.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(addon, staged_folder / f"{command_name}.mcaddon")
                         shutil.copy2(block_folder / f"{name}_block_thumbnail.png", staged_folder / f"{command_name}.png")
@@ -552,7 +773,7 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
             return _ok(path=relative, uci=str(manifest.get("uci") or ""), files=len(files))
 
         if operation == "asset-migration-stage-existing":
-            from runtime.assets.asset_management import assets_root, project_root
+            from runtime.assets.asset_management import assets_root
 
             top_level = str(body.get("top_level") or "").strip()
             uci = str(body.get("uci") or "").strip()
@@ -583,7 +804,7 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
                     raise FileNotFoundError(f"existing managed asset Block thumbnail is missing: {thumbnail}")
 
                 safe_pack = re.sub(r"[^A-Za-z0-9 &'-]+", "", pack_name).strip()
-                staged_folder = cinterforgeBuildsRootPath() / "Assets" / "MCAddons" / safe_pack / command_name
+                staged_folder = root / "MCAddons" / safe_pack / command_name
                 staged_folder.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(addon, staged_folder / f"{command_name}.mcaddon")
                 shutil.copy2(thumbnail, staged_folder / f"{command_name}.png")
@@ -608,9 +829,8 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
             return _ok(path=destination.relative_to(root).as_posix(), addon=addon_relative)
 
         if operation == "asset-migration-pack-staging-status":
-            from runtime.assets.asset_management import project_root
-
-            root = cinterforgeBuildsRootPath() / "Assets" / "MCAddons"
+            from runtime.assets.asset_management import assets_root
+            root = assets_root() / "MCAddons"
             staged_ucis: list[str] = []
             pack_files: list[str] = []
             if root.is_dir():
@@ -635,8 +855,8 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
             )
 
         if operation == "asset-migration-pack-reset":
-            from runtime.assets.asset_management import project_root
-            root = cinterforgeBuildsRootPath() / "Assets" / "MCAddons"
+            from runtime.assets.asset_management import assets_root
+            root = assets_root() / "MCAddons"
             if root.exists():
                 shutil.rmtree(root)
             root.mkdir(parents=True, exist_ok=True)
@@ -645,9 +865,9 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
 
         if operation == "asset-migration-build-packs":
             import uuid
-            from runtime.assets.asset_management import project_root, BLOCKIFY_ADDON_PACK_VERSION
+            from runtime.assets.asset_management import assets_root, BLOCKIFY_ADDON_PACK_VERSION
 
-            root = cinterforgeBuildsRootPath() / "Assets" / "MCAddons"
+            root = assets_root() / "MCAddons"
             root.mkdir(parents=True, exist_ok=True)
             built: list[dict[str, Any]] = []
 
@@ -738,176 +958,10 @@ def execute_asset_migration_command(operation: str, body: dict[str, Any]) -> dic
             return _ok(packs=built, count=len(built))
 
         if operation == "asset-migration-pack-galleries":
-            root = cinterforgeBuildsRootPath() / "Assets" / "MCAddons"
-            if not root.is_dir():
-                raise FileNotFoundError(f"Generated Minecraft pack directory is missing: {root}")
-            content_root = cinterforgeBuildsRootPath() / "Assets" / "ContentPacks"
-            background_width = 1536
-            background_height = 864
-
-            # Work from the packs that the ORIGINAL pack builder actually
-            # assembled, not from a historic list of possible content themes.
-            # Artwork is optional presentation input: an absent banner must
-            # never discard a successfully assembled pack or its HTML catalog.
-            preferred_order = [
-                "Heroes of the Realm", "Monsters of the Realm", "Dragons & Wild Things",
-                "Dungeons & Adventures", "Beyond the Stars", "Wild Kingdom",
-                "Things in the Dark", "Everyday Heroes", "People & Places",
-                "Modern Life", "City Stories", "Moves & Actions", "Unassigned",
-            ]
-            assembled = {
-                folder.name for folder in root.iterdir()
-                if folder.is_dir() and not folder.is_symlink()
-                and (folder / f"{folder.name}.mcaddon").is_file()
-            }
-            if not assembled:
-                raise FileNotFoundError(f"No assembled Minecraft packs found in {root}")
-            generated_pack_names = ([name for name in preferred_order if name in assembled]
-                                    + sorted(assembled - set(preferred_order)))
-
-            # Keep the original pinned viewer libraries; never use a CDN or
-            # substitute runtime. Verify their staged bytes before publishing.
-            runtime_root = Path(__file__).resolve().parents[2] / "data/asset_engine/vendor"
-            viewer_root = root / "_viewer"
-            viewer_root.mkdir(parents=True, exist_ok=True)
-            for library_name in ("babylon.js", "babylonjs.loaders.min.js"):
-                source_library = runtime_root / library_name
-                if not source_library.is_file():
-                    raise FileNotFoundError(f"Babylon gallery runtime is missing: {source_library}")
-                shutil.copy2(source_library, viewer_root / library_name)
-
-            artwork_warnings = []
-            for pack_name in generated_pack_names:
-                pack_folder = root / pack_name
-                art_folder = content_root / pack_name
-                if art_folder.is_symlink():
-                    raise ValueError(f"Pack artwork directory is a symlink: {art_folder}")
-                # Keep the original neutral Unassigned covers when Pillow is
-                # installed, but do not make Pillow a requirement for viewing
-                # otherwise completed Minecraft packs.
-                if pack_name == "Unassigned" and not all(
-                        (pack_folder / name).is_file()
-                        for name in ("banner.png", "thumbnail.png")):
-                    try:
-                        from PIL import Image, ImageDraw, ImageFont
-                    except ImportError:
-                        pass
-                    else:
-                        for name, size, subtitle in (
-                            ("banner.png", (1536, 864), "Review · classify · run Blockify All again"),
-                            ("thumbnail.png", (512, 288), "Assets awaiting pack assignment"),
-                        ):
-                            destination = pack_folder / name
-                            if destination.is_symlink():
-                                raise ValueError(f"Pack cover is a symlink: {destination}")
-                            if destination.is_file():
-                                continue
-                            cover = Image.new("RGB", size, (18, 26, 34))
-                            draw = ImageDraw.Draw(cover)
-                            font = ImageFont.load_default()
-                            draw.rectangle((0, 0, size[0] - 1, size[1] - 1),
-                                           outline=(90, 116, 135), width=max(2, size[0] // 256))
-                            draw.text((size[0] * .06, size[1] * .40), "UNASSIGNED",
-                                      fill=(235, 241, 245), font=font)
-                            draw.text((size[0] * .06, size[1] * .52), subtitle,
-                                      fill=(156, 181, 198), font=font)
-                            cover.save(destination, format="PNG")
-                for art_name in ("banner.png", "thumbnail.png"):
-                    source = art_folder / art_name
-                    destination = pack_folder / art_name
-                    if source.is_symlink() or destination.is_symlink():
-                        raise ValueError(f"Pack cover is a symlink: {source} or {destination}")
-                    if source.is_file():
-                        shutil.copy2(source, destination)
-                    elif not destination.is_file():
-                        artwork_warnings.append(f"{pack_name}/{art_name}")
-
-            nav_rows = [
-                {"name": name, "href": f"../{url_quote(name, safe='')}/index.html",
-                 "thumbnail": (f"../{url_quote(name, safe='')}/thumbnail.png"
-                               if (root / name / "thumbnail.png").is_file() else "")}
-                for name in generated_pack_names
-            ]
-            total_assets = 0
-            generated_packs = 0
-
-            # Write a navigable root entry point before any individual asset
-            # page is validated. A later failure remains a failure, but can no
-            # longer strand a successful pack build without any index.html.
-            root_index_path = root / "index.html"
-            first_pack_href = url_quote(f"{generated_pack_names[0]}/index.html", safe="/")
-            root_index = (
-                '<!doctype html><meta charset="utf-8"><title>CinterForge Content Packs</title>'
-                f'<script>location.replace({json.dumps(first_pack_href)})</script>'
-                f'<a href="{_HTML_ESCAPE(first_pack_href)}">Open CinterForge Content Packs</a>\n'
-            )
-            root_index_path.write_text(root_index, encoding="utf-8")
-
-            page_template = r'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>__TITLE__ - CinterForge</title><style>
-    *{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#050a0f;font-family:Arial,Helvetica,sans-serif;color:#fff}body{padding:18px;background:radial-gradient(circle at 50% 0,#17344a 0,#0a1721 38%,#050a0f 100%)}#stage{width:min(1500px,100%);margin:0 auto;display:grid;grid-template-columns:235px minmax(0,1fr) 465px;grid-template-rows:auto auto 1fr;gap:15px;padding:15px;border:1px solid #29485d;border-radius:16px;background:#08131d;box-shadow:0 18px 60px #000a}#packRail{grid-column:1;grid-row:1/4;display:flex;flex-direction:column;gap:7px;max-height:820px;overflow-y:auto;padding-right:5px;scrollbar-width:thin;scrollbar-color:#168dcc #05090d}.pack{display:grid;grid-template-columns:62px minmax(0,1fr);align-items:center;gap:9px;min-height:53px;border:1px solid #20394a;border-radius:8px;background:#0b1822;color:#fff;text-decoration:none;padding:6px}.pack:hover{border-color:#72d9ff}.pack.active{border-color:#42bfff;background:#0b4164;box-shadow:0 0 16px #009ee855}.pack img{width:62px;height:38px;object-fit:cover;border-radius:5px}.pack span{font-size:14px;line-height:1.08;font-weight:800}#hero{grid-column:2;grid-row:1;display:grid;gap:11px;min-width:0}#banner{display:block;width:100%;height:225px;object-fit:cover;border:1px solid #35546a;border-radius:12px;background:#000}#stats{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}.stat{text-align:center;padding:8px 3px;border:1px solid #29485d;border-radius:8px;background:#0b1822}.stat b{display:block;font-size:21px}.stat small{font-size:10px;letter-spacing:.07em;color:#9fb4c3}#viewer{grid-column:3;grid-row:1/3;position:relative;min-height:330px;border:1px solid #35546a;border-radius:12px;overflow:hidden;background:linear-gradient(#496879,#263d4b)}#renderCanvas{width:100%;height:100%;min-height:330px;display:block;outline:0;touch-action:none}#assetInfo{position:absolute;left:12px;top:12px;padding:7px 10px;background:#07121ddd;border-radius:6px;font-weight:900;text-shadow:0 2px 3px #000}#assetInfo small{display:block;color:#c2ccd5;margin-top:2px}#play{position:absolute;right:12px;top:12px;border:1px solid #73d9ff;background:#087ec3;color:#fff;border-radius:6px;padding:8px 14px;font-weight:900;cursor:pointer}#actions{grid-column:2;grid-row:2;display:flex;gap:9px}#download,#minecraft{flex:1;min-height:44px;display:flex;align-items:center;justify-content:center;border-radius:8px;font-weight:900}#download{border:1px solid #e4ad2b;background:linear-gradient(#ffc94c,#d99a16);color:#171008;text-decoration:none}#minecraft{border:1px solid #35546a;background:#102332;color:#fff}#gridWrap{grid-column:2/4;grid-row:3;min-width:0}#gridHeader{display:flex;justify-content:space-between;align-items:end;margin:2px 2px 8px}#gridHeader strong{font-size:17px}#gridHeader small{color:#91a8b8}#grid{display:grid;grid-template-columns:repeat(13,minmax(0,1fr));grid-auto-rows:86px;gap:7px}.slot{position:relative;padding:0;border:2px solid #29485d;border-radius:7px;overflow:hidden;background:#111a21;cursor:pointer}.slot img{display:block;width:100%;height:100%;object-fit:contain;background:#101820}.slot span{position:absolute;left:0;right:0;bottom:0;padding:3px 4px;background:#05080be8;font-size:8px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.slot.character{border-color:#087fbd}.slot.creature{border-color:#a61d2a}.slot.object{border-color:#a36c0c}.slot.character:hover,.slot.character.selected{border-color:#6bdcff;box-shadow:0 0 10px #00a9ff}.slot.creature:hover,.slot.creature.selected{border-color:#ff7782;box-shadow:0 0 10px #ff3345}.slot.object:hover,.slot.object.selected{border-color:#ffe36c;box-shadow:0 0 10px #ffbd22}.slot.empty{cursor:default;border-color:#15232d;background:#0a1117}@media(max-width:1100px){#stage{grid-template-columns:190px minmax(0,1fr)}#packRail{grid-row:1/4}#hero{grid-column:2}#viewer{grid-column:2;grid-row:2;min-height:360px}#actions{grid-column:2;grid-row:3}#gridWrap{grid-column:1/3;grid-row:4;overflow-x:auto}#grid{grid-template-columns:repeat(13,90px)}}</style></head><body><main id="stage"><nav id="packRail"></nav><section id="hero"><img id="banner" src="banner.png" alt=""><div id="stats"></div></section><div id="viewer"><canvas id="renderCanvas"></canvas><div id="assetInfo">Select an asset<small>Click a thumbnail below</small></div><button id="play" type="button">Play</button></div><div id="actions"><a id="download" download>Download Pack</a><button id="minecraft" type="button">Set as Current Pack</button></div><section id="gridWrap"><div id="gridHeader"><strong>Pack Assets</strong><small>Characters → Creatures → Objects</small></div><div id="grid"></div></section></main>
-    <script>window.CINTERFORGE_PACK_DATA=__DATA__;</script><script src="../_viewer/babylon.js"></script><script src="../_viewer/babylonjs.loaders.min.js"></script><script>(()=>{"use strict";const d=window.CINTERFORGE_PACK_DATA,$=id=>document.getElementById(id);for(const p of d.packs){const a=document.createElement("a");a.className="pack"+(p.name===d.currentPack?" active":"");a.href=p.href;const i=document.createElement(p.thumbnail?"img":"span");if(p.thumbnail){i.src=p.thumbnail;i.alt=""}else{i.textContent="Pack";i.className="pack-no-art"}const s=document.createElement("span");s.textContent=p.name;a.append(i,s);$("packRail").appendChild(a)}const ordered=[...d.assets.filter(a=>a.type==="character").sort(byName),...d.assets.filter(a=>a.type==="creature").sort(byName),...d.assets.filter(a=>a.type==="object").sort(byName)];const c={character:ordered.filter(a=>a.type==="character").length,creature:ordered.filter(a=>a.type==="creature").length,object:ordered.filter(a=>a.type==="object").length};$("stats").innerHTML=[["ASSETS",ordered.length],["CHARACTERS",c.character],["CREATURES",c.creature],["OBJECTS",c.object]].map(([k,v])=>`<div class="stat"><b>${v}</b><small>${k}</small></div>`).join("");if(d.mcaddon){$("download").href=d.mcaddon}else{$("download").style.visibility="hidden"}const buttons=[];const slotCount=Math.max(39,ordered.length);for(let n=0;n<slotCount;n++){const x=ordered[n],b=document.createElement("button");b.type="button";if(!x){b.className="slot empty";b.disabled=true}else{b.className="slot "+x.type;const i=document.createElement("img");i.src=x.thumbnail;i.alt=x.name;i.loading="lazy";const s=document.createElement("span");s.textContent=x.name;b.append(i,s);b.onclick=()=>select(x,b)}$("grid").appendChild(b);buttons.push(b)}let engine=null,scene=null,camera=null,container=null;if(window.BABYLON){engine=new BABYLON.Engine($("renderCanvas"),true,{alpha:true,preserveDrawingBuffer:true,stencil:true});scene=new BABYLON.Scene(engine);scene.clearColor=new BABYLON.Color4(.22,.32,.38,1);camera=new BABYLON.ArcRotateCamera("camera",-Math.PI/2,Math.PI/2.25,4,new BABYLON.Vector3(0,1,0),scene);camera.attachControl($("renderCanvas"),true);camera.wheelPrecision=45;const key=new BABYLON.HemisphericLight("key",new BABYLON.Vector3(0,1,0),scene);key.intensity=2.15;const fill=new BABYLON.HemisphericLight("fill",new BABYLON.Vector3(0,-1,0),scene);fill.intensity=.8;engine.runRenderLoop(()=>scene.render());addEventListener("resize",()=>engine.resize())}async function select(a,b){document.querySelectorAll(".slot.selected").forEach(x=>x.classList.remove("selected"));b.classList.add("selected");$("assetInfo").innerHTML=esc(a.name)+`<small>${a.type[0].toUpperCase()+a.type.slice(1)}${a.animated?" - Animated":""}</small>`;$("play").style.display=a.animated?"block":"none";if(!scene||!a.gltf)return;try{if(container){container.removeAllFromScene();container.dispose();container=null}container=await BABYLON.SceneLoader.LoadAssetContainerAsync("",a.gltf,scene);container.addAllToScene();frame();playFirst()}catch(e){console.error("[CinterForge pack viewer] preview load failed",a,e);$("assetInfo").innerHTML=esc(a.name)+"<small>Preview failed</small>"}}function frame(){const m=container.meshes.filter(x=>x.getBoundingInfo&&x.isEnabled());if(!m.length)return;let min=new BABYLON.Vector3(Infinity,Infinity,Infinity),max=new BABYLON.Vector3(-Infinity,-Infinity,-Infinity);for(const x of m){x.computeWorldMatrix(true);const b=x.getBoundingInfo().boundingBox;min=BABYLON.Vector3.Minimize(min,b.minimumWorld);max=BABYLON.Vector3.Maximize(max,b.maximumWorld)}camera.target=min.add(max).scale(.5);camera.radius=Math.max(max.subtract(min).length()*1.25,.75)}function playFirst(){if(!container)return;for(const g of container.animationGroups)g.stop();if(container.animationGroups.length)container.animationGroups[0].start(true)}$("play").onclick=playFirst;function byName(a,b){return a.name.localeCompare(b.name)}function esc(s){const e=document.createElement("div");e.textContent=s;return e.innerHTML}if(ordered.length)select(ordered[0],buttons[0])})();</script></body></html>'''
-
-            for pack_name in generated_pack_names:
-                pack_folder = root / pack_name
-                asset_rows = []
-                for metadata_path in sorted(pack_folder.glob("*/asset.json"), key=lambda path: path.parent.name.casefold()):
-                    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-                    command_name = str(metadata.get("command_name") or metadata_path.parent.name)
-                    preview_model = str(metadata.get("preview_model") or "").strip()
-                    if not preview_model:
-                        continue
-                    model_path = metadata_path.parent / preview_model
-                    if not model_path.is_file():
-                        raise FileNotFoundError(f"Pack preview model is missing: {model_path}")
-                    category = str(metadata.get("category") or "").strip().casefold()
-                    if category not in {"character", "creature", "object"}:
-                        raise ValueError(f"Pack asset category is invalid for {metadata_path}: {category!r}")
-                    try:
-                        model_document = json.loads(model_path.read_text(encoding="utf-8"))
-                        animated = bool(model_document.get("animations"))
-                    except Exception as exc:
-                        raise RuntimeError(f"Cannot inspect pack preview GLTF {model_path}: {exc}") from exc
-                    thumbnail = metadata_path.parent / f"{command_name}.png"
-                    if not thumbnail.is_file():
-                        raise FileNotFoundError(f"Pack thumbnail is missing: {thumbnail}")
-                    asset_rows.append({
-                        "name": str(metadata.get("minecraft_name") or metadata.get("asset_name") or command_name),
-                        "type": category,
-                        "thumbnail": f"{command_name}/{command_name}.png",
-                        "gltf": f"{command_name}/{preview_model}",
-                        "animated": animated,
-                    })
-                addon_name = f"{pack_name}.mcaddon"
-                addon = pack_folder / addon_name
-                data = {
-                    "currentPack": pack_name,
-                    "packs": nav_rows,
-                    "mcaddon": addon_name if addon.is_file() else "",
-                    "assets": asset_rows,
-                }
-                data_json = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
-                page = (
-                    page_template
-                    .replace("__TITLE__", _HTML_ESCAPE(pack_name))
-                    .replace("__DATA__", data_json)
-                    .replace("__CANVAS_WIDTH__", str(background_width))
-                    .replace("__CANVAS_HEIGHT__", str(background_height))
-                )
-                if not (pack_folder / "banner.png").is_file():
-                    # Text-only fallback: do not fabricate copyrighted/authored
-                    # pack artwork, and do not expose a broken image.
-                    page = page.replace(
-                        '<img id="banner" src="banner.png" alt="">',
-                        '<div id="banner" role="img" style="display:flex;align-items:center;'
-                        'justify-content:center;font-size:26px;font-weight:bold">'
-                        + _HTML_ESCAPE(pack_name) + '</div>',
-                    )
-                (pack_folder / "index.html").write_text(page, encoding="utf-8")
-                generated_packs += 1
-                total_assets += len(asset_rows)
-
-            return _ok(packs=generated_packs, assets=total_assets, path=str(root_index_path),
-                       missing_artwork=artwork_warnings)
+            from runtime.assets.asset_management import assets_root
+            return generate_content_pack_galleries(
+                assets_root(),
+                Path(__file__).resolve().parents[2] / "data/asset_engine/vendor")
 
         if operation == "asset-migration-gallery":
             from cf.ifserver.assets.asset_migration_path import generate_asset_gallery
