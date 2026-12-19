@@ -679,7 +679,8 @@ def _flattened_qt_framework(app):
     import plistlib
     import shutil
 
-    framework = app / 'Contents/Resources/Builds/CardService/python/pymeshlab/Frameworks/QtCore.framework'
+    framework = app / ('Contents/Resources/Builds/CardService/python/'
+                       'lib/python3.11/site-packages/pymeshlab/Frameworks/QtCore.framework')
     version = framework / 'Versions/5'
     (version / 'Resources').mkdir(parents=True)
     (version / 'QtCore').write_bytes(b'\xcf\xfa\xed\xfe' + b'framework test bytes')
@@ -806,6 +807,86 @@ def test_mac_framework_independent_signatures(tmp_path, monkeypatch, same_code):
         assert not alias.is_symlink()
         assert alias.read_bytes().endswith(b'changed code|signature B')
     assert not list(scratch.iterdir())
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='macOS framework links require POSIX symlinks')
+@pytest.mark.parametrize('problem', [None, 'canonical-unchanged', 'alias-unchanged',
+                                    'missing-receipt', 'different-origin',
+                                    'different-size', 'wrong-after', 'modified-bytes',
+                                    'resource-conflict', 'wrong-platform'])
+def test_mac_framework_server_relocation_provenance(tmp_path, monkeypatch, problem):
+    from host.mac import mac_app
+
+    app = tmp_path / 'Terminal.app'
+    framework = _flattened_qt_framework(app)
+    python = app / 'Contents/Resources/Builds/CardService/python'
+    canonical = framework / 'Versions/5/QtCore'
+    original = canonical.read_bytes()
+    aliases = [framework / 'QtCore', framework / 'Versions/Current/QtCore']
+    manifest = {'schema': 'cinterforge.python-environment.candidate.v1',
+                'profile': 'CinterEnv', 'inputs': {'platform': 'mac', 'arch': 'arm64'},
+                'files': {}, 'mac_native_relocation': {
+                    'schema': 'cinterforge.mac-native-relocation.v2', 'files': {}}}
+    relocation = manifest['mac_native_relocation']['files']
+    digest = hashlib.sha256(original).hexdigest()
+    # Model the producer's exact contract: flattened copies start identical,
+    # then install_name_tool rebases each alias to its own loader directory.
+    # Their unsigned bytes are no longer equal. The canonical binary can
+    # also have a receipted relocation (e.g. removal of an external rpath).
+    for index, path in enumerate([canonical, *aliases]):
+        name = path.relative_to(python).as_posix()
+        path.write_bytes(original + f'|relocated load command {index}'.encode())
+        after = hashlib.sha256(path.read_bytes()).hexdigest()
+        manifest['files']['python/' + name] = {'sha256': after, 'size': path.stat().st_size}
+        relocation[name] = {'before': digest, 'after': after, 'old_size': len(original),
+                            'remove_rpaths': ['/opt/vendor/lib'] if index == 0 else [],
+                            'changes': {} if index == 0 else {
+                                '@loader_path/../../../libpcre2-16.0.dylib':
+                                '@loader_path/' + '../' * (1 if index == 1 else 3) + 'libpcre2-16.0.dylib'}}
+    if problem in ('canonical-unchanged', 'alias-unchanged'):
+        unchanged = canonical if problem == 'canonical-unchanged' else aliases[0]
+        name = unchanged.relative_to(python).as_posix()
+        unchanged.write_bytes(original)
+        del relocation[name]
+        manifest['files']['python/' + name] = {'sha256': digest, 'size': len(original)}
+    original_canonical = canonical.read_bytes()
+    alias_name = aliases[0].relative_to(python).as_posix()
+    if problem == 'missing-receipt':
+        del relocation[alias_name]
+    elif problem == 'different-origin':
+        relocation[alias_name]['before'] = 'a' * 64
+    elif problem == 'different-size':
+        relocation[alias_name]['old_size'] += 1
+    elif problem == 'wrong-after':
+        relocation[alias_name]['after'] = 'b' * 64
+    elif problem == 'modified-bytes':
+        aliases[0].write_bytes(aliases[0].read_bytes() + b'corrupt')
+    elif problem == 'resource-conflict':
+        (framework / 'Resources/data.txt').write_bytes(b'different resource')
+    elif problem == 'wrong-platform':
+        manifest['inputs']['platform'] = 'linux'
+
+    # Installed Stage must still reject divergent bytes; the Build-only
+    # proof may not be used there. No Apple tools are needed for this check.
+    with pytest.raises(RuntimeError, match='Conflicting flattened framework member'):
+        mac_app.restore_framework_layouts(app)
+    monkeypatch.setattr(mac_app, '_same_unsigned_framework_binary', lambda *args: False)
+    scratch = tmp_path / 'Intermediates'
+    if problem in (None, 'canonical-unchanged', 'alias-unchanged'):
+        assert mac_app.restore_framework_layouts(app, signature_scratch=scratch,
+                                                 environment_manifest=manifest) == [framework]
+        assert canonical.read_bytes() == original_canonical
+        assert aliases[0].is_symlink() and aliases[0].read_bytes() == original_canonical
+        assert (framework / 'Versions/Current').is_symlink()
+        assert aliases[1].read_bytes() == original_canonical
+        # Once canonical, release packaging and installed Stage no longer
+        # need the original Server relocation receipt.
+        assert mac_app.restore_framework_layouts(app) == [framework]
+    else:
+        with pytest.raises(RuntimeError, match='Conflicting flattened framework member'):
+            mac_app.restore_framework_layouts(app, signature_scratch=scratch,
+                                               environment_manifest=manifest)
+        assert canonical.read_bytes() == original_canonical
 
 
 @pytest.mark.skipif(os.sys.platform != 'darwin', reason='requires native Apple signing tools')

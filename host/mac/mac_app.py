@@ -45,6 +45,7 @@ import tempfile
 import time
 import struct
 import zlib
+import zipfile
 
 from host import HOST_RELEASE
 
@@ -342,7 +343,7 @@ def _stage_complete_resources(builds: Path, app: Path) -> None:
         raise RuntimeError('Bedrock binaries must never be packaged before EULA')
 
 
-def _sign_and_verify(app: Path) -> None:
+def _sign_and_verify(app: Path, *, environment_manifest: dict | None = None) -> None:
     """Sign in the real login user's Keychain context, never Colima's HOME.
 
     The build orchestrator uses managed_environment() to keep Colima/Lima
@@ -362,7 +363,7 @@ def _sign_and_verify(app: Path) -> None:
         os.environ['HOME'] = str(login_home)
         if managed_home != str(login_home) and os.environ.get('CINTER_MAC_SIGN_IDENTITY'):
             print('[MAC SIGN] Using login Keychain context; Colima HOME kept separate', flush=True)
-        _sign_and_verify_with_login_keychain(app)
+        _sign_and_verify_with_login_keychain(app, environment_manifest=environment_manifest)
     finally:
         if managed_home is None:
             os.environ.pop('HOME', None)
@@ -542,10 +543,86 @@ def _same_unsigned_framework_binary(left: Path, right: Path, scratch: Path) -> b
         return same
 
 
+def _same_relocated_framework_binary(left: Path, right: Path, python: Path,
+                                     manifest: dict) -> bool:
+    """Prove identity using the Server owner's native relocation receipt.
+
+    CinterEnv is deliberately link-free. Server rebases the flattened Qt
+    executable aliases for their different loader directories before signing
+    them. Removing their signatures cannot undo these load-command changes.
+    The native app restores the concrete version's topology instead. Accept
+    only these exact Qt executable aliases, with identical pre-relocation
+    identity and exact post-relocation archive bytes on *both* sides.
+    """
+    try:
+        alias = left.relative_to(python)
+        canonical = right.relative_to(python)
+    except ValueError:
+        return False
+    prefix = Path('lib/python3.11/site-packages/pymeshlab/Frameworks')
+    if not canonical.is_relative_to(prefix):
+        return False
+    parts = canonical.relative_to(prefix).parts
+    if (len(parts) != 4 or not parts[0].startswith('Qt') or
+            not parts[0].endswith('.framework') or parts[1:3] != ('Versions', '5') or
+            parts[3] != Path(parts[0]).stem):
+        return False
+    framework = prefix / parts[0]
+    if alias not in (framework / parts[3], framework / 'Versions/Current' / parts[3]):
+        return False
+    if (manifest.get('schema') != 'cinterforge.python-environment.candidate.v1' or
+            manifest.get('profile') != 'CinterEnv' or
+            manifest.get('inputs', {}).get('platform') != 'mac' or
+            manifest.get('inputs', {}).get('arch') != 'arm64'):
+        return False
+    relocation = manifest.get('mac_native_relocation')
+    if not isinstance(relocation, dict) or relocation.get('schema') not in (
+            'cinterforge.mac-native-relocation.v1', 'cinterforge.mac-native-relocation.v2'):
+        return False
+    inventory, transformed = manifest.get('files'), relocation.get('files')
+    if not isinstance(inventory, dict) or not isinstance(transformed, dict):
+        return False
+
+    def original(path: Path, name: Path):
+        record = inventory.get('python/' + name.as_posix())
+        if not isinstance(record, dict):
+            return None
+        digest = _file_sha256(path)
+        size = path.stat().st_size
+        with path.open('rb') as stream:
+            if stream.read(4) not in _MACHO_MAGIC:
+                return None
+        if record.get('sha256') != digest or record.get('size') != size:
+            return None
+        change = transformed.get(name.as_posix())
+        if change is None:
+            return digest, size, False
+        if (not isinstance(change, dict) or change.get('record') or
+                change.get('after') != digest or
+                not isinstance(change.get('before'), str) or
+                not re.fullmatch(r'[0-9a-f]{64}', change['before']) or
+                not isinstance(change.get('old_size'), int) or change['old_size'] <= 0):
+            return None
+        removed, changes = change.get('remove_rpaths'), change.get('changes')
+        if (not isinstance(removed, list) or not isinstance(changes, dict) or
+                not (removed or changes) or
+                any(not isinstance(value, str) or not value.startswith('/') or
+                    value.startswith(('/usr/lib/', '/System/Library/')) for value in removed) or
+                any(not isinstance(old, str) or not isinstance(new, str) or
+                    not new.startswith(('@loader_path/', '/usr/lib/'))
+                    for old, new in changes.items())):
+            return None
+        return change['before'], change['old_size'], True
+
+    a, b = original(left, alias), original(right, canonical)
+    return bool(a and b and a[:2] == b[:2] and (a[2] or b[2]))
+
+
 def _replace_framework_alias(alias: Path, target: Path, relative: str, *,
                              executable: Path | None = None,
-                             signature_scratch: Path | None = None) -> None:
-    """Restore one native alias after checking bytes or signing-only differences."""
+                             signature_scratch: Path | None = None,
+                             relocation_proof=None) -> None:
+    """Restore one native alias after checking bytes or verified owner transformations."""
     if alias.is_symlink():
         if os.readlink(alias) != relative or alias.resolve(strict=True) != target.resolve(strict=True):
             raise RuntimeError('Unexpected framework symlink: ' + str(alias))
@@ -559,6 +636,13 @@ def _replace_framework_alias(alias: Path, target: Path, relative: str, *,
                     compare(member, right / member.name)
             elif left.is_file() and right.is_file():
                 if filecmp.cmp(left, right, shallow=False):
+                    return
+                # Server may have rebased flattened Qt aliases for the
+                # standalone link-free environment. Use only the verified
+                # owner archive's exact original and resulting hashes.
+                if right == executable and relocation_proof is not None and relocation_proof(left, right):
+                    print('[MAC SIGN] Verified Server-relocated framework alias: '
+                          + str(left), flush=True)
                     return
                 # Only the primary framework executable may have received
                 # independent signatures in the flattened producer archive.
@@ -583,19 +667,26 @@ def _replace_framework_alias(alias: Path, target: Path, relative: str, *,
     alias.symlink_to(relative, target_is_directory=target.is_dir())
 
 
-def restore_framework_layouts(app: Path, *, signature_scratch: Path | None = None) -> list[Path]:
+def restore_framework_layouts(app: Path, *, signature_scratch: Path | None = None,
+                              environment_manifest: dict | None = None) -> list[Path]:
     """Reconstruct macOS framework links from verified regular-file payloads.
 
     Wheels and the Server environment archive contain flattened aliases.
     Only the native application needs Apple's versioned bundle topology;
     the source archive and generic release-file collector remain link-free.
     Never choose between multiple concrete framework versions or discard
-    conflicting executable content. Build may compare unsigned copies of
-    independently signed primary executables; Stage requires exact bytes.
+    conflicting executable content. Build may verify the Server owner's
+    relocation receipt or compare unsigned copies of independently signed
+    primary executables; installed Stage requires exact bytes.
     """
     framework_link_inventory(app)
     frameworks = []
     contents = app / 'Contents'
+    python = contents / 'Resources/Builds/CardService/python'
+    relocation_proof = None
+    if environment_manifest is not None:
+        def relocation_proof(left, right):
+            return _same_relocated_framework_binary(left, right, python, environment_manifest)
     # Traverse physical directories only. Repair an outer framework before
     # visiting its children so duplicate Current/Resources trees disappear.
     def visit(directory: Path):
@@ -626,7 +717,8 @@ def restore_framework_layouts(app: Path, *, signature_scratch: Path | None = Non
         if metadata.get('CFBundleExecutable') != framework.stem:
             raise RuntimeError('Unexpected framework executable metadata: ' + str(info))
         _replace_framework_alias(versions / 'Current', version, version.name,
-                                 executable=executable, signature_scratch=signature_scratch)
+                                 executable=executable, signature_scratch=signature_scratch,
+                                 relocation_proof=relocation_proof)
         # Restore all existing top-level aliases plus standard framework
         # members. Other concrete top-level content cannot be signed safely.
         names = {member.name for member in framework.iterdir() if member.name != 'Versions'}
@@ -638,7 +730,8 @@ def restore_framework_layouts(app: Path, *, signature_scratch: Path | None = Non
             if not target.exists() or target.is_symlink():
                 raise RuntimeError('Unrecognized top-level framework member: ' + str(framework / name))
             _replace_framework_alias(framework / name, target, 'Versions/Current/' + name,
-                                     executable=executable, signature_scratch=signature_scratch)
+                                     executable=executable, signature_scratch=signature_scratch,
+                                 relocation_proof=relocation_proof)
         frameworks.append(framework)
     return frameworks
 
@@ -700,7 +793,7 @@ def _codesign(arguments: list[str]) -> None:
                                             output=result.stdout, stderr=result.stderr)
 
 
-def _sign_and_verify_with_login_keychain(app: Path) -> None:
+def _sign_and_verify_with_login_keychain(app: Path, *, environment_manifest: dict | None = None) -> None:
     """Seal the *finished* app, after the executable, icon and plist are written.
 
     Copying a Mach-O or changing Info.plist after signing invalidates the seal.
@@ -743,7 +836,8 @@ def _sign_and_verify_with_login_keychain(app: Path) -> None:
     if builds is None:
         raise RuntimeError('Mac signing requires an application under the sibling Builds root')
     frameworks = restore_framework_layouts(
-        app, signature_scratch=builds / 'Intermediates/CinterForgeTerminal/MacSigning')
+        app, signature_scratch=builds / 'Intermediates/CinterForgeTerminal/MacSigning',
+        environment_manifest=environment_manifest)
     framework_link_inventory(app)
     for nested in _nested_signing_targets(app, frameworks, vm):
         _codesign(['--force', '--sign', identity or '-',
@@ -824,7 +918,17 @@ def stage(builds: Path) -> Path:
     info['CFBundleIconFile']='AppIcon.icns'
     (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
     _stage_complete_resources(builds, app)
-    _sign_and_verify(app)
+    # CardService was freshly extracted and verified from this staged owner
+    # archive. Bind any relocation proof to its actual embedded member hashes
+    # before codesign changes the bytes. Do not use this proof during installed
+    # Stage or filtered release re-signing (those require matching aliases).
+    from host.lifecycle.card_service_dependency import _environment_manifest
+    archive_path = (builds / 'Applications/CinterForgeServer/Staged/0.1.0/Environments'
+                    / 'mac/arm64/CinterEnv.zip')
+    with zipfile.ZipFile(archive_path) as archive:
+        _environment_manifest(archive, 'mac', 'arm64')
+        environment_manifest = json.loads(archive.read('manifest.json'))
+    _sign_and_verify(app, environment_manifest=environment_manifest)
     print('[MAC APP] staged ' + str(app), flush=True)
     return app
 
