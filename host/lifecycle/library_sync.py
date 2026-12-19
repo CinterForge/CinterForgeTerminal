@@ -167,6 +167,12 @@ def ignored(kind, name):
         return True
     if kind == 'content':
         parts = name.split('/')
+        # Match CraftMaster's authored template scope. Plugins owns generated
+        # Cards and reports; they are built locally or restored from its tested
+        # catalog, never synchronized as authored Content. Filter legacy remote
+        # manifests and receipts as well as local inventory.
+        if parts[0] == 'Templates' and len(parts) > 1 and parts[1] not in ('SVG', 'RAG'):
+            return True
         # Both the current warehouse and the historical Instacard warehouse
         # are outside private Content synchronization. Preserve other SharedCode.
         if (parts[0] == 'Registry' or

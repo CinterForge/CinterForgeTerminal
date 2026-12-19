@@ -1312,6 +1312,10 @@ files.peek_next_control_card_uci = forbidden
 files.save_cinter = forbidden
 
 async def dispatch(cinter):
+    if cinter.commandString.startswith("chat?"):
+        raise ValueError("Text model did not return usable artwork text")
+    if cinter.commandString.startswith("title?"):
+        raise RuntimeError("Model initialization failed")
     await files.initializeServer(cinter)
 
 http.gCinter = types.SimpleNamespace(HandleCinterCommand=dispatch, steam_id_hashed="OLD123")
@@ -1330,6 +1334,14 @@ async def verify():
                 assert await response.read() == (Path(sys.argv[1]) / "PluginCode/EXPERIENCE-TCG.js").read_bytes()
             async with client.get(script_url.replace("EXPERIENCE-TCG-Food", "Missing"), headers={"X-CPH-Token": token}) as response:
                 assert response.status == 404
+            for path, status, error in [("/chat?llm_output_kind=prompt&prompt=Cyber+Ruins", 422, "Text model did not return usable artwork text"),
+                                        ("/title?prompt=Cyber+Ruins", 500, "Model initialization failed")]:
+                helper_url = f"http://127.0.0.1:{handle.port}" + path
+                async with client.get(helper_url) as response:
+                    assert response.status == 401
+                async with client.get(helper_url, headers={"X-CPH-Token": token}) as response:
+                    assert response.status == status, await response.text()
+                    assert error in (await response.json())["error"]
             url = f"http://127.0.0.1:{handle.port}/Code/Workspaces/app_mode.json?mode=Desktop"
             async with client.get(url) as response:
                 assert response.status == 401
@@ -2004,7 +2016,8 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
         driver = runpy.run_path(str(REPO / 'Cinter'))
         return driver['main']([action, kind, 'internal', *options])
 
-    content_files = ('RAG/corpus/records.jsonl',
+    content_files = ('Templates/SVG/Current.svg', 'Templates/RAG/cinter/records.jsonl',
+                     'RAG/corpus/records.jsonl',
                      'SharedCode/Steam/steamworks_sdk_163/sdk/public/steam/steam_api.h',
                      'SharedCode/Steam/steamworks_sdk_163/sdk/redistributable_bin/steam_api.dll',
                      'SharedCode/CraftMaster/ui/www/index.html')
@@ -2018,6 +2031,10 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
                       'Registry/Output/Cards.zip', 'Registry/UCReg/RawImages/image.jpg',
                       'Registry/UCReg/Database/data.db', 'Registry/UCReg/RawData/old.json',
                       'SharedCode/Deprecated/Instacard/Registry/Baseball/2017/TOPP/1939/description.md')
+    generated_templates = ('Templates/Output/CONV-CINTER.jpg',
+                           'Templates/Installers/CONV-CINTER.jpg',
+                           'Templates/Manifest/template_generation_report.json',
+                           'Templates/Legacy.jpg')
     excluded_files = ('Intermediates/RAG/generated.json', 'RegistryBackup/file.json',
                       'RAGBackup/file.json', 'Logs/Registry/update.log')
     local_logs = ('Registry/Logs/update.log', 'Registry/UCReg/registry_cron.log',
@@ -2027,7 +2044,7 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
             (author_builds/top).mkdir(parents=True)
         assert library.CONTENT_FOLDERS == ('Templates', 'SharedCode', 'Lagomorph', 'Research',
                                           'RAG')
-        for rel in (*content_files, *registry_files, *excluded_files, *local_logs):
+        for rel in (*content_files, *registry_files, *excluded_files, *local_logs, *generated_templates):
             path = author_builds / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(rel.encode())
@@ -2093,6 +2110,19 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
         'Stories-internal.json' if kind == 'stories' else
         kind + '-' + hashlib.sha256(b'internal').hexdigest() + '.json')
     assert json.loads(receipt.read_text()) == json.loads(store[index])
+    if kind == 'content':
+        # Legacy publication and local receipt both contain machine-generated
+        # files with different bytes. Neither may block an authored sync.
+        doc = json.loads(store[index])
+        old_receipt = json.loads(receipt.read_text())
+        for rel in generated_templates:
+            remote_bytes = b'remote generated output'
+            store[prefix + '/' + rel] = remote_bytes
+            doc['files'][rel] = {'sha256': hashlib.sha256(remote_bytes).hexdigest(),
+                                 'bytes': len(remote_bytes), 'mode': 0o644}
+            old_receipt['files'][rel] = {'sha256': 'a'*64, 'bytes': 1, 'mode': 0o644}
+        store[index] = json.dumps(doc).encode()
+        receipt.write_text(json.dumps(old_receipt))
     if kind == 'stories':
         doc = json.loads(store[index])
         for rel in story_scratch:
@@ -2117,6 +2147,13 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
         for rel in content_files:
             assert (recipient_builds / rel).read_bytes() == rel.encode()
         assert not (recipient_builds / 'Registry').exists()
+        for rel in generated_templates:
+            assert library.ignored('content', rel)
+            assert not (recipient_builds / rel).exists()
+            # Setup must not overwrite existing local generated output either.
+            target = recipient_builds / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b'recipient generated output')
         legacy = library.manifest('content', {
             'Registry/Output/Cards.zip': {'sha256': 'a'*64, 'bytes': 1, 'mode': 0o644},
             'Registry/UCReg/': library.DIR,
@@ -2168,6 +2205,14 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
     assert run('publish', author, author_builds) == 0
     assert run('setup', recipient, recipient_builds) == 0
     assert destination.read_bytes() == b'updated revision'
+    if kind == 'content':
+        for rel in generated_templates:
+            assert rel not in json.loads(store[index])['files']
+            assert rel not in json.loads(receipt.read_text())['files']
+            assert (author_builds / rel).read_bytes() == rel.encode()
+            assert (recipient_builds / rel).read_bytes() == b'recipient generated output'
+            assert store[prefix + '/' + rel] == b'remote generated output'
+            assert not any(key == prefix + '/' + rel for _, key in transfers)
     if kind == 'stories':
         assert set(json.loads(store[index])['files']) == {name, *retained_story_files}
         assert all(store[prefix + '/' + rel] == before[prefix + '/' + rel] for rel in story_scratch)
@@ -2420,7 +2465,8 @@ def test_content_incremental_publication(tmp_path, monkeypatch, scenario):
     for folder in library.CONTENT_FOLDERS:
         (root / folder).mkdir(parents=True)
     first = 'Lagomorph/first.txt'
-    second = 'Templates/second.svg'
+    second = 'Templates/SVG/second.svg'
+    (root / second).parent.mkdir(parents=True, exist_ok=True)
     (root / first).write_bytes(b'first bytes')
     (root / second).write_bytes(b'second bytes')
     cfg = {'bucket': 'cdn-assets-dev', 'object_prefix': 'cdn-assets-dev',
