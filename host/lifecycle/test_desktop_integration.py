@@ -2016,8 +2016,16 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
         driver = runpy.run_path(str(REPO / 'Cinter'))
         return driver['main']([action, kind, 'internal', *options])
 
+    rag_conflicts = tuple('Templates/RAG/'+assistant+'/'+leaf
+                          for assistant, leaves in (
+                              ('agatha', ('manifest.json', 'records.jsonl', 'sources.json')),
+                              ('lagomorph', ('manifest.json', 'sources.json')),
+                              ('rembrandt', ('manifest.json', 'records.jsonl', 'sources.json')))
+                          for leaf in leaves)
+    old_template = 'Templates/SVG/Content/PACk-CONTENT-Template.svg'
+    new_template = 'Templates/SVG/Content/PACK-CONTENT-Template.svg'
     content_files = ('Templates/SVG/Current.svg', 'Templates/RAG/cinter/records.jsonl',
-                     'RAG/corpus/records.jsonl',
+                     old_template, *rag_conflicts, 'RAG/corpus/records.jsonl',
                      'SharedCode/Steam/steamworks_sdk_163/sdk/public/steam/steam_api.h',
                      'SharedCode/Steam/steamworks_sdk_163/sdk/redistributable_bin/steam_api.dll',
                      'SharedCode/CraftMaster/ui/www/index.html')
@@ -2104,7 +2112,7 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
     assert set(store) == ({prefix + '/' + name, index} |
                           ({prefix + '/' + rel for rel in content_files} if kind == 'content' else set()) |
                           ({prefix + '/' + rel for rel in retained_story_files} if kind == 'stories' else set()))
-    assert json.loads(store[index]) == library.inventory(author_builds if kind=='content' else author / folder, kind)
+    assert json.loads(store[index]) == library.inventory(author_builds if kind=='content' else author / folder, kind, with_times=True)
     # The historical receipt is intentionally shared with the CraftMaster CLI.
     receipt = author_builds / 'Applications/CinterForgeCraftMaster/Sync' / (
         'Stories-internal.json' if kind == 'stories' else
@@ -2219,13 +2227,73 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
     assert [item for item in transfers if item[0] == 'put'] == [
         ('put', prefix + '/' + name), ('put', index)]
 
+    # Concurrent changes: the newer author's bytes win, not the last setup.
+    t = (source.stat().st_mtime_ns // 10**9 + 10) * 10**9
     source.write_bytes(b'author edit')
-    destination.write_bytes(b'recipient edit')
+    os.utime(source, ns=(t+2*10**9, t+2*10**9))
+    destination.write_bytes(b'older recipient edit')
+    os.utime(destination, ns=(t, t))
     assert run('publish', author, author_builds) == 0
-    with pytest.raises(RuntimeError, match='conflicts'):
-        run('setup', recipient, recipient_builds)
-    assert destination.read_bytes() == b'recipient edit'
-    assert store[prefix + '/' + name] == b'author edit'
+    transfers.clear()
+    assert run('setup', recipient, recipient_builds) == 0
+    assert destination.read_bytes() == b'author edit'
+    assert destination.stat().st_mtime_ns == source.stat().st_mtime_ns
+    assert not any(op == 'put' for op, _ in transfers)
+    # A newer local change remains eligible for normal publication; Setup
+    # must not overwrite it or upload without permission.
+    source.write_bytes(b'older author change')
+    os.utime(source, ns=(t+3*10**9, t+3*10**9))
+    destination.write_bytes(b'newer recipient change')
+    os.utime(destination, ns=(t+4*10**9, t+4*10**9))
+    assert run('publish', author, author_builds) == 0
+    transfers.clear()
+    assert run('setup', recipient, recipient_builds) == 0
+    assert not transfers
+    assert destination.read_bytes() == b'newer recipient change'
+    assert run('publish', recipient, recipient_builds) == 0
+    assert run('setup', author, author_builds) == 0
+    assert source.read_bytes() == destination.read_bytes() == b'newer recipient change'
+    assert source.stat().st_mtime_ns == destination.stat().st_mtime_ns
+    # Legacy indexes cannot establish original remote mtime. Use the committed
+    # revision for an ambiguous conflict, retaining the local bytes once.
+    recipient_receipt = library.receipt_path(recipient_builds, kind, 'internal')
+    remote_doc = json.loads(store[index]); remote_doc.pop('modified_ns', None)
+    legacy_receipt = json.loads(recipient_receipt.read_text()); legacy_receipt.pop('modified_ns', None)
+    recipient_receipt.write_text(json.dumps(legacy_receipt))
+    legacy_bytes = b'legacy remote change'
+    local_bytes = b'legacy local change'
+    remote_doc['files'][name].update(sha256=hashlib.sha256(legacy_bytes).hexdigest(), bytes=len(legacy_bytes))
+    store[prefix+'/'+name] = legacy_bytes
+    destination.write_bytes(local_bytes)
+    if kind == 'content':
+        # Reproduce Kevin's exact eight RAG conflicts alongside the incoming
+        # capitalization correction. Neither should block normal Content Setup.
+        for rel in rag_conflicts:
+            remote_data = b'published '+rel.encode()
+            remote_doc['files'][rel].update(sha256=hashlib.sha256(remote_data).hexdigest(), bytes=len(remote_data))
+            store[prefix+'/'+rel] = remote_data
+            (recipient_builds/rel).write_bytes(b'local '+rel.encode())
+        remote_doc['files'][new_template] = remote_doc['files'].pop(old_template)
+        store[prefix+'/'+new_template] = store.pop(prefix+'/'+old_template)
+    store[index] = json.dumps(remote_doc).encode()
+    transfers.clear()
+    assert run('setup', recipient, recipient_builds) == 0
+    assert destination.read_bytes() == legacy_bytes
+    if kind == 'content':
+        for rel in rag_conflicts:
+            assert (recipient_builds/rel).read_bytes() == b'published '+rel.encode()
+            recovery = recipient_receipt.parent/'Recovered'/kind/hashlib.sha256(b'local '+rel.encode()).hexdigest()/rel
+            assert recovery.read_bytes() == b'local '+rel.encode()
+        assert new_template in library.inventory(recipient_builds, kind)['files']
+        assert old_template not in library.inventory(recipient_builds, kind)['files']
+        assert (recipient_builds/new_template).read_bytes() == old_template.encode()
+    recovered = recipient_receipt.parent/'Recovered'/kind/hashlib.sha256(local_bytes).hexdigest()/name
+    assert recovered.read_bytes() == local_bytes
+    assert not any(op == 'put' for op, _ in transfers)
+    transfers.clear()
+    assert run('setup', recipient, recipient_builds) == 0
+    assert not transfers
+    assert 'modified_ns' not in json.loads(recipient_receipt.read_text())
     assert not list((recipient / 'Intermediates/CinterForgeTerminal').glob('Library-*'))
 
 
@@ -2586,7 +2654,7 @@ def test_content_incremental_publication(tmp_path, monkeypatch, scenario):
         assert puts == [index]
         assert not gets
 
-    assert json.loads(store[index]) == library.inventory(root, 'content')
+    assert json.loads(store[index]) == library.inventory(root, 'content', with_times=True)
     puts.clear()
     gets.clear()
     publish()

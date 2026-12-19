@@ -1,8 +1,8 @@
 """Private authored-library synchronization, standalone in the Terminal repo.
 
 Port of CraftMaster lifecycle/library_sync.py (Drop 37), restricted to R2.
-Keep its manifest schemas, object keys, conflict handling and receipt paths
-compatible with CraftMaster. SSH deployment remains exclusively in CraftMaster.
+Keep its manifest schemas, object keys, automatic internal revision policy
+and receipt paths compatible with CraftMaster. SSH deployment remains exclusively in CraftMaster.
 Reuse Terminal's authenticated R2 transport; no sibling checkout is required.
 """
 from __future__ import annotations
@@ -211,7 +211,7 @@ def target(root, name):
     return path
 
 
-def record(path, *, with_mode=False):
+def record(path, *, with_mode=False, with_time=False):
     before = path.stat()
     h = digest(path)
     after = path.stat()
@@ -219,6 +219,8 @@ def record(path, *, with_mode=False):
             after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
         raise RuntimeError('Library file changed while reading: ' + str(path))
     result = {'sha256': h, 'bytes': after.st_size}
+    if with_time:
+        result['mtime_ns'] = after.st_mtime_ns
     if with_mode:
         result['mode'] = stat.S_IMODE(after.st_mode) & 0o777
     return result
@@ -226,12 +228,12 @@ def record(path, *, with_mode=False):
 
 def verify_record(path, expected):
     # R2 objects store bytes, while the content manifest stores permissions.
-    return record(path, with_mode='mode' in expected) == expected
+    return record(path, with_mode='mode' in expected) == file_revision(expected)
 
 
-def inventory(root, kind, *, missing_ok=False):
+def inventory(root, kind, *, missing_ok=False, with_times=False):
     root = safe_root(root)
-    files = {}; dirs = []
+    files = {}; dirs = []; times = {}
     if not root.exists():
         if missing_ok: return manifest(kind, {})
         raise RuntimeError('Local library folder missing: ' + str(root))
@@ -255,15 +257,30 @@ def inventory(root, kind, *, missing_ok=False):
             if path.is_symlink(): raise RuntimeError('Linked library member: ' + rel)
             if path.is_dir():
                 if kind in ('assets', 'content'): dirs.append(rel)
-            elif path.is_file(): files[rel] = record(path, with_mode=kind == 'content')
+            elif path.is_file():
+                entry = record(path, with_mode=kind == 'content', with_time=with_times)
+                if with_times:
+                    times[rel] = entry.pop('mtime_ns')
+                files[rel] = entry
             else: raise RuntimeError('Nonregular library member: ' + rel)
-    return validate(kind, {'schema': SCHEMAS[kind], 'files': files, 'directories': dirs} if kind in ('assets', 'content')
-                    else {'schema': SCHEMAS[kind], 'files': files})
+    doc = {'schema': SCHEMAS[kind], 'files': files}
+    if kind in ('assets', 'content'):
+        doc['directories'] = dirs
+    if times:
+        doc['modified_ns'] = times
+    return validate(kind, doc)
 
 
 def manifest(kind, entries):
-    files = {k:v for k,v in sorted(entries.items()) if not k.endswith('/')}
+    files = {k:file_revision(v) for k,v in sorted(entries.items()) if not k.endswith('/')}
     doc = {'schema': SCHEMAS[kind], 'files': files}
+    # Optional top-level metadata keeps the existing per-file wire records
+    # compatible with legacy Story and Asset consumers. Never invent a time
+    # for a file from an old manifest or from its R2 transfer date.
+    times = {k:v['mtime_ns'] for k,v in sorted(entries.items())
+             if k in files and 'mtime_ns' in v}
+    if times:
+        doc['modified_ns'] = times
     if kind in ('assets', 'content'):
         dirs = {k.rstrip('/') for k in entries if k.endswith('/')}
         # Infer parents of all files, including legacy indexes without directories.
@@ -277,6 +294,10 @@ def validate(kind, doc):
     if not isinstance(doc, dict) or doc.get('schema') != SCHEMAS[kind] or not isinstance(doc.get('files'), dict):
         raise RuntimeError('Invalid ' + kind + ' manifest')
     entries = {}
+    times = doc.get('modified_ns', {})
+    if (not isinstance(times, dict) or not times.keys() <= doc['files'].keys() or
+            any(type(t) is not int or t < 0 or t > 2**63-1 for t in times.values())):
+        raise RuntimeError('Invalid library modification timestamps')
     for name, value in doc['files'].items():
         if not isinstance(name, str): raise ValueError('Invalid library member')
         if ignored(kind, name): continue
@@ -290,7 +311,7 @@ def validate(kind, doc):
             raise RuntimeError('Invalid library file receipt: ' + name)
         if kind == 'content' and (type(value['mode']) is not int or not 0 <= value['mode'] <= 0o777):
             raise RuntimeError('Invalid Builds content file mode: ' + name)
-        entries[name] = value
+        entries[name] = dict(value, mtime_ns=times[name]) if name in times else value
     if kind in ('assets', 'content'):
         dirs = doc.get('directories', [])
         if not isinstance(dirs, list) or not all(isinstance(n,str) for n in dirs) or len(dirs) != len(set(dirs)):
@@ -310,8 +331,65 @@ def validate(kind, doc):
     return normalized
 
 
+def file_revision(value):
+    return {k:v for k,v in value.items() if k != 'mtime_ns'} if value is not None else None
+
+
 def entries(doc):
-    return {**doc['files'], **{n+'/': DIR for n in doc.get('directories', [])}}
+    times = doc.get('modified_ns', {})
+    return {**{n:dict(v, mtime_ns=times[n]) if n in times else v
+               for n,v in doc['files'].items()},
+            **{n+'/': DIR for n in doc.get('directories', [])}}
+
+
+def revisions(doc):
+    return {n:file_revision(v) for n,v in entries(doc).items()}
+
+
+def internal_resolution(local, remote, previous, result):
+    """Choose newer bytes, not whichever machine ran Setup most recently.
+
+    Legacy manifests have no author timestamp. Only for an otherwise ambiguous
+    conflict, prefer the committed remote revision, or the surviving file for
+    edit/delete. A discarded ambiguous local edit is automatically retained.
+    """
+    resolved = {}
+    directions = {name:key for key in ('upload','download','conflict') for name in result[key]}
+    for name, old in sorted(directions.items()):
+        l, r, b = local.get(name), remote.get(name), previous.get(name)
+        if name.endswith('/'):
+            continue  # directory existence is already unambiguous
+        reason = None
+        direction = old
+        if l is not None and r is not None:
+            # A file identical to the receipt retains the original timestamp,
+            # including unknown time, despite local rebuilds or FS rounding.
+            lt = (b or {}).get('mtime_ns') if b is not None and file_revision(l) == file_revision(b) else l.get('mtime_ns')
+            rt = r.get('mtime_ns')
+            if rt is None and b is not None and file_revision(r) == file_revision(b):
+                rt = b.get('mtime_ns')
+            if lt is not None and rt is not None:
+                if lt != rt:
+                    direction = 'upload' if lt > rt else 'download'
+                    reason = 'newer source timestamp'
+                elif old == 'conflict':
+                    direction = 'download'
+                    reason = 'equal timestamp; published revision wins'
+                # A one-sided chmod can change mode without changing mtime.
+            elif old == 'conflict':
+                direction = 'download'
+                reason = 'legacy timestamp unavailable; published revision wins'
+        elif old == 'conflict':
+            # No tombstone clock exists in legacy indexes. Never destroy an
+            # edited file on the strength of an ambiguous absence.
+            direction = 'upload' if l is not None else 'download'
+            reason = 'edit/delete ambiguity; retain surviving revision'
+        directions[name] = direction
+        if reason and (old == 'conflict' or old != direction):
+            resolved[name] = {'direction': direction, 'reason': reason}
+    for k in ('upload', 'download', 'conflict'):
+        result[k] = sorted(name for name, direction in directions.items() if direction == k)
+    return resolved
 
 
 def scope_entries(kind, names, selection):
@@ -331,10 +409,12 @@ def scope_entries(kind, names, selection):
     return matched
 
 
-def plan(kind, local, remote, baseline, selection=None):
+def plan(kind, local, remote, baseline, selection=None, *, newest=False):
     l, r, b = map(entries, (local, remote, baseline))
     scope = scope_entries(kind, l.keys() | r.keys() | b.keys(), selection)
-    result = compare_sync_files(*({k:v for k,v in d.items() if k in scope} for d in (l,r,b)))
+    result = compare_sync_files(*({k:file_revision(v) for k,v in d.items() if k in scope} for d in (l,r,b)))
+    if newest:
+        result['resolved'] = internal_resolution(l, r, b, result)
     # A directory is structural metadata, not a separately changed asset.
     result['counts'] = {key: sum(not n.endswith('/') for n in result[key])
                         for key in ('upload','download','conflict','current')}
@@ -381,6 +461,8 @@ def checked_copy(source, destination, expected):
     if 'mode' in expected:
         destination.chmod(expected['mode'])
     if not verify_record(destination, expected): raise RuntimeError('Library file checksum mismatch: '+str(source))
+    if 'mtime_ns' in expected:
+        os.utime(destination, ns=(expected['mtime_ns'], expected['mtime_ns']))
 
 
 def apply_local(root, kind, expected, desired, names, payload, scratch, report=print):
@@ -390,7 +472,8 @@ def apply_local(root, kind, expected, desired, names, payload, scratch, report=p
     up touched files so an I/O error can roll back completed file replacements.
     """
     root = safe_root(root); root.mkdir(parents=True, exist_ok=True)
-    if inventory(root, kind) != expected: raise RuntimeError('Destination library changed; retry synchronization')
+    if inventory(root, kind, with_times=bool(expected.get('modified_ns'))) != expected:
+        raise RuntimeError('Destination library changed; retry synchronization')
     old, new = entries(expected), entries(desired)
     names = set(names)
     # Parent directories inferred by the wire manifest can also be required by
@@ -411,7 +494,7 @@ def apply_local(root, kind, expected, desired, names, payload, scratch, report=p
         try: os.replace(source,destination)
         except OSError as exc:
             if exc.errno!=errno.EXDEV: raise
-            checked_copy(source,destination,record(source, with_mode=kind == 'content')); source.unlink()
+            checked_copy(source,destination,record(source, with_mode=kind == 'content', with_time=True)); source.unlink()
     def parents(path):
         missing=[]; current=path
         while not current.exists() and current!=root:
@@ -448,7 +531,10 @@ def apply_local(root, kind, expected, desired, names, payload, scratch, report=p
             try: checked_copy(payload[name],pending,new[name]); os.replace(pending,path); installed.append(path)
             finally: pending.unlink(missing_ok=True)
         for name in sorted(n for n in names if not n.endswith('/') and n not in new): report('Removed: '+name)
-        if inventory(root,kind) != desired: raise RuntimeError('Library verification failed after installation')
+        # Legacy entries have no original timestamp; filesystem time precision
+        # also varies across hosts. Verify the complete content and modes.
+        if revisions(inventory(root,kind)) != revisions(desired):
+            raise RuntimeError('Library verification failed after installation')
     except BaseException:
         for path in reversed(installed): path.unlink(missing_ok=True)
         for path in reversed(made_dirs):
@@ -662,13 +748,15 @@ class R2Transport:
 
 def synchronize(root, builds, kind, identity, transport, action, scratch, *, selection=None, replace=False, require_equal=False, expected_local=None, report=print):
     root=safe_root(root)
-    local=inventory(root,kind,missing_ok=action!='publish'); remote=transport.get_manifest()
+    newest = identity == 'internal' and isinstance(transport, R2Transport)
+    local=inventory(root,kind,missing_ok=action!='publish',with_times=newest); remote=transport.get_manifest()
     if kind == 'content':
         if action == 'publish':
             require_content_folders(local, 'Local Builds')
         elif action == 'setup':
             require_content_folders(remote, 'Published library')
-    if expected_local is not None and local!=expected_local: raise RuntimeError('Local library changed between publication destinations; retry')
+    if expected_local is not None and revisions(local)!=revisions(expected_local):
+        raise RuntimeError('Local library changed between publication destinations; retry')
     receipt=receipt_path(builds,kind,identity); baseline=read_manifest(kind,receipt)
     if kind == 'content' and isinstance(transport, R2Transport):
         report(f'Content local receipt: {receipt} files={len(baseline["files"])}')
@@ -677,7 +765,9 @@ def synchronize(root, builds, kind, identity, transport, action, scratch, *, sel
                                + transport.index + '; verify the configured bucket and key. '
                                'Refusing to treat a committed library as empty.')
         transport.verification_cache = receipt.with_suffix('.verified.sqlite3')
-    status=plan(kind,local,remote,baseline,selection)
+    status=plan(kind,local,remote,baseline,selection,newest=newest and not replace)
+    for name, decision in status.get('resolved', {}).items():
+        report(f'Automatically resolved {name}: {decision["direction"]} ({decision["reason"]})')
     if kind == 'content':
         report(f'Content manifest comparison: local={len(local["files"])} remote={len(remote["files"])} '
                f'current={status["counts"]["current"]} upload={status["counts"]["upload"]} '
@@ -705,21 +795,52 @@ def synchronize(root, builds, kind, identity, transport, action, scratch, *, sel
     if not names:
         final=local if action=='setup' else remote
     elif action=='publish':
-        final=apply_changes(kind,remote,local,names)
         files={}
+        local_entries = entries(local)
+        if newest:
+            # If a committed revision must be restored to the other side,
+            # publish its original source time, not a local copy/touch time.
+            previous = entries(baseline)
+            for name in names:
+                entry, prior = local_entries.get(name), previous.get(name)
+                if entry is not None and prior is not None and file_revision(entry) == file_revision(prior):
+                    local_entries[name] = prior
+        final=apply_changes(kind,remote,manifest(kind,local_entries),names)
         for name in names:
             if name not in local['files']: continue
             captured=scratch/'Upload'/name
-            checked_copy(target(root,name),captured,local['files'][name]); files[name]=captured
-        if inventory(root,kind)!=local: raise RuntimeError('Local library changed during capture')
+            checked_copy(target(root,name),captured,local_entries[name]); files[name]=captured
+        if inventory(root,kind,with_times=newest)!=local: raise RuntimeError('Local library changed during capture')
         transport.push(remote,final,names,files)
     else:
         final=apply_changes(kind,local,remote,names)
         payload=transport.pull(remote,names)
+        # Preserve ambiguous legacy/equal-time edits without asking an artist
+        # to choose a revision. Known older files need no special backup.
+        local_entries = entries(local)
+        for name in names:
+            decision = status.get('resolved', {}).get(name, {})
+            if (name in local['files'] and name in remote['files'] and
+                    decision.get('reason', '').startswith(('legacy timestamp', 'equal timestamp'))):
+                entry = local_entries[name]
+                recovered = receipt.parent / 'Recovered' / kind / entry['sha256'] / name
+                if not recovered.is_file() or not verify_record(recovered, entry):
+                    checked_copy(target(root,name),target(receipt.parent, recovered.relative_to(receipt.parent).as_posix()),entry)
+                report(f'Ambiguous local revision retained at {recovered}')
         apply_local(root,kind,local,final,names,payload,scratch,report)
-    if action=='publish' and inventory(root,kind)!=local:
+    if action=='publish' and inventory(root,kind,with_times=newest)!=local:
         raise RuntimeError('Local library changed during publication; retry')
-    json_write(receipt,update_receipt(kind,baseline,final,status['current'],names))
+    # Identical bytes inherit the published time, not the local copy time.
+    synchronized_source = entries(final)
+    if newest:
+        remote_entries = entries(remote)
+        for name in status['current']:
+            if name in remote_entries:
+                synchronized_source[name] = remote_entries[name]
+            else:
+                synchronized_source.pop(name, None)
+    synchronized = update_receipt(kind,baseline,manifest(kind,synchronized_source),status['current'],names)
+    json_write(receipt,synchronized)
     report(f'{kind.title()} {action}: {sum(not n.endswith("/") for n in names)} file changes; '
            f'{0 if replace else status["counts"][opposite]} changes pending opposite direction')
     return status
