@@ -782,15 +782,29 @@ def _nested_signing_targets(app: Path, frameworks: list[Path], vm: Path) -> list
 
 
 def _codesign(arguments: list[str]) -> None:
-    """Keep Apple's actual diagnostic in the lifecycle log; fail immediately."""
+    """Retry only timestamp-service failures; never weaken release signing."""
     command = ['/usr/bin/codesign', *arguments]
-    result = subprocess.run(command, capture_output=True, text=True)
-    for output in (result.stdout, result.stderr):
-        if output:
-            print(output.rstrip(), flush=True)
-    if result.returncode:
-        raise subprocess.CalledProcessError(result.returncode, command,
-                                            output=result.stdout, stderr=result.stderr)
+    delays = (2, 5, 10) if '--timestamp' in arguments else ()
+    for attempt in range(len(delays) + 1):
+        result = subprocess.run(command, capture_output=True, text=True)
+        for output in (result.stdout, result.stderr):
+            if output:
+                print(output.rstrip(), flush=True)
+        if not result.returncode:
+            return
+        diagnostic = ((result.stderr or '') + '\n' + (result.stdout or '')).casefold()
+        timestamp_failure = any(message in diagnostic for message in (
+            'a timestamp was expected but was not found',
+            'the timestamp service is not available',
+        ))
+        if not timestamp_failure or attempt == len(delays):
+            raise subprocess.CalledProcessError(result.returncode, command,
+                                                output=result.stdout, stderr=result.stderr)
+        delay = delays[attempt]
+        print(f'[MAC SIGN] Timestamp unavailable for {arguments[-1]}; '
+              f'retrying identical signing command ({attempt + 2}/{len(delays) + 1}) '
+              f'in {delay}s', flush=True)
+        time.sleep(delay)
 
 
 def _sign_and_verify_with_login_keychain(app: Path, *, environment_manifest: dict | None = None) -> None:
@@ -976,6 +990,19 @@ def launch(builds: Path, *, verify: bool = False) -> Path:
     return app
 
 
+def require_native_ui_port_free() -> None:
+    """Reject an occupied acceptance endpoint without touching its owner.
+
+    Also called before expensive release work; the launch-time check remains
+    necessary because the port can become occupied after preflight.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.5)
+        if probe.connect_ex(('127.0.0.1', 20300)) == 0:
+            raise RuntimeError('Real staged app Test requires free port 20300; '
+                               'quit the existing Terminal first (no process killed)')
+
+
 def accept_native_ui(builds: Path, *, launcher: Path | None = None,
                      install_root: Path | None = None) -> None:
     """Run real JS/native acceptance using the installed signed app, when supplied.
@@ -1002,11 +1029,7 @@ def accept_native_ui(builds: Path, *, launcher: Path | None = None,
     if install_root is not None:
         # Never attach to a developer/foreign HTTP service and accidentally
         # report its working WebView as evidence for this staged installation.
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            probe.settimeout(0.5)
-            if probe.connect_ex(('127.0.0.1', 20300)) == 0:
-                raise RuntimeError('Real staged app Test requires free port 20300; '
-                                   'quit the existing Terminal first (no process killed)')
+        require_native_ui_port_free()
     # The normal lifecycle streams subprocess output in real time. Native UI
     # acceptance does the same instead of hiding minutes of startup/cleanup
     # inside capture_output; the full transcript also remains in CinterForge/Logs.

@@ -506,8 +506,12 @@ def _check_bundle(folder: Path, *, previous: bool = False) -> dict:
             or (not previous and (not set(BUNDLE_FILES).issubset(record.get('files') or {})
                                   or not any(name.startswith('voxel/') for name in record.get('files') or {})))):
         raise RuntimeError('Unsupported Terminal asset engine Build receipt')
-    if {f.relative_to(folder).as_posix() for f in folder.rglob('*') if f.is_file()} != (set(record.get('files') or {}) | {'manifest.json'}):
-        raise RuntimeError('Terminal asset engine has unexpected/missing files')
+    actual = {f.relative_to(folder).as_posix() for f in folder.rglob('*') if f.is_file()}
+    expected_files = set(record.get('files') or {}) | {'manifest.json'}
+    if actual != expected_files:
+        raise RuntimeError('Terminal asset engine has unexpected/missing files in ' + str(folder)
+                           + '; unexpected=' + repr(sorted(actual - expected_files))
+                           + '; missing=' + repr(sorted(expected_files - actual)))
     if not previous:
         for needed in ('voxel/index.html', 'voxel/dist/bundle.js',
                        'voxel/cinterforge/cinterforge_bridge.js'):
@@ -574,14 +578,23 @@ def build_asset_engine(builds: Path) -> Path:
             'schema': SCHEMA, 'owner': 'CinterForgeTerminal', 'version': VERSION,
             'files': records}, sort_keys=True, indent=2) + '\n')
         _check_bundle(candidate)
-        if target.exists():
-            _check_bundle(target, previous=True)
-            if set(json.loads((target / 'manifest.json').read_text())['files']) == set(members) and {rel: digest(target / rel) for rel in members} == records:
-                print('[TERMINAL ASSETS BUILD] Unchanged verified engine', flush=True)
-                return target
+        # Build owns this generated directory. An invalid old receipt must not
+        # prevent a complete, independently verified candidate from replacing it.
+        # Stage still rejects invalid bytes; never bless or repair the old receipt.
+        if target.is_symlink() or (target.exists() and not target.is_dir()):
+            raise RuntimeError('Invalid Terminal asset engine Build destination: ' + str(target))
         previous = target.with_name(VERSION + '.previous-build')
-        if previous.exists():
+        if previous.exists() or previous.is_symlink():
             raise RuntimeError('Unreconciled Terminal asset engine build: ' + str(previous))
+        if target.exists():
+            try:
+                installed = _check_bundle(target, previous=True)
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                print(f'[TERMINAL ASSETS BUILD] Replacing invalid generated engine: {exc}', flush=True)
+            else:
+                if installed['files'] == records:
+                    print('[TERMINAL ASSETS BUILD] Unchanged verified engine', flush=True)
+                    return target
         if target.exists():
             target.rename(previous)
         try:

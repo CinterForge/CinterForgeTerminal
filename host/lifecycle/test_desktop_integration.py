@@ -2480,6 +2480,74 @@ def test_shared_babylon_rejects_missing_or_corrupt_owner_without_cache(tmp_path,
     assert not builds.exists()
 
 
+@pytest.mark.parametrize('damage', ['none', 'extra', 'missing', 'hash', 'receipt', 'bad_json'])
+def test_asset_engine_build_replaces_invalid_generated_output(tmp_path, monkeypatch, capsys, damage):
+    from host.lifecycle import assets_dependency as assets
+
+    builds = tmp_path / 'Builds'
+    src = tmp_path / 'source'
+    browser = tmp_path / 'browser'
+    voxel = tmp_path / 'voxel'
+
+    def put(path, content):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    for name, relative in assets._SOURCE_LOCATIONS.items():
+        put(src / relative, name.encode())
+    for name in assets.PIN_FILES:
+        put(browser / name, name.encode())
+    pins = {'assets': {name: {'sha256': assets.digest(browser / name)}
+                       for name in assets.PIN_FILES}}
+    web = {name: put(voxel / name, name.encode()) for name in
+           ('voxel/index.html', 'voxel/dist/bundle.js', 'voxel/cinterforge/cinterforge_bridge.js')}
+    monkeypatch.setattr(assets, 'source_root', lambda: src)
+    monkeypatch.setattr(assets, '_pins', lambda: pins)
+    monkeypatch.setattr(assets, 'provision_asset_dependencies', lambda _: browser)
+    monkeypatch.setattr(assets, 'build_voxel_browser', lambda _: voxel)
+    monkeypatch.setattr(assets, '_voxel_web_files', lambda _: web)
+
+    target = assets.build_asset_engine(builds)
+    expected = {name: path.read_bytes() for name, path in assets.staged_terminal_assets(builds).items()}
+    old_inode = target.stat().st_ino
+    member = target / 'api/asset_gallery.py'
+    if damage == 'extra':
+        put(target / 'api/__pycache__/asset_gallery.pyc', b'extra')
+    elif damage == 'missing':
+        member.unlink()
+    elif damage == 'hash':
+        member.write_bytes(b'invalid')
+    elif damage == 'receipt':
+        (target / 'manifest.json').unlink()
+    elif damage == 'bad_json':
+        (target / 'manifest.json').write_text('{')
+    if damage != 'none':
+        with pytest.raises((RuntimeError, OSError, ValueError)) as err:
+            assets.staged_terminal_assets(builds)
+        if damage == 'extra':
+            assert 'api/__pycache__/asset_gallery.pyc' in str(err.value)
+        if damage == 'missing':
+            assert 'api/asset_gallery.py' in str(err.value)
+        # A missing authored input must still fail, without replacing any old output.
+        source = src / assets._SOURCE_LOCATIONS['api/asset_gallery.py']
+        content = source.read_bytes()
+        source.unlink()
+        with pytest.raises(FileNotFoundError):
+            assets.build_asset_engine(builds)
+        assert target.stat().st_ino == old_inode
+        put(source, content)
+    capsys.readouterr()
+    assert assets.build_asset_engine(builds) == target
+    output = capsys.readouterr().out
+    assert ('Unchanged verified engine' if damage == 'none' else
+            'Replacing invalid generated engine') in output
+    assert (target.stat().st_ino == old_inode) == (damage == 'none')
+    assert {name: path.read_bytes() for name, path in assets.staged_terminal_assets(builds).items()} == expected
+    assert not target.with_name(assets.VERSION + '.previous-build').exists()
+    assert list(target.parent.iterdir()) == [target]
+
+
 def test_hfs_native_toolchain_mount(tmp_path, monkeypatch):
     from host.lagomorph import lagomorph_setup as setup, lagomorph_hfs_linux as worker
     from host.lifecycle import amd64_backend, three_samples
@@ -3500,6 +3568,95 @@ def test_dev_tree_stage_preserves_previous_on_failure(tmp_path, monkeypatch, fai
         assert (destination / 'payload').read_text() == 'previous'
         assert not list(scratch.iterdir())
     assert not list(destination.parent.glob('dev-stage-*'))
+
+
+@pytest.mark.parametrize('connect_result', [0, 61])
+def test_mac_native_ui_port_preflight(monkeypatch, connect_result):
+    from host.mac import mac_app
+    from unittest.mock import MagicMock
+    probe = MagicMock()
+    probe.__enter__.return_value = probe
+    probe.connect_ex.return_value = connect_result
+    monkeypatch.setattr(mac_app.socket, 'socket', lambda *args: probe)
+    if connect_result == 0:
+        with pytest.raises(RuntimeError, match='free port 20300'):
+            mac_app.require_native_ui_port_free()
+    else:
+        mac_app.require_native_ui_port_free()
+    probe.settimeout.assert_called_once_with(0.5)
+    probe.connect_ex.assert_called_once_with(('127.0.0.1', 20300))
+    probe.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize('args', [
+    ['all', 'all', 'publish', 'beta'], ['all', 'mac'],
+    ['test', 'mac'], ['test', 'all'],
+])
+def test_mac_lifecycle_preflight_before_expensive_phases(monkeypatch, args):
+    import runpy
+    from host.mac import mac_app
+    driver = runpy.run_path(str(REPO / 'Cinter'))
+    monkeypatch.setattr(driver['platform'], 'system', lambda: 'Darwin')
+    def blocked():
+        raise RuntimeError('Real staged app Test requires free port 20300')
+    monkeypatch.setattr(mac_app, 'require_native_ui_port_free', blocked)
+    monkeypatch.setitem(driver['main'].__globals__, 'invoke',
+                        lambda *args: pytest.fail('expensive lifecycle phase started'))
+    with pytest.raises(RuntimeError, match='free port 20300'):
+        driver['main'](args)
+
+
+def test_mac_lifecycle_preflight_free_continues(monkeypatch):
+    import runpy
+    from host.mac import mac_app
+    driver = runpy.run_path(str(REPO / 'Cinter'))
+    monkeypatch.setattr(driver['platform'], 'system', lambda: 'Darwin')
+    calls = []
+    monkeypatch.setattr(mac_app, 'require_native_ui_port_free', lambda: calls.append('preflight'))
+    monkeypatch.setitem(driver['main'].__globals__, 'invoke',
+                        lambda *args: calls.append(args[-2:]))
+    assert driver['main'](['all', 'mac']) == 0
+    assert calls == ['preflight', ('setup', 'mac'), ('build', 'mac'),
+                     ('stage', 'mac'), ('test', 'mac')]
+    calls.clear()
+    assert driver['main'](['all', 'win']) == 0
+    assert calls == [('setup', 'win'), ('build', 'win'), ('stage', 'win'), ('test', 'win')]
+
+
+@pytest.mark.parametrize('failures, diagnostic, timestamp, attempts, succeeds', [
+    (1, 'A timestamp was expected but was not found.', True, 2, True),
+    (3, 'The timestamp service is not available.', True, 4, True),
+    (4, 'A timestamp was expected but was not found.', True, 4, False),
+    (1, 'errSecInternalComponent', True, 1, False),
+    (1, 'A timestamp was expected but was not found.', False, 1, False),
+])
+def test_mac_codesign_timestamp_retry(monkeypatch, capsys, failures, diagnostic,
+                                      timestamp, attempts, succeeds):
+    from host.mac import mac_app
+    flags = ['--options', 'runtime', '--timestamp'] if timestamp else ['--timestamp=none']
+    arguments = ['--force', '--sign', 'identity', '--preserve-metadata=entitlements',
+                 *flags, '/fixture/library.dylib']
+    expected = ['/usr/bin/codesign', *arguments]
+    calls, sleeps = [], []
+
+    def run(command, **kwargs):
+        assert kwargs == {'capture_output': True, 'text': True}
+        calls.append(list(command))
+        failure = len(calls) <= failures
+        return subprocess.CompletedProcess(command, int(failure), '', diagnostic if failure else '')
+
+    monkeypatch.setattr(mac_app.subprocess, 'run', run)
+    monkeypatch.setattr(mac_app.time, 'sleep', sleeps.append)
+    if succeeds:
+        mac_app._codesign(arguments)
+    else:
+        with pytest.raises(subprocess.CalledProcessError) as caught:
+            mac_app._codesign(arguments)
+        assert caught.value.stderr == diagnostic
+        assert caught.value.cmd == expected
+    assert calls == [expected] * attempts
+    assert sleeps == [2, 5, 10][:attempts - 1]
+    assert diagnostic in capsys.readouterr().out
 
 
 def test_dev_finalize_seals_changed_bundle_before_install(tmp_path, monkeypatch):
