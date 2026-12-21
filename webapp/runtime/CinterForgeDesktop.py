@@ -306,11 +306,14 @@ def proxy_development_converter(handler, method):
             os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer'):
         handler._json(403, {'error': 'Converter requires an authenticated development host'})
         return True
+    from runtime.CinterForgeCapabilities import test_entitlement_required
+    if test_entitlement_required(handler, 'media'):
+        return True
     sub = route.path[len(CONVERTER_API):]
     read_route = method == 'GET' and (sub in ('/health', '/formats', '/jobs', '/search') or
-        re.fullmatch(r'/search/preview/[1-9][0-9]*|/download/[0-9a-f]{32}', sub))
+        re.fullmatch(r'/search/preview/[1-9][0-9]*|/download/[0-9a-f]{32}|/search/objaverse/[0-9a-f]{32}/(?:status|model)', sub))
     write_route = method == 'POST' and (sub in ('/upload', '/start') or
-        re.fullmatch(r'/(settings|cancel|remove)/[0-9a-f]{32}', sub))
+        re.fullmatch(r'/(settings|cancel|remove)/[0-9a-f]{32}|/search/objaverse/[0-9a-f]{32}/start', sub))
     if not (read_route or write_route) or (route.query and sub != '/search') or len(route.query) > 2048:
         handler._json(403, {'error': 'Unsupported Media service operation'})
         return True
@@ -358,7 +361,7 @@ def proxy_development_converter(handler, method):
             handler._send(status, body, mime)
         elif status == 200 and sub.startswith('/search/preview/') and mime == 'image/svg+xml':
             handler._send(status, body, mime)
-        elif status == 200 and sub.startswith('/download/') and mime == 'application/octet-stream':
+        elif status == 200 and (sub.startswith('/download/') or re.fullmatch(r'/search/objaverse/[0-9a-f]{32}/model', sub)) and mime == 'application/octet-stream':
             handler._send(status, body, mime, attachment=disposition)
         else:
             raise RuntimeError('Unexpected Converter owner response: HTTP ' + str(status))
@@ -599,6 +602,11 @@ def proxy_card_service(handler, method):
     # the reviewed Collection/Forge/Universe route families; paid operations
     # are not granted by the browser tab registry.
     route = urlsplit(target).path
+    # Registry/image access is shared with free Universe and startup preflight.
+    if route == '/identifire/native-operation':
+        from runtime.CinterForgeCapabilities import test_entitlement_required
+        if test_entitlement_required(handler, 'identifire'):
+            return True
     reads = {'/Code/Workspaces/app_mode.json', '/gallery', '/user', '/nextControlCardUCI',
              '/api/v1/virtual-folders', '/native/feature-inventory', '/native/forge-models', '/native/forge-generation', '/native/forge-image',
              '/automation/installed-plugins', '/cinter/file', '/cinter/plugin-script', '/identifire/image', '/identifire/registry', '/chat', '/title'}
@@ -728,6 +736,12 @@ def proxy_card_service(handler, method):
             return True
         status, content_type, data = service.request(method, target, body=body,
             content_type=handler.headers.get('Content-Type'), accept=handler.headers.get('Accept'))
+        if route == '/Code/Workspaces/app_mode.json' and status == 200:
+            state = getattr(owner, 'development_entitlements', None)
+            if state is not None and state.enabled:
+                payload = json.loads(data)
+                payload.update(state.snapshot())
+                data = json.dumps(payload).encode('utf-8')
         handler._send(status, data, content_type or 'application/octet-stream')
     except (OSError, HTTPException, RuntimeError, ValueError) as error:
         handler.server.log_event(f'Card service request failed: {method} {route}: {error}')

@@ -99,6 +99,16 @@ class CinterForgeHTTPServer(NumericHTTPServer):
         self.converter_service_error = None
         self.builds = builds
         self.mutable_builds = _CinterForgeSessions._terminal_mutable_root(builds)
+        # The native desktop normally owns the LAN-capable listener. Binding
+        # that listener does not make its authenticated local WebView or PTY
+        # an installed runtime. Use the same resolved writable root as the
+        # service startup (which sets the runtime-mode env after construction).
+        # The entitlement endpoint still requires exact loopback and private
+        # native/CLI credentials, independently of the listener bind address.
+        from runtime.CinterForgeCapabilities import DevelopmentEntitlements
+        self.development_entitlements = DevelopmentEntitlements(
+            self.mutable_builds.name == 'Builds' and
+            os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'installed')
         self.system = _CinterForgeSessions.target_platform()
         documentation = _CinterForgeSettings.ASSETS / 'data/Documentation'
         documentation_pdf = documentation.parent / CinterForgeCodeWorkspace.DOCUMENTATION_PDF

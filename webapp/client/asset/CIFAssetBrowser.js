@@ -227,7 +227,10 @@ class CIFAssetBrowser extends CIFAssetEditor {
             this.MarkAssetSyncDirty(event?.detail?.operation || 'asset modification');
         });
         this.RefreshAssetSyncButton();
-        this.StartAutomaticSync();
+        // The standalone Terminal view explicitly loads its one selected UCI.
+        // Starting a second asynchronous LoadSaved here replaces its active
+        // card/canvas after fullview has hidden all other cards.
+        if (!window.CINTERFORGE_ASSET_VIEW_UCI) this.StartAutomaticSync();
         el.blockifyButton?.addEventListener('click', () => this.BlockifyVisibleAssets());
         el.savedTabs?.addEventListener('click', event => {
             const button=event.target?.closest?.('[data-saved-category]');
@@ -1925,16 +1928,17 @@ class CIFAssetBrowser extends CIFAssetEditor {
         return await pending;
     }
 
-    static async LoadSavedPreview(card, representationPath=""){
-        const folder=this.SavedFolderForCard(card),canvas=card?.querySelector('.saved-asset-canvas');
-            if (!folder||!canvas) {
-                return;
-            }
+    static async LoadSavedPreview(card, representationPath="", candidate=null){
+        // Uncommitted GLB bytes use exactly this saved-asset renderer. The
+        // transient descriptor is not inserted into the canonical library.
+        const folder=candidate ? {name:candidate.name, folder:'', versions:[{}]} : this.SavedFolderForCard(card),canvas=card?.querySelector('.saved-asset-canvas');
+        if (!folder || !canvas) throw new Error('Saved asset or preview canvas unavailable');
+        if (!canvas.isConnected) throw new Error('Asset view was replaced while loading');
         card.classList.remove('blockified-preview-active');
             card.classList.add('viewer-active');
             await new Promise(resolve=>requestAnimationFrame(resolve));
         const versions=folder.versions||[],index=Number(card.dataset.versionIndex||0),version=versions[index]||{},rel=String(representationPath||(folder.import_animation?.id&&folder.solid_model?folder.solid_model:`${folder.folder}/${version.file||''}`)).replace(/^\/+/, '');
-        const signature=this.BlockifyBehaviorSignature(folder,version),key=`saved:${rel}:${signature}`;
+        const signature=candidate ? candidate.sha256 : this.BlockifyBehaviorSignature(folder,version),key=candidate ? `candidate:${signature}` : `saved:${rel}:${signature}`;
             let engine=this.engines.get(key),scene=this.scenes.get(key);
         if(engine&&engine.getRenderingCanvas?.()!==canvas){this.DisposePreviewKey(key);
         engine=null;
@@ -1959,9 +1963,10 @@ class CIFAssetBrowser extends CIFAssetEditor {
                     },{passive:false});
                     new BABYLON.HemisphericLight('light',new BABYLON.Vector3(.4,1,.2),scene);
                 const before=new Set(scene.getNodes());
-                    characterUrl=await CIFRuntime.stagedAssetUrl('saved-file',{path:rel});
+                    characterUrl=candidate ? candidate.url : await CIFRuntime.stagedAssetUrl('saved-file',{path:rel});
+                    if (!characterUrl) throw new Error('Model file is not available: '+rel);
                     const stagedPath=new URL(characterUrl,window.location.href).pathname;
-                    const stagedExtension=stagedPath.toLowerCase().endsWith('.gltf')?'.gltf':'.glb';
+                    const stagedExtension=!candidate&&stagedPath.toLowerCase().endsWith('.gltf')?'.gltf':'.glb';
                     let character;
                     if(stagedExtension==='.gltf'){
                         // GLTF is a representation package. Load it from its staged URL so
@@ -1972,9 +1977,11 @@ class CIFAssetBrowser extends CIFAssetEditor {
                         const fileName=splitIndex>=0?characterUrl.slice(splitIndex+1):characterUrl;
                         character=await BABYLON.SceneLoader.ImportMeshAsync('',rootUrl,fileName,scene,undefined,'.gltf');
                     }else{
-                        const previewLoadUrl=await this.SavedPreviewLoadURL(characterUrl);
+                        const previewLoadUrl=candidate ? characterUrl : await this.SavedPreviewLoadURL(characterUrl);
                         character=await BABYLON.SceneLoader.ImportMeshAsync('','',previewLoadUrl,scene,undefined,'.glb');
                     }
+                    if (!canvas.isConnected) throw new Error('Asset view was replaced while loading');
+                    if (!(character.meshes||[]).some(mesh=>mesh.getTotalVertices?.()>0)) throw new Error('Model contains no renderable meshes');
                     const characterNodes=scene.getNodes().filter(n=>!before.has(n));
                     this.NormalizeStaticPreviewUp(scene,characterNodes);
                     this.FrameScene(scene,camera);
@@ -2007,7 +2014,7 @@ class CIFAssetBrowser extends CIFAssetEditor {
                 this.engines.set(key,engine);
                 this.scenes.set(key,scene);
             }catch(error){console.error('[IFPlayer Assets] saved-preview-failed',{folder:folder.folder,file:version.file,error:String(error?.message||error)});
-                if (characterUrl) {
+                if (characterUrl && !candidate) {
                     await CIFRuntime.diagnoseAssetFailure(characterUrl,error);
                 }
                 try{scene?.dispose?.();

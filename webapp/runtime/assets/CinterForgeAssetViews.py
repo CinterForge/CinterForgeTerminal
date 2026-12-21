@@ -195,8 +195,8 @@ def _files_equal(first: Path, second: Path) -> bool:
     return fingerprint(first) == fingerprint(second)
 
 
-def _commit_canonical(staged: Path, assets_root: Path) -> dict:
-    """Copy an existing UCI folder unchanged; never synthesize asset metadata."""
+def _commit_canonical(staged: Path, assets_root: Path, *, move: bool = False) -> dict:
+    """Commit a verified UCI folder unchanged; never synthesize asset metadata."""
     if not ASSET_DIR.fullmatch(staged.name):
         raise ValueError('Asset directory is not a CinterForge UCI')
     for member in staged.rglob('*'):
@@ -230,13 +230,28 @@ def _commit_canonical(staged: Path, assets_root: Path) -> dict:
             raise FileExistsError('UCI already exists with different bytes: ' + staged.name)
     if dest.exists() or dest.is_symlink():
         raise FileExistsError('Asset UCI destination already occupied')
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.parent.is_symlink() or assets_root.is_symlink():
+    if (assets_root.is_symlink() or any(p.is_symlink() for p in dest.parent.parents
+            if p.is_relative_to(assets_root)) or dest.parent.is_symlink()
+            or not dest.parent.resolve().is_relative_to(assets_root.resolve())):
         raise RuntimeError('Unsafe destination Assets directory')
-    shutil.copytree(staged, dest, symlinks=False)
-    if not _files_equal(dest, staged):
-        shutil.rmtree(dest)
-        raise RuntimeError('Original asset changed while copying')
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if move:
+        # The caller owns this private, fully written same-volume staging folder.
+        # A failed writer or validation leaves no canonical asset behind.
+        if dest.exists() or dest.is_symlink():
+            raise FileExistsError('Asset UCI destination already occupied')
+        staged.rename(dest)
+    else:
+        # Existing canonical folder/ZIP imports use the same validation and
+        # atomic publication boundary, without moving the authored source.
+        with tempfile.TemporaryDirectory(prefix='AssetImport-', dir=assets_root.parent) as temporary:
+            copied = Path(temporary) / staged.name
+            shutil.copytree(staged, copied, symlinks=False)
+            if not _files_equal(copied, staged):
+                raise RuntimeError('Original asset changed while copying')
+            if dest.exists() or dest.is_symlink():
+                raise FileExistsError('Asset UCI destination already occupied')
+            copied.rename(dest)
     return {'uci': staged.name, 'category': category, 'existing': False}
 
 
@@ -285,7 +300,12 @@ def _import_archive(source: Path, assets_root: Path) -> dict:
 
 
 
-def import_path(server, raw: str) -> dict:
+def import_path(server, raw: str, *, provenance: dict | None = None) -> dict:
+    with server.asset_actions_lock:
+        return _import_path(server, raw, provenance=provenance)
+
+
+def _import_path(server, raw: str, *, provenance: dict | None = None) -> dict:
     if not isinstance(raw, str) or not raw or '\x00' in raw:
         raise ValueError('Import needs an absolute file or canonical asset directory')
     source = Path(raw).expanduser()
@@ -301,7 +321,7 @@ def import_path(server, raw: str) -> dict:
             result = _import_archive(source, assets_root)
         elif source.suffix.lower() in MODELS:
             from runtime.assets import CinterForgeAssetOriginal as original
-            result = original.import_model(server, source)
+            result = original.import_model(server, source, provenance=provenance)
         else:
             raise ValueError('Supported imports: UCI asset folder/ZIP, .glb, .gltf')
     else:
@@ -1126,7 +1146,27 @@ def upload_chunk(server, token: str, offset: int, encoded: str) -> dict:
         return {'received': session['received'], 'size': session['size']}
 
 
-def upload_finish(server, token: str, digest: str) -> dict:
+def _verified_objaverse_provenance(server, uid: str, digest: str, size: int) -> dict:
+    """Bind attribution to the exact SDK-acquired bytes, not a client claim."""
+    if not isinstance(uid, str) or not re.fullmatch(r'[0-9a-f]{32}', uid):
+        raise ValueError('Invalid Objaverse acquisition ID')
+    service = getattr(server, 'converter_service', None)
+    if service is None:
+        raise ValueError('No active Converter acquisition owner')
+    from runtime.CinterForgeDesktop import CONVERTER_API
+    status, mime, body, _ = service.request('GET', CONVERTER_API+'/search/objaverse/'+uid+'/status')
+    if status != 200 or not mime.startswith('application/json'):
+        raise ValueError('Objaverse acquisition receipt unavailable')
+    record = json.loads(body)
+    metadata = record.get('metadata') or {}
+    if (record.get('state') != 'ready' or record.get('sha256') != digest or record.get('size') != size
+            or metadata.get('provider') != 'objaverse' or metadata.get('asset_id') != uid
+            or metadata.get('license') not in ('by','cc0')):
+        raise ValueError('Objaverse acquisition receipt does not match imported model bytes')
+    return {key: str(metadata.get(key) or '') for key in ('provider','asset_id','creator','license','source_url','title')} | {'source':'Objaverse'}
+
+
+def upload_finish(server, token: str, digest: str, objaverse_uid: str | None = None) -> dict:
     with server.asset_upload_lock:
         session = server.asset_uploads.pop(token, None)
     if session is None:
@@ -1135,6 +1175,10 @@ def upload_finish(server, token: str, digest: str) -> dict:
         if (session['received'] != session['size'] or
                 not isinstance(digest, str) or digest != session['hasher'].hexdigest()):
             raise ValueError('Incomplete asset upload or SHA-256 mismatch')
+        provenance = (_verified_objaverse_provenance(server, objaverse_uid, digest, session['size'])
+                      if objaverse_uid is not None else None)
+        if provenance is not None and Path(session['name']).suffix.lower() != '.glb':
+            raise ValueError('Objaverse acquisition must be a GLB')
         # A browser upload is stored under an opaque transfer token, but the
         # IFEditor authoring writer MUST see the selected original filename.
         # Give every upload a unique temporary directory so simultaneous
@@ -1144,7 +1188,7 @@ def upload_finish(server, token: str, digest: str) -> dict:
         temporary = temporary_dir / session['name']
         try:
             session['path'].rename(temporary)
-            return import_path(server, str(temporary))
+            return import_path(server, str(temporary), provenance=provenance)
         finally:
             temporary.unlink(missing_ok=True)
             temporary_dir.rmdir()

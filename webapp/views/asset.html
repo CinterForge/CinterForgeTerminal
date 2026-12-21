@@ -57,37 +57,146 @@ async function ensureBabylon(){if(!window.BABYLON)throw new Error('Staged origin
    if(query.get('candidate')==='1'&&!uci&&!query.get('job')){
      const candidate=JSON.parse(sessionStorage.getItem('cfconverter.selectedAsset.v1')||'null');
      if(!candidate||!candidate.id||!candidate.provider)throw new Error('Select an asset in Media Search first');
+     const native=window.top.CinterForgeClientState;
+     if(window.top.CINTERFORGE_DESKTOP_HOST!==true||typeof native?.uploadAssetFile!=='function')throw new Error('Native asset import unavailable');
+     const openExisting=async ids=>{
+       if(ids.length>1)throw new Error('Multiple UCIs match this model. Open the intended asset in Voxel.');
+       if(!ids.length)return false;
+       // Use the original open action, including recovery of an incomplete
+       // import, rather than bypassing it with a raw iframe URL.
+       await native.api('/api/assets/view',{uci:ids[0]});
+       return true;
+     };
      CIFAssetLibrary.savedLibrary=await CIFRuntime.assetCommand({operation:'saved-list'});
-     const matches=CIFAssetLibrary.AssignmentSavedRows().filter(row=>row.uci&&String(row.version.provider||'').toLowerCase()===String(candidate.provider).toLowerCase()&&String(row.version.asset_id||'')===String(candidate.id));
-     const ids=[...new Set(matches.map(row=>row.uci))];
-     if(ids.length===1){location.replace('/assets-library/asset?uci='+encodeURIComponent(ids[0]));return;}
+     const matches=CIFAssetLibrary.AssignmentSavedRows().filter(row=>row.uci&&String(row.version.metadata?.provider||row.version.provider||'').toLowerCase()===String(candidate.provider).toLowerCase()&&String(row.version.metadata?.asset_id||row.version.asset_id||'')===String(candidate.id));
      const panel=document.getElementById('objaverse-results');
-     const section=document.createElement('section');section.style.cssText='padding:24px;color:inherit';
-     const title=document.createElement('h2');title.textContent=String(candidate.title||candidate.id);section.append(title);
-     const attribution=document.createElement('p');attribution.textContent=[candidate.provider,candidate.creator,candidate.license].filter(Boolean).join(' · ');section.append(attribution);
-     const info=document.createElement('p');info.textContent=ids.length?'Multiple imported versions match. Open the intended UCI from Voxel.':'No imported model found. Import a permitted GLB to preview, Re-Blockify or edit it here.';section.append(info);
-     try{const url=new URL(candidate.source_url);if(url.protocol==='https:'||url.protocol==='http:'){const link=document.createElement('a');link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';link.textContent='Open provider source';section.append(link);}}catch(_){}
-     if(!ids.length){const button=document.createElement('button');button.type='button';button.textContent='Import';button.style.margin='12px';button.onclick=async()=>{
+     const section=document.createElement('section');section.className='asset-candidate';
+     const title=document.createElement('h2');title.textContent=String(candidate.title||candidate.id);
+     const attribution=document.createElement('p');attribution.textContent=[candidate.provider,candidate.creator,candidate.license].filter(Boolean).join(' · ');
+     const info=document.createElement('p');info.setAttribute('role','status');
+     const actions=document.createElement('div');actions.className='objaverse-actions';
+     const button=(label)=>{const el=document.createElement('button');el.type='button';el.className='objaverse-action';el.textContent=label;actions.append(el);return el;};
+     const importButton=button('Import');importButton.hidden=true;
+     const choose=button('Choose GLB…');choose.hidden=true;
+     const cancel=button('Cancel');cancel.hidden=true;
+     const picker=document.createElement('input');picker.type='file';picker.accept='.glb';picker.hidden=true;
+     const visual=document.createElement('div');visual.className='objaverse-visual';visual.hidden=true;
+     const canvas=document.createElement('canvas');canvas.className='saved-asset-canvas';canvas.setAttribute('aria-label','3D model preview');visual.append(canvas);
+     section.append(title,attribution,info,actions,picker,visual);panel.replaceChildren(section);
+     try{const url=new URL(candidate.source_url);if(url.protocol==='https:'||url.protocol==='http:'){const link=document.createElement('a');link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';link.textContent='Open provider source';link.className='objaverse-action';actions.append(link);}}catch(_){}
+     const ids=[...new Set(matches.map(row=>row.uci))];
+     if(await openExisting(ids)){info.textContent='Opening canonical Asset Viewer…';return;}
+     const limit=128*1024*1024; // Existing authenticated Converter proxy limit.
+     let active=null,model=null,modelUrl='',previewing=false,importing=false;
+     const dispose=()=>{
+       if(modelUrl){CIFAssetBrowser.DisposePreviewKey('candidate:'+model?.sha256);URL.revokeObjectURL(modelUrl);}
+       modelUrl='';model=null;visual.hidden=true;importButton.hidden=true;
+     };
+     addEventListener('pagehide',()=>{active?.abort();dispose();},{once:true});
+     const preview=async (file,receipt=null)=>{
+       dispose();
+       if(!/\.glb$/i.test(file.name)||!file.size||file.size>limit)throw new Error('Choose a nonempty GLB no larger than 128 MiB. For larger assets, use assets import <path>.');
+       const header=new DataView(await file.slice(0,12).arrayBuffer());
+       if(header.byteLength!==12||header.getUint32(0,true)!==0x46546c67||header.getUint32(4,true)!==2||header.getUint32(8,true)!==file.size)throw new Error('Not a complete GLB v2 model');
+       info.textContent='Checking model identity…';
+       const digest=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+       const sha256=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+       if(receipt&&(receipt.sha256!==sha256||receipt.size!==file.size))throw new Error('Objaverse model failed acquisition checksum');
+       const found=await CIFRuntime.assetCommand({operation:'find-imported-glb',sha256});
+       if(await openExisting(found.ucis||[])){info.textContent='Opening canonical Asset Viewer…';return;}
+       model={file,sha256,objaverseUid:receipt?.metadata?.asset_id||null};modelUrl=URL.createObjectURL(file);
+       visual.hidden=false;
+       info.textContent='Loading 3D preview…';
+       try{await CIFAssetBrowser.LoadSavedPreview(section,'',{name:file.name,url:modelUrl,sha256});}
+       catch(error){dispose();throw error;}
+       info.textContent='Preview: '+file.name+' · Import saves this GLB and runs the original conversion.'+(candidate.converted===true||receipt?'':' The local file is not verified as the provider’s model.');
+       importButton.hidden=false;
+     };
+     const runPreview=async task=>{
+       if(previewing||importing)return;previewing=true;choose.disabled=true;importButton.hidden=true;
+       try{const result=await task();await preview(result.file||result,result.receipt||null);}
+       catch(error){dispose();info.textContent=error.name==='AbortError'?'Preview cancelled. No asset was imported.':String(error.message||error);}
+       finally{previewing=false;choose.disabled=false;cancel.hidden=true;active=null;}
+     };
+     importButton.onclick=async()=>{
+       if(!model||previewing||importing)return;
+       importing=true;
+       importButton.disabled=true;choose.disabled=true;
        try{
-         const native=window.top.CinterForgeClientState;
-         if(candidate.converted===true && candidate.provider==='Converter'){
-           if(!/^[A-Za-z0-9_-]+$/.test(String(candidate.id))||!/^.+\.glb$/i.test(String(candidate.title)))throw new Error('Invalid conversion output');
-           if(typeof native?.uploadAssetFile!=='function')throw new Error('Native import unavailable');
-           button.disabled=true;
-           const response=await fetch('/creative-suite/media-encoder/api/download/'+encodeURIComponent(candidate.id),{credentials:'same-origin'});
+         info.textContent='Importing verified GLB…';
+         const result=await native.uploadAssetFile(new window.top.File([model.file],model.file.name,{type:'model/gltf-binary'}),model.objaverseUid);
+         if(!result?.uci)throw new Error('Native import did not return a UCI');
+         importButton.hidden=true;info.textContent='Imported '+result.uci+' · canonical asset saved.';
+       }catch(error){info.textContent=String(error.message||error);}
+       finally{importing=false;importButton.disabled=false;choose.disabled=false;}
+     };
+     choose.onclick=()=>{picker.value='';picker.click();};
+     picker.onchange=()=>{if(picker.files?.[0])void runPreview(async()=>picker.files[0]);};
+     if(candidate.converted===true&&candidate.provider==='Converter'){
+       const retry=button('Load preview');
+       const load=()=>runPreview(async()=>{
+         if(!/^[0-9a-f]{32}$/.test(String(candidate.id))||!/^.+\.glb$/i.test(String(candidate.title)))throw new Error('Invalid conversion output');
+         retry.disabled=true;cancel.hidden=false;active=new AbortController();
+         try{
+           info.textContent='Loading converted GLB…';
+           const response=await fetch('/creative-suite/media-encoder/api/download/'+encodeURIComponent(candidate.id),{credentials:'same-origin',signal:active.signal});
            if(!response.ok)throw new Error('Converted GLB unavailable (HTTP '+response.status+')');
-           const limit=256*1024*1024;
-           if(Number(response.headers.get('Content-Length'))>limit)throw new Error('Converted GLB exceeds native picker limit; download and import by path');
+           const size=Number(response.headers.get('Content-Length'));
+           if(size>limit)throw new Error('Converted GLB exceeds native preview limit; download and import by path');
+           if(!response.body)throw new Error('Model download stream unavailable');
+           const reader=response.body.getReader(),parts=[];let received=0;
+           try{for(;;){const {done,value}=await reader.read();if(done)break;received+=value.byteLength;if(received>limit){await reader.cancel();throw new Error('Converted GLB exceeds native preview limit');}parts.push(value);info.textContent='Loading converted GLB · '+Math.round(received/1024)+' KiB';}}
+           finally{reader.releaseLock();}
+           if(!received||(size>0&&size!==received))throw new Error('Incomplete converted GLB');
+           return new File(parts,String(candidate.title).split(/[\\/]/).pop(),{type:'model/gltf-binary'});
+         }finally{retry.disabled=false;cancel.hidden=true;}
+       });
+       cancel.onclick=()=>active?.abort();retry.onclick=load;
+       await load();
+     }else if(String(candidate.provider).toLowerCase()==='objaverse'){
+       const retry=button('Retry preview');
+       const load=()=>runPreview(async()=>{
+         const uid=String(candidate.id);
+         if(!/^[0-9a-f]{32}$/.test(uid))throw new Error('Invalid Objaverse model ID');
+         const base='/creative-suite/media-encoder/api/search/objaverse/'+uid;
+         retry.disabled=true;cancel.hidden=false;active=new AbortController();
+         const signal=active.signal;
+         const request=async(action,method='GET')=>{
+           const response=await fetch(base+'/'+action,{method,credentials:'same-origin',signal,cache:'no-store',...(method==='POST'?{headers:{'Content-Type':'application/json'},body:'{}'}:{})});
+           const record=await response.json();
+           if(!response.ok)throw new Error(record.error||'Objaverse HTTP '+response.status);
+           return record;
+         };
+         try{
+           let receipt=await request('start','POST');
+           const started=Date.now();
+           while(receipt.state==='downloading'){
+             info.textContent=receipt.message+' · '+Math.floor((Date.now()-started)/1000)+'s';
+             await new Promise(resolve=>setTimeout(resolve,800));
+             if(signal.aborted)throw new DOMException('Cancelled','AbortError');
+             if(Date.now()-started>300000)throw new Error('Objaverse acquisition still running; Retry preview to reconnect');
+             receipt=await request('status');
+           }
+           if(receipt.state!=='ready')throw new Error(receipt.message||'Objaverse model unavailable');
+           if(!receipt.size||receipt.size>limit)throw new Error('Objaverse GLB exceeds preview limit');
+           info.textContent='Loading '+receipt.filename+' · '+Math.round(receipt.size/1024)+' KiB';
+           const response=await fetch(base+'/model',{credentials:'same-origin',signal,cache:'no-store'});
+           if(!response.ok)throw new Error('Objaverse model unavailable (HTTP '+response.status+')');
            const blob=await response.blob();
-           if(!blob.size||blob.size>limit)throw new Error('Invalid converted GLB size');
-           await native.uploadAssetFile(new window.top.File([blob],String(candidate.title).split(/[\\/]/).pop(),{type:'model/gltf-binary'}));
-         }else{
-           if(typeof native?.openAssetPicker!=='function')throw new Error('Native import picker unavailable');
-           native.openAssetPicker();
-         }
-       }catch(error){status.textContent=error.message;}finally{button.disabled=false;}
-     };section.append(button);}
-     panel.replaceChildren(section);return;
+           if(blob.size!==receipt.size)throw new Error('Incomplete Objaverse model');
+           return {file:new File([blob],receipt.filename,{type:'model/gltf-binary'}),receipt};
+         }finally{retry.disabled=false;cancel.hidden=true;}
+       });
+       cancel.onclick=()=>active?.abort();retry.onclick=load;
+       await load();
+     }else{
+       // Search viewer URLs are provider pages, not direct model bytes. Do
+       // not pretend these are downloads or claim their metadata verifies a
+       // locally selected file. Provider acquisition remains an owner action.
+       info.textContent='No imported model found. Acquire a permitted GLB from the provider, then choose the file to preview and import it here. Provider acquisition is not connected in this view.';
+       choose.hidden=false;
+     }
+     return;
    }
    if(!uci&&!query.get('job')){returnToReport();return;}
    const job=query.get('job');
@@ -214,7 +323,10 @@ async function ensureBabylon(){if(!window.BABYLON)throw new Error('Staged origin
    };
    // Imported source-only UCIs have priority over preview initialization.
    // Explicit batch/CSV jobs keep their established browser-first lifecycle.
-   if(job&&uci)await runMigrationJob();
+   if(job&&uci){
+     await runMigrationJob();
+     if(migrationComplete&&window.parent!==window)window.parent.postMessage({type:'cinterforge-assets-refresh-report'},location.origin);
+   }
    if(uci){
      const payload=await CIFRuntime.assetCommand({operation:'saved-list'});
      const groups=payload?.groups||{};
@@ -241,11 +353,17 @@ async function ensureBabylon(){if(!window.BABYLON)throw new Error('Staged origin
      // Original saved-asset card owns preview, Blockify, Voxel, Export and Remove.
      CIFAssetBrowser.ToggleSavedMinecraftFullView(card,true);
      if(migrationComplete){
-       try{await CIFAssetBrowser.LoadSavedPreview(card);}
-       catch(error){status.textContent='Preview unavailable: '+String(error.message||error);document.documentElement.classList.add('asset-view-error');}
-     }
-     CIFAssetBrowser.SetProgress(card,'UCI: '+uci+(job?
-       (migrationComplete?' · Original migration complete':' · Migration failed'):' · Asset View'));
+       try{
+         if(!card.querySelector('.saved-image-source')) await CIFAssetBrowser.LoadSavedPreview(card);
+         CIFAssetBrowser.SetProgress(card,'UCI: '+uci+' · '+(job?'Original migration complete · ':'')+'Asset View');
+       }catch(error){
+         card.classList.remove('viewer-active');
+         const detail='Preview unavailable: '+String(error.message||error);
+         status.textContent=detail;
+         CIFAssetBrowser.SetProgress(card,'UCI: '+uci+' · '+detail);
+         console.error('[Asset View]',error);
+       }
+     }else CIFAssetBrowser.SetProgress(card,'UCI: '+uci+' · Migration failed');
      if(job&&!migrationComplete){
        status.textContent='Original migration failed:\n'+migrationFailure;
        document.documentElement.classList.add('asset-view-error');

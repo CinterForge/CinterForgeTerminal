@@ -16,12 +16,15 @@ from urllib.parse import quote
 import shutil
 import sys
 import threading
+import re
+import tempfile
 import uuid
 
 from runtime import CinterForgeSettings
 from runtime.assets.CinterForgeAssets import load_content_packs, safe_relative
 
 _LOAD_LOCK = threading.RLock()
+_IMPORT_LOCK = threading.RLock()
 
 
 def source_root() -> Path:
@@ -81,7 +84,36 @@ def _plugin_uci(name: str, stamp: str) -> str:
     return namespace['_asset_uci'](name, stamp)
 
 
-def import_model(server, source: Path) -> dict:
+def _matching_glbs(api, digest: str) -> list[str]:
+    """Find canonical original GLBs by verified bytes, not a Media job ID."""
+    if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise ValueError('A lowercase SHA-256 is required to identify a GLB')
+    root = api.assets_root().resolve()
+    identities = set()
+    for folder, manifest in api._uci_asset_folders():
+        for version in manifest.get('versions') or []:
+            if not isinstance(version, dict) or version.get('sha256') != digest:
+                continue
+            relative = safe_relative(str(version.get('file') or ''))
+            if relative.suffix.casefold() != '.glb':
+                continue
+            source = folder / relative
+            if (folder.is_symlink() or source.is_symlink() or not source.is_file()
+                    or not source.resolve().is_relative_to(root)
+                    or not source.resolve().is_relative_to(folder.resolve())
+                    or api._sha256(source) != digest):
+                raise RuntimeError('Recorded GLB is missing, unsafe or changed: ' + str(manifest['uci']))
+            identities.add(str(manifest['uci']))
+    return sorted(identities)
+
+
+def import_model(server, source: Path, *, provenance: dict | None = None) -> dict:
+    # Concurrent picker/CLI imports must not allocate two UCIs for the same bytes.
+    with _IMPORT_LOCK:
+        return _import_model(server, source, provenance=provenance)
+
+
+def _import_model(server, source: Path, *, provenance: dict | None = None) -> dict:
     if source.suffix.lower() not in ('.glb', '.gltf') or source.is_symlink() or not source.is_file():
         raise ValueError('Original IFEditor import requires a local GLB or glTF file')
     hasher = hashlib.sha256()
@@ -90,6 +122,23 @@ def import_model(server, source: Path) -> dict:
             hasher.update(chunk)
     digest = hasher.hexdigest()
     with library(server) as api:
+        if source.suffix.casefold() == '.glb':
+            with source.open('rb') as handle:
+                header = handle.read(12)
+            if (len(header) != 12 or header[:4] != b'glTF'
+                    or int.from_bytes(header[4:8], 'little') != 2
+                    or int.from_bytes(header[8:12], 'little') != source.stat().st_size):
+                raise ValueError('Not a complete GLB v2 model')
+            document = api._glb_json(source)
+            if not isinstance(document, dict) or not isinstance(document.get('asset'), dict):
+                raise ValueError('Invalid GLB JSON document')
+            for section in ('buffers', 'images'):
+                if any(isinstance(row, dict) and row.get('uri') and
+                       not str(row['uri']).startswith('data:') for row in document.get(section, [])):
+                    raise ValueError('GLB must contain its buffers and textures')
+            identities = _matching_glbs(api, digest)
+            if len(identities) > 1:
+                raise ValueError('Identical GLB belongs to multiple UCIs; open the intended asset in Voxel')
         # The original generic find_saved_version also searches provider/cache
         # folders without UCI identities. Those are NOT canonical saved Assets:
         # ignore them for Terminal imports instead of reusing a non-UCI record.
@@ -104,8 +153,10 @@ def import_model(server, source: Path) -> dict:
                         str(version.get('kind') or '').casefold() != '3d' or
                         str(version.get('asset_id') or '') != digest):
                     continue
-                candidate = folder / str(version.get('file') or '')
-                if not candidate.is_file() or api._sha256(candidate) != digest:
+                candidate = folder / safe_relative(str(version.get('file') or ''))
+                if (not candidate.is_file() or candidate.is_symlink() or folder.is_symlink()
+                        or not candidate.resolve().is_relative_to(folder.resolve())
+                        or api._sha256(candidate) != digest):
                     raise RuntimeError('Canonical saved UCI source differs from its recorded import: ' + str(candidate))
                 identity = str(manifest['uci'])
                 # The previous Terminal importer wrongly placed local rigged
@@ -136,6 +187,12 @@ def import_model(server, source: Path) -> dict:
                     folder = destination
                 return {'uci': identity, 'existing': True, 'category': manifest.get('category', 'Objects'),
                         'path': str(folder / candidate.name)}
+        if source.suffix.casefold() == '.glb':
+            if identities:
+                resolved = api.resolve_uci_asset(identities[0])
+                return {'uci': identities[0], 'existing': True,
+                        'category': resolved['manifest'].get('category', 'Objects'),
+                        'path': resolved['folder']}
         name = source.stem
         stamp = datetime.now(timezone.utc).replace(microsecond=0)
         while True:
@@ -144,13 +201,34 @@ def import_model(server, source: Path) -> dict:
                 break
             stamp += timedelta(seconds=1)
         # Original IFEditor saved-version writer; no alternative Manifest writer.
-        saved = api.save_version(source_path=source, query=name, provider='Local',
-                                 kind='3d', asset_id=digest, metadata={'name': name, 'source_filename': source.name},
-                                 publish=False, uci=uci)
-        if saved['manifest'].get('uci') != uci:
-            raise RuntimeError('Original saved-version writer lost the supplied UCI')
-        return {'uci': uci, 'existing': False, 'category': saved['manifest']['category'],
-                'path': saved['relative_path']}
+        # Save through the original writer, but do not expose an incomplete UCI
+        # when inspection, dependency copying or manifest writing fails.
+        # Keep staging on the Assets volume for an atomic directory rename.
+        from runtime.assets.CinterForgeAssetViews import _commit_canonical
+        assets_root = api.assets_root().resolve()
+        assets_root.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='AssetImport-', dir=assets_root.parent) as temporary:
+            staging = Path(temporary)
+            token = api._ASSETS_ROOT_CONTEXT.set(staging)
+            try:
+                saved = api.save_version(source_path=source, query=name, provider='Local',
+                                         kind='3d', asset_id=digest,
+                                         metadata={'name': name, 'source_filename': source.name,
+                                                   **(provenance or {})},
+                                         publish=False, uci=uci)
+            finally:
+                api._ASSETS_ROOT_CONTEXT.reset(token)
+            if saved['manifest'].get('uci') != uci:
+                raise RuntimeError('Original saved-version writer lost the supplied UCI')
+            staged = (staging / safe_relative(saved['relative_path'])).parent
+            if staged.name != uci or not staged.resolve().is_relative_to(staging):
+                raise RuntimeError('Original saved-version writer returned an invalid asset directory')
+            if source.suffix.casefold() == '.glb' and api._sha256(staged / Path(saved['relative_path']).name) != digest:
+                raise RuntimeError('Source GLB changed during import')
+            result = _commit_canonical(staged, assets_root, move=True)
+        resolved = api.resolve_uci_asset(uci)
+        result['path'] = str(Path(resolved['folder']) / Path(saved['relative_path']).name)
+        return result
 
 
 def delete_uci(server, uci: str) -> dict:
@@ -165,11 +243,83 @@ def delete_uci(server, uci: str) -> dict:
         return api.delete_uci_asset(uci)
 
 
+def _experience_model(api, uci: str) -> dict:
+    """Resolve a portable model from the same canonical UCI used by Voxel.
+
+    Only self-contained GLB models are eligible. Never return an arbitrary
+    host path, an external provider URL as bytes, or a fabricated attribution.
+    A migrated Solid glTF may have an original GLB version; that source is
+    usable, but must be unambiguous and pass its recorded hash check.
+    """
+    if not isinstance(uci, str) or not re.fullmatch(r'CINTERASST[A-Za-z0-9#_-]{5,90}', uci):
+        raise ValueError('Select a canonical 3D asset UCI')
+    resolved = api.resolve_uci_asset(uci)
+    manifest = resolved['manifest']
+    root = api.assets_root().resolve()
+    folder = root / safe_relative(resolved['folder'])
+    versions = [row for row in manifest.get('versions') or [] if isinstance(row, dict)]
+    if (str(manifest.get('subgroup') or '').casefold() == 'mixamo' or
+            any(str(row.get('provider') or '').casefold() == 'mixamo' for row in versions)):
+        raise ValueError('Mixamo source models are not eligible for portable Card redistribution')
+    solid = str(resolved.get('solid_model') or '')
+    if solid and Path(solid).suffix.casefold() == '.glb':
+        relative = safe_relative(solid)
+        filename = (root / relative).relative_to(folder).as_posix()
+        matches = [row for row in versions if row.get('file') == filename]
+        if len(matches) > 1:
+            raise ValueError('Ambiguous GLB version metadata for ' + uci)
+        version = matches[0] if matches else {}
+    else:
+        candidates = [row for row in versions
+                      if str(row.get('file') or '').casefold().endswith('.glb')
+                      and not str(row.get('file') or '').casefold().endswith('.preview.glb')]
+        if len(candidates) != 1:
+            raise ValueError('Asset needs one unambiguous self-contained GLB; convert/import it in Media first')
+        version = candidates[0]
+        relative = safe_relative(resolved['folder']) / safe_relative(str(version['file']))
+    model = root / relative
+    if (not model.is_file() or not model.resolve().is_relative_to(folder.resolve())
+            or not model.resolve().is_relative_to(root)
+            or any(p.is_symlink() for p in (model, *model.parents) if p == root or root in p.parents)):
+        raise FileNotFoundError('Canonical GLB is missing or unsafe: ' + uci)
+    size = model.stat().st_size
+    if not 12 <= size <= 128 * 1024 * 1024:
+        raise ValueError('Portable GLB must be nonempty and no larger than 128 MiB')
+    with model.open('rb') as handle:
+        header = handle.read(12)
+    if (header[:4] != b'glTF' or int.from_bytes(header[4:8], 'little') != 2
+            or int.from_bytes(header[8:12], 'little') != size):
+        raise ValueError('Not a complete GLB v2 model: ' + uci)
+    document = api._glb_json(model)
+    if not isinstance(document, dict) or not isinstance(document.get('asset'), dict):
+        raise ValueError('Invalid GLB JSON document: ' + uci)
+    for section in ('buffers', 'images'):
+        if any(isinstance(row, dict) and row.get('uri') and
+               not str(row['uri']).startswith('data:') for row in document.get(section, [])):
+            raise ValueError('GLB must contain its buffers and textures: ' + uci)
+    digest = api._sha256(model)
+    if version.get('sha256') and version['sha256'] != digest:
+        raise RuntimeError('Canonical GLB changed from its recorded hash: ' + uci)
+    # Record only provenance actually present on the selected version. Imported
+    # local files do not magically acquire the license of a search result.
+    metadata = version.get('metadata') if isinstance(version.get('metadata'), dict) else {}
+    provenance = {key: str(metadata.get(key) or version.get(key) or '')
+                  for key in ('provider', 'asset_id', 'creator', 'license', 'source_url')}
+    return {'uci': uci, 'name': resolved['name'], 'category': resolved['category'],
+            'filename': model.name, 'sha256': digest, 'size': size,
+            'url': '/assets-library/SVG/Assets/' + quote(relative.as_posix(), safe='/'),
+            'provenance': provenance}
+
+
 def authoring_command(server, body: dict) -> dict:
     operation = str(body.get('operation') or '').strip()
     with library(server) as api:
         if operation == 'saved-list':
             return {'ok': True, **api.list_saved()}
+        if operation == 'experience-model':
+            return {'ok': True, 'model': _experience_model(api, body.get('uci'))}
+        if operation == 'find-imported-glb':
+            return {'ok': True, 'ucis': _matching_glbs(api, body.get('sha256'))}
         if operation == 'saved-animation-candidates':
             return {'ok': True, 'results': api.local_animation_candidates()}
         if operation == 'saved-delete':

@@ -63,7 +63,13 @@
             for(const [group,label] of [['people','People'],['places','Places'],['things','Things']]){
                 if(!files[group])continue;
                 const parent=siteNode(label,group,null,files[group]);
-                parent.children.push(...(groups[group]||[]).map(r=>siteNode(r.name,group,r.id,r.source,r.resources)));
+                parent.children.push(...(groups[group]||[]).map(r=>{
+                    const rewardPath=r.reward_card?.path||null;
+                    const entry=siteNode(r.name,group,r.id,r.source,r.resources.filter(resource=>resource.path!==rewardPath));
+                    if(r.can_attach_reward)entry.children.push(node('Attach Experience Card…','add',cmd('cinterforge.storyAttachExperienceCard',group,r.id,r.source,state.current.project_key)));
+                    if(r.reward_card)entry.children.unshift(node('Reward Card: '+r.reward_card.uci,'file-media',r.reward_card.bytes<=64*1048576?cmd('cinterforge.previewFile',file(rewardPath),true,true):null));
+                    return entry;
+                }));
                 entries.push(parent);
             }
             for(const [key,label,icon] of [['walkthrough','Walkthrough','list-ordered'],['validation','Validation','checklist']]){
@@ -86,6 +92,21 @@
         }};
         context.subscriptions.push(changed,vscode.window.registerTreeDataProvider('cinterforge.storyWorkspace',provider),
             vscode.commands.registerCommand('cinterforge.storyWorkspace.refresh',()=>refresh().catch(report)),
+            vscode.commands.registerCommand('cinterforge.storyAttachExperienceCard',async(group,entity,source,project_key)=>{
+                try{
+                    if(vscode.workspace.textDocuments.some(doc=>doc.uri.scheme==='cinterforge'&&doc.uri.path===source&&doc.isDirty))throw new Error('Save entity.json before attaching a reward Card');
+                    const {cards}=await C.request('/code/command',{operation:'story-experience-cards',project_key});
+                    if(!cards.length){await vscode.window.showInformationMessage('Save an Experience Card in Forge first.');return;}
+                    const choice=await vscode.window.showQuickPick(cards.map(card=>({label:card.uci,description:(card.bytes/1048576).toFixed(1)+' MB',uci:card.uci})),{placeHolder:'Select an Experience Card from your Collection'});
+                    if(!choice)return;
+                    const confirmation=await vscode.window.showWarningMessage('Attach the complete Card to this Story? Its artwork, metadata and embedded assets will be included when the Story is distributed.',{modal:true},'Attach Card');
+                    if(confirmation!=='Attach Card')return;
+                    if(vscode.workspace.textDocuments.some(doc=>doc.uri.scheme==='cinterforge'&&doc.uri.path===source&&doc.isDirty))throw new Error('Save entity.json before attaching a reward Card');
+                    await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:'Attaching Experience Card'},()=>C.request('/code/command',{operation:'story-attach-experience-card',project_key,group,entity,uci:choice.uci}));
+                    await refresh();
+                    await vscode.window.showInformationMessage('Experience Card attached. Build the Story to distribute the reward resource.');
+                }catch(e){report(e);}
+            }),
             vscode.commands.registerCommand('cinterforge.storySource',async arg=>{try{const path=typeof arg==='string'?arg:arg?.source;if(!path)throw new Error('No authored source for this entry');await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file(path)),{preview:false});}catch(e){report(e);}}),
             vscode.commands.registerCommand('cinterforge.storyPath',async(label,kind,sourcePath,layoutPath)=>{try{if(!layoutPath)throw new Error('Create layout.json to preview a Story Path');let sources=state?.sources||[];const source=sources.length===1?sources[0]:await vscode.window.showQuickPick(sources);if(!source)return;await openPath({label,kind,sourcePath,layoutPath,source:source.slice(1)});}catch(e){report(e);}}),
             vscode.commands.registerCommand('cinterforge.storySite',async(label,group,identity,source)=>{try{let selected=state?.sources||[];if(selected.length>1){const choice=await vscode.window.showQuickPick(selected);if(!choice)return;selected=[choice];}await openSite({label,group,entity:identity,sourcePath:source,source:selected[0]?.slice(1)});}catch(e){report(e);}}),

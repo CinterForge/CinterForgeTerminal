@@ -85,7 +85,13 @@ CinterForgeState.renderTabs = () => {
 
   // Original source lines 794–886
 CinterForgeState.activateTab = async function activateTab(tab) {
-    if (!tab || !CinterForgeState.tabs.includes(tab) || CinterForgeState.activeTab === tab) return;
+    if (!tab || tab.closed || !CinterForgeState.tabs.includes(tab)) return;
+    // The WebApp may be showing Media/Collection even while this native tab
+    // remains the internal active session. Explicit reopen must focus it.
+    if (CinterForgeState.activeTab === tab) {
+      window.CinterForgeDesktop?.synchronize(true);
+      return;
+    }
     if (window.CinterForgeDesktop && !window.CinterForgeDesktop.allowedSession(tab)) {
       throw new Error('Session is not entitled: ' + tab.label);
     }
@@ -220,6 +226,11 @@ CinterForgeState.activateTab = async function activateTab(tab) {
   // Original source lines 891–930
 CinterForgeState.closeTab = async function closeTab(tab) {
     if (!CinterForgeState.tabs.includes(tab) || tab.closed) return;
+    const close = () => closeTabResources(tab);
+    return window.CinterForgeDesktop ? window.CinterForgeDesktop.closeWorkspace(tab, close) : close();
+};
+
+async function closeTabResources(tab) {
     // Mark closed before any cleanup request. A late worker response must
     // never reselect or resurrect this workbench's tabs or PTYs.
     tab.closed = true;
@@ -287,7 +298,7 @@ CinterForgeState.closeTab = async function closeTab(tab) {
       await CinterForgeState.api('/api/terminal/close', { id: closingSession.id });
     }
       catch (_) {/* already closed */ }
-  };
+  }
 
   // Original source lines 943–961
 CinterForgeState.pollServerTab = async function pollServerTab(tab) {

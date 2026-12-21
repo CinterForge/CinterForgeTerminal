@@ -49,10 +49,14 @@ CinterForgeState.requestCodeServiceMenus = function requestCodeServiceMenus() {
   };
 
   // Original source lines 2339–2351
+// Use the same projected entitlement state as the workspace switcher.
+// These checks are presentation only; the server still authorizes commands.
+CinterForgeState.codeEntitlementAllowed = () => !window.Cinter?.gDesktopEntitlementTest ||
+    window.Cinter.gDesktopEntitlements?.has('code') === true;
 CinterForgeState.terminalActionEnabled = function terminalActionEnabled(kind) {
     if (kind === 'mac') return CinterForgeState.platform === 'mac';
     // Code-OSS is a staged native web application, not a guest terminal.
-    if (kind === 'code') return true;
+    if (kind === 'code') return CinterForgeState.codeEntitlementAllowed();
     if (kind === 'win') return CinterForgeState.platform === 'win' ||
       (CinterForgeState.platform === 'mac' && CinterForgeState.devtoolsInstalled && CinterForgeState.guestReady.has('win'));
     if (kind === 'linux') return CinterForgeState.platform === 'linux' ||
@@ -115,6 +119,8 @@ CinterForgeState.codeMenuSnapshot = function codeMenuSnapshot(name) {
         result.enabled = false;
       if (name === 'Story' && CinterForgeState.storyState.folders_ready && ['command:story new','command:story open'].includes(item.action))
         result.enabled = true;
+      if (!CinterForgeState.codeEntitlementAllowed() &&
+          (name === 'Story' || String(item.action).startsWith('code:'))) result.enabled = false;
       return result;
     }
     return (CinterForgeState.applicationMenus.get(name) || []).map(clone);
@@ -359,7 +365,7 @@ window.CinterMenuDispatch = async function(action) {
     if (action.startsWith('command:')) return CinterForgeState.dispatchApplicationCommand(action.slice(8));
     if (action === 'app:help') return CinterForgeState.applicationDialog('Terminal Help', 'Type help in Terminal for the command reference.');
     if (action === 'app:open-logs') return CinterForgeState.applicationDialog('Open Logs Folder', 'Not implemented');
-    if (!action.startsWith('code:')) return;
+    if (!action.startsWith('code:') || !CinterForgeState.codeEntitlementAllowed()) return;
     const command = action.slice(5);
     // The menu stays the same in all tabs. Open Code automatically when an
     // editor action is invoked; then use its existing command bridge.
@@ -441,15 +447,31 @@ CinterForgeState.applicationDialog = (title,message) => {
     dialog.querySelector('h3').textContent=title; dialog.querySelector('p').textContent=message;
     if (!dialog.open) dialog.showModal();
   };
-CinterForgeState.refreshStoryMenu = async () => {
-    try {
-      CinterForgeState.storyState=await CinterForgeState.api('/code/command',{operation:'story-state'});
-      CinterForgeState.refreshCodeMenu('Story');
-      const canBuild=Boolean(CinterForgeState.storyState.can_build);
-      CinterForgeState.codeCommands?.postMessage({type:'story-build-capability',canBuild});
-      CinterForgeState.codeFrame?.contentWindow?.postMessage({type:'cinterforge-story-build-capability',canBuild},window.location.origin);
-    } catch (error) { console.warn('Story menu:',error.message); }
+CinterForgeState.publishStoryBuildCapability = canBuild => {
+    CinterForgeState.codeCommands?.postMessage({type:'story-build-capability',canBuild});
+    CinterForgeState.codeFrame?.contentWindow?.postMessage({type:'cinterforge-story-build-capability',canBuild},window.location.origin);
   };
+CinterForgeState.refreshStoryMenu = async () => {
+    if (!CinterForgeState.codeEntitlementAllowed()) {
+      CinterForgeState.refreshCodeMenu('Story');
+      CinterForgeState.publishStoryBuildCapability(false);
+      return;
+    }
+    try {
+      const state=await CinterForgeState.api('/code/command',{operation:'story-state'});
+      // A revoke may have arrived while the read was in flight.
+      if (!CinterForgeState.codeEntitlementAllowed()) return;
+      CinterForgeState.storyState=state;
+      CinterForgeState.refreshCodeMenu('Story');
+      CinterForgeState.publishStoryBuildCapability(Boolean(state.can_build));
+    } catch (error) {
+      if (CinterForgeState.codeEntitlementAllowed()) console.warn('Story menu:',error.message);
+    }
+  };
+window.addEventListener('cinterforge-entitlements-changed', () => {
+    for (const name of CinterForgeState.codeMenuNames) CinterForgeState.refreshCodeMenu(name);
+    void CinterForgeState.refreshStoryMenu();
+  });
 CinterForgeState.chooseStoryFolder = async group => {
     const current=await CinterForgeState.api('/code/command',{operation:'story-state'});
     const result=await CinterForgeState.api('/code/command',{operation:'choose-story-folder',group});
@@ -498,6 +520,7 @@ CinterForgeState.ensureStoryFolders = async (interactive = true) => {
   };
 CinterForgeState.dispatchApplicationCommand = async command => {
     const args=command.split(' ');
+    if (args[0]==='story' && !CinterForgeState.codeEntitlementAllowed()) return;
     try {
       if (args[0]==='story' && args[1]==='folders') {
         await CinterForgeState.chooseStoryFolder(args[2]);
@@ -577,7 +600,7 @@ CinterForgeState.initializeApplicationMenus = async () => {
     await CinterForgeState.refreshStoryMenu();
     // Detect source files added or removed in Code or by an external editor.
     setInterval(() => {
-      if (CinterForgeState.storyState.current && document.visibilityState !== 'hidden')
+      if (CinterForgeState.codeEntitlementAllowed() && CinterForgeState.storyState.current && document.visibilityState !== 'hidden')
         void CinterForgeState.refreshStoryMenu();
     }, 5000);
   };

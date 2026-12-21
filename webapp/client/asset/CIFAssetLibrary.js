@@ -224,6 +224,14 @@ class CIFAssetLibrary {
               ${mixamo?`<select class="saved-animation-picker" data-action="saved-default-animation">${options.join('')}</select>`:''}
               ${!isImage?`<div class="asset-blockify-controls"><label>W <input class="asset-blockify-dimension" data-axis="width" type="number" min="1" max="64" value="${Number(current.blockify?.width||1)}"></label><label>H <input class="asset-blockify-dimension" data-axis="height" type="number" min="1" max="64" value="${Number(current.blockify?.height||1)}"></label><label>D <input class="asset-blockify-dimension" data-axis="depth" type="number" min="1" max="64" value="${Number(current.blockify?.depth||1)}"></label></div>`:`<div class="asset-blockify-controls image-minecraft-size"><label>H <input class="image-minecraft-height" type="number" min="1" max="64" value="${Number(current.blockify?.image_asset?current.blockify.height:4)}"></label><span class="image-minecraft-derived-width">W \u2014</span></div>`}<div class="objaverse-actions">${!isImage?`<button class="objaverse-action" data-action="saved-preview">GLB Preview</button><button class="objaverse-action" data-action="saved-blockify">${this.HasBlockifyArtifact(current)?'Re-Blockify':'Blockify'}</button>${this.HasBlockifyArtifact(current)?`<button class="objaverse-action" data-action="saved-minecraft-preview">Block Preview</button>`:''}<button class="objaverse-action" data-action="saved-blockbench">CinterForge Voxel</button><button class="objaverse-action" data-action="saved-export">Export</button>`:`<button class="objaverse-action" data-action="saved-image-minecraft-preview">Blockify</button><button class="objaverse-action" data-action="saved-image-blockbench">CinterForge Voxel</button><button class="objaverse-action" data-action="saved-image-minecraft-export">Export Add-On</button>`}<button class="objaverse-action" data-action="saved-delete">Remove</button></div></div></article>`;
         }).join('');
+        // Single-UCI views stay visible across every catalog refresh/version
+        // change. Never leave fullview-active on a container whose replacement
+        // card has no fullview class (the shared CSS hides that card entirely).
+        const single=Boolean(window.CINTERFORGE_ASSET_VIEW_UCI);
+        if(single){
+            el.results.classList.add('asset-fullview-active');
+            el.results.querySelector('.saved-asset-card')?.classList.add('asset-fullview');
+        }
         rows.forEach((folder,i)=>{
             const card=el.results.children[i];
              if (!card) {
@@ -257,7 +265,9 @@ class CIFAssetLibrary {
             }
             else image.addEventListener('load',update,{once:true});
         });
-        this.SetupSavedCharacterPreviews();
+        // Terminal owns the explicit preview load; do not also open it from
+        // an IntersectionObserver while the initial GLTF import is in flight.
+        if(!single)this.SetupSavedCharacterPreviews();
     }
 
     static SavedFolderForCard(card){
@@ -303,6 +313,10 @@ class CIFAssetLibrary {
          card.dataset.versionIndex=String(index);
         if(window.CINTERFORGE_IF_LOCAL_WORLD_ACTIVE!==true) await this.SavedPost('/assets/saved/viewed',{folder:folder.folder,file:folder.last_viewed});
         this.RenderSaved();
+        if(window.CINTERFORGE_ASSET_VIEW_UCI){
+            const next=this.elements().results?.querySelector('.saved-asset-card');
+            if(next && next.querySelector('.saved-asset-canvas') && !next.querySelector('.saved-image-source')) await this.LoadSavedPreview(next);
+        }
     }
 
     static async SavedPost(path, body){

@@ -1442,7 +1442,8 @@ class CinterForgeCodeWorkspace:
                 raise RuntimeError('Server Inform preview unavailable: ' + result.stderr.decode('utf-8', errors='replace')[-1500:])
             return json.loads(result.stdout)
         with self.lock:
-            if operation in ('story-workspace', 'story-website-preview', 'story-path-preview'):
+            if operation in ('story-workspace', 'story-website-preview', 'story-path-preview',
+                             'story-experience-cards', 'story-attach-experience-card'):
                 from runtime.CinterForgeStoryWorkspace import story_workspace_operation
                 return story_workspace_operation(self, operation, body)
             if operation == 'html-preview-open':

@@ -173,6 +173,45 @@ def _player_script_tags(index: Path) -> str:
 
 
 class CinterForgeHTTPRoutes:
+    def _entitlement_test(self, method):
+        from runtime.CinterForgeDesktop import native_request
+        state = getattr(self.server, 'development_entitlements', None)
+        native = native_request(self)
+        cli = (self.client_address[0] in ('127.0.0.1', '::1') and
+               self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}' and
+               bool(self.headers.get('X-Cinter-CLI-Token')) and
+               secrets.compare_digest(self.headers.get('X-Cinter-CLI-Token', ''), self.server.cli_token) and
+               self._authorized())
+        if state is None or not state.enabled:
+            self._json(403, {'error': 'Entitlement testing is unavailable in this runtime (development only)'})
+            return
+        if not (native or cli):
+            self._json(403, {'error': 'Entitlement testing requires authenticated local Terminal or Desktop access'})
+            return
+        if method == 'GET':
+            self._json(200, state.snapshot())
+            return
+        if not cli and self.headers.get('Origin') != 'http://' + self.headers.get('Host', ''):
+            self._json(403, {'error': 'Same-origin Store request required'})
+            return
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if (not 0 < length <= 4096 or self.headers.get('Transfer-Encoding') or
+                    not self.headers.get('Content-Type', '').startswith('application/json')):
+                raise ValueError('Invalid entitlement test request')
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict) or set(body) - {'action', 'skus'}:
+                raise ValueError('Invalid entitlement test request')
+            action = body.get('action')
+            if not cli and action != 'checkout':
+                self._json(403, {'error': 'Use the local Terminal entitlement command'})
+                return
+            self._json(200, state.apply(action, body.get('skus', [])))
+        except PermissionError as error:
+            self._json(403, {'error': str(error)})
+        except (ValueError, TypeError) as error:
+            self._json(400, {'error': str(error)})
+
     def _native_if_display(self):
         """Only the native host WebView may drive an in-world interpreter."""
         import http.cookies
@@ -250,6 +289,14 @@ class CinterForgeHTTPRoutes:
                 self._login_page()
             else:
                 self._json(401, {'error': 'LAN login required'})
+            return
+        if path == '/api/dev/entitlements':
+            self._entitlement_test('GET')
+            return
+        from runtime.CinterForgeCapabilities import test_entitlement_required
+        if path.startswith('/blockbench/') and test_entitlement_required(self, 'voxel'):
+            return
+        if path in ('/host/code-workspace', '/host/code-shell-output') and test_entitlement_required(self, 'code'):
             return
         from runtime.CinterForgeDesktop import desktop_project_catalog, native_request, proxy_card_service, serve_desktop
         if path.startswith('/api/collection/story-packs/artwork/') and native_request(self):
@@ -988,6 +1035,16 @@ class CinterForgeHTTPRoutes:
         if getattr(self.server, 'browser_debug', False) and not self._lan_logged_in():
             self._json(403, {'error': 'Development browser authentication required'})
             return
+        if route == '/api/dev/entitlements':
+            self._entitlement_test('POST')
+            return
+        from runtime.CinterForgeCapabilities import test_entitlement_required
+        if (route in ('/code/command', '/host/code-shell-open', '/host/code-shell-write',
+                      '/api/code/story/open', '/api/code/open') and test_entitlement_required(self, 'code')):
+            return
+        if (route in ('/api/craftmaster/map/open', '/api/craftmaster/map/run',
+                      '/api/bedrock/report/open') and test_entitlement_required(self, 'publisher')):
+            return
         from runtime.CinterForgeDesktop import proxy_card_service, proxy_development_converter
         if proxy_development_converter(self, 'POST'):
             return
@@ -1387,7 +1444,7 @@ class CinterForgeHTTPRoutes:
                 elif route == '/api/assets/upload/chunk':
                     result = _CinterForgeAssetViews.upload_chunk(self.server, body.get('id'), body.get('offset'), body.get('data'))
                 elif route == '/api/assets/upload/finish':
-                    result = _CinterForgeAssetViews.upload_finish(self.server, body.get('id'), body.get('sha256'))
+                    result = _CinterForgeAssetViews.upload_finish(self.server, body.get('id'), body.get('sha256'), body.get('objaverse_uid'))
                 elif route == '/api/assets/upload/cancel':
                     result = _CinterForgeAssetViews.upload_cancel(self.server, body.get('id'))
                 else:

@@ -8,13 +8,15 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import stat
 import zipfile
 
 
-def stage_card_catalog(builds: Path, destination: Path, *, local_manifest: Path | None = None) -> None:
-    """Bundle verified full Output Cards and staged Packs once, in Catalog.
+def stage_card_catalog(builds: Path, destination: Path, *, local_manifest: Path | None = None,
+                       ownership_path: Path | None = None) -> None:
+    """Bundle verified Packs and only Templates without an exact Pack owner.
 
     Raw provider databases and optional model weights are never copied here.
     The native runtime reconciles its mutable installed content from this catalog.
@@ -77,6 +79,66 @@ def stage_card_catalog(builds: Path, destination: Path, *, local_manifest: Path 
         if not full or not catalog or any(full[key] != catalog[key] for key in ('bytes', 'sha256')):
             raise RuntimeError(f'Catalog must contain the complete payload Card: {relative}; publish Plugins beta')
 
+    # One authored owner per identity. Only omit bytes when the designated
+    # owner's staged Card actually contains the exact verified template.
+    import importlib.util
+    workspace = Path(__file__).resolve().parents[3]
+    owner_source = workspace / 'CinterForgeServer/cf/io/CinterPluginCatalog.py'
+    spec = importlib.util.spec_from_file_location('cinterforge_catalog_contract', owner_source)
+    contract = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(contract)
+    policy = json.loads((ownership_path or workspace / 'CinterForgePlugins/Templates/Ownership.json').read_text())
+    assignments = policy.get('templates', {})
+    if policy.get('schema') != 'cinterforge.template-ownership.v1' or not isinstance(assignments, dict):
+        raise RuntimeError('Invalid authored Template ownership inventory')
+    missing = expected - assignments.keys()
+    if missing:
+        raise RuntimeError('Assign a Template owner before staging: ' + ', '.join(sorted(missing)))
+    owned, aliases, deferred = {}, {}, {}
+    payloads = {}
+    for pack in packs['packs']:
+        name = pack['content_id'] + '.jpg'
+        if not re.fullmatch(r'PACK-[A-Za-z0-9][A-Za-z0-9_-]*\.jpg', name) or name in payloads:
+            raise RuntimeError(f'Invalid or duplicate staged Pack: {name}')
+        source = builds / 'Packs/Staged' / name
+        if not source.is_file() or source.is_symlink() or not source.resolve().is_relative_to(builds):
+            raise RuntimeError(f'Missing or invalid staged Pack: {source}')
+        payloads[name] = source
+    members = {name: contract.pack_template_members(source) for name, source in payloads.items()}
+    for name in sorted(expected):
+        assignment = assignments[name]
+        owner, kind = assignment['owner'], assignment['kind']
+        if kind != 'build_time_template' and (not isinstance(owner, str) or
+                not re.fullmatch(r'PACK-[A-Za-z0-9][A-Za-z0-9_-]*', owner)):
+            raise RuntimeError(f'Invalid Template owner: {name} :: {owner}')
+        if kind not in ('pack_member', 'pack_face', 'shared_core_pack', 'installer_listing', 'build_time_template'):
+            raise RuntimeError(f'Invalid Template owner kind: {name} :: {kind}')
+        leaf = name + '.jpg'
+        record = records.get('Templates/' + leaf)
+        if not record:
+            raise RuntimeError(f'Missing generated Template record: {leaf}')
+        if kind == 'build_time_template':
+            # Preserve current runtime behavior until all consumers have been audited.
+            deferred[leaf] = 'producer-only template; runtime removal not yet enabled'
+            continue
+        owner_leaf = owner + '.jpg'
+        if kind in ('pack_member', 'pack_face', 'shared_core_pack') and owner_leaf in payloads:
+            member = members[owner_leaf].get(leaf)
+            if member and member[1] == record['bytes'] and contract.pack_template_digest(
+                    payloads[owner_leaf], member) == record['sha256']:
+                owned[leaf] = [owner_leaf]
+                continue
+            deferred[leaf] = 'owner payload does not contain the exact template'
+        # Installer listings and unavailable Pack faces may be exact copies of
+        # the generated template. Reuse the sealed Catalog listing in that case.
+        listing = records.get('Catalog/Packs/' + owner_leaf)
+        if kind in ('installer_listing', 'pack_face') and owner_leaf not in payloads and listing and all(
+                listing[key] == record[key] for key in ('bytes', 'sha256')):
+            aliases[leaf] = owner_leaf
+            deferred.pop(leaf, None)
+        elif leaf not in deferred:
+            deferred[leaf] = 'designated owner not yet staged with matching bytes'
+    omitted_bytes = 0
     for entry in templates:
         name = entry['template']
         if (Path(name).name != name or name.startswith('.') or
@@ -87,7 +149,12 @@ def stage_card_catalog(builds: Path, destination: Path, *, local_manifest: Path 
             raise RuntimeError(f'Unexpected template output: {entry["output"]}')
         relative = f'Catalog/Templates/{name}.jpg'
         require_full(relative)
-        copy_card(source, relative)
+        if name + '.jpg' in owned or name + '.jpg' in aliases:
+            if not contract.matches(source, records[relative]):
+                raise RuntimeError(f'Generated Card differs from published Plugins manifest: {source}')
+            omitted_bytes += records[relative]['bytes']
+        else:
+            copy_card(source, relative)
     pack_faces = {Path(relative).stem for relative in records if relative.startswith('Catalog/Packs/')}
     full_packs = {entry['content_id'] for entry in packs['packs']}
     if not full_packs.issubset(pack_faces):
@@ -102,8 +169,18 @@ def stage_card_catalog(builds: Path, destination: Path, *, local_manifest: Path 
         else:
             source = builds / 'Intermediates/Packs/PackMasters' / (identity + '.jpg')
         copy_card(source, relative)
-    shutil.copy2(manifest, destination / 'cinterforge_catalog_metadata.json')
-    print(f'[Card service] bundled {len(templates)} complete Templates and {len(full_packs)} complete Packs ({len(pack_faces)} catalog Pack Cards)')
+    distribution['pack_owned_templates'] = owned
+    distribution['catalog_template_aliases'] = aliases
+    distribution['template_ownership_pending'] = deferred
+    distribution['template_bytes_omitted'] = omitted_bytes
+    contract.pack_owned_templates(distribution, records)
+    contract.catalog_template_aliases(distribution, records)
+    (destination / 'cinterforge_catalog_metadata.json').write_text(json.dumps(distribution, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    omitted = len(owned) + len(aliases)
+    print(f'[Card service] bundled {len(templates) - omitted} standalone Templates and {len(full_packs)} complete Packs '
+          f'({len(pack_faces)} catalog Pack Cards); omitted {omitted} duplicate Templates ({omitted_bytes:,} bytes)', flush=True)
+    if deferred:
+        print('[Card service] Templates awaiting owner migration: ' + ', '.join(sorted(deferred)), flush=True)
 
 
 MODEL_ACQUISITION_FILES = (

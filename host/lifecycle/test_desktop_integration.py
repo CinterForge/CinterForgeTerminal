@@ -34,11 +34,11 @@ def test_registry():
     registry = json.loads((WEBAPP / 'static/Code/Workspaces/Workspaces.json').read_text())['workspaces']
     desktop = [item for item in registry if 'Desktop' in item.get('featureFlag', [])]
     assert [item['name'] for item in desktop if not item.get('entitlement')] == [
-        'Terminal', 'Collection', 'Cinter', 'Forge', 'Universe', 'Identifire', 'Vault']
+        'Terminal', 'Collection', 'Cinter', 'Forge', 'Universe']
     assert [item['name'] for item in desktop] == [
         'Terminal', 'Collection', 'Cinter', 'Forge', 'Universe', 'Code', 'Publish', 'Media', 'Voxel', 'Identifire', 'Vault']
     assert {item['name'] for item in desktop if item.get('entitlement')} == {
-        'Code', 'Publish', 'Media', 'Voxel'}
+        'Code', 'Publish', 'Media', 'Voxel', 'Identifire', 'Vault'}
     assert desktop[0]['nativeWorkspace'] is True
     media = next(item for item in desktop if item['name'] == 'Media')
     assert media['entitlement'] == 'converter' and media['defaultTool'] == 'convert'
@@ -679,8 +679,7 @@ def _flattened_qt_framework(app):
     import plistlib
     import shutil
 
-    framework = app / ('Contents/Resources/Builds/CardService/python/'
-                       'lib/python3.11/site-packages/pymeshlab/Frameworks/QtCore.framework')
+    framework = app / 'Contents/Resources/Builds/CardService/python/pymeshlab/Frameworks/QtCore.framework'
     version = framework / 'Versions/5'
     (version / 'Resources').mkdir(parents=True)
     (version / 'QtCore').write_bytes(b'\xcf\xfa\xed\xfe' + b'framework test bytes')
@@ -807,86 +806,6 @@ def test_mac_framework_independent_signatures(tmp_path, monkeypatch, same_code):
         assert not alias.is_symlink()
         assert alias.read_bytes().endswith(b'changed code|signature B')
     assert not list(scratch.iterdir())
-
-
-@pytest.mark.skipif(os.name == 'nt', reason='macOS framework links require POSIX symlinks')
-@pytest.mark.parametrize('problem', [None, 'canonical-unchanged', 'alias-unchanged',
-                                    'missing-receipt', 'different-origin',
-                                    'different-size', 'wrong-after', 'modified-bytes',
-                                    'resource-conflict', 'wrong-platform'])
-def test_mac_framework_server_relocation_provenance(tmp_path, monkeypatch, problem):
-    from host.mac import mac_app
-
-    app = tmp_path / 'Terminal.app'
-    framework = _flattened_qt_framework(app)
-    python = app / 'Contents/Resources/Builds/CardService/python'
-    canonical = framework / 'Versions/5/QtCore'
-    original = canonical.read_bytes()
-    aliases = [framework / 'QtCore', framework / 'Versions/Current/QtCore']
-    manifest = {'schema': 'cinterforge.python-environment.candidate.v1',
-                'profile': 'CinterEnv', 'inputs': {'platform': 'mac', 'arch': 'arm64'},
-                'files': {}, 'mac_native_relocation': {
-                    'schema': 'cinterforge.mac-native-relocation.v2', 'files': {}}}
-    relocation = manifest['mac_native_relocation']['files']
-    digest = hashlib.sha256(original).hexdigest()
-    # Model the producer's exact contract: flattened copies start identical,
-    # then install_name_tool rebases each alias to its own loader directory.
-    # Their unsigned bytes are no longer equal. The canonical binary can
-    # also have a receipted relocation (e.g. removal of an external rpath).
-    for index, path in enumerate([canonical, *aliases]):
-        name = path.relative_to(python).as_posix()
-        path.write_bytes(original + f'|relocated load command {index}'.encode())
-        after = hashlib.sha256(path.read_bytes()).hexdigest()
-        manifest['files']['python/' + name] = {'sha256': after, 'size': path.stat().st_size}
-        relocation[name] = {'before': digest, 'after': after, 'old_size': len(original),
-                            'remove_rpaths': ['/opt/vendor/lib'] if index == 0 else [],
-                            'changes': {} if index == 0 else {
-                                '@loader_path/../../../libpcre2-16.0.dylib':
-                                '@loader_path/' + '../' * (1 if index == 1 else 3) + 'libpcre2-16.0.dylib'}}
-    if problem in ('canonical-unchanged', 'alias-unchanged'):
-        unchanged = canonical if problem == 'canonical-unchanged' else aliases[0]
-        name = unchanged.relative_to(python).as_posix()
-        unchanged.write_bytes(original)
-        del relocation[name]
-        manifest['files']['python/' + name] = {'sha256': digest, 'size': len(original)}
-    original_canonical = canonical.read_bytes()
-    alias_name = aliases[0].relative_to(python).as_posix()
-    if problem == 'missing-receipt':
-        del relocation[alias_name]
-    elif problem == 'different-origin':
-        relocation[alias_name]['before'] = 'a' * 64
-    elif problem == 'different-size':
-        relocation[alias_name]['old_size'] += 1
-    elif problem == 'wrong-after':
-        relocation[alias_name]['after'] = 'b' * 64
-    elif problem == 'modified-bytes':
-        aliases[0].write_bytes(aliases[0].read_bytes() + b'corrupt')
-    elif problem == 'resource-conflict':
-        (framework / 'Resources/data.txt').write_bytes(b'different resource')
-    elif problem == 'wrong-platform':
-        manifest['inputs']['platform'] = 'linux'
-
-    # Installed Stage must still reject divergent bytes; the Build-only
-    # proof may not be used there. No Apple tools are needed for this check.
-    with pytest.raises(RuntimeError, match='Conflicting flattened framework member'):
-        mac_app.restore_framework_layouts(app)
-    monkeypatch.setattr(mac_app, '_same_unsigned_framework_binary', lambda *args: False)
-    scratch = tmp_path / 'Intermediates'
-    if problem in (None, 'canonical-unchanged', 'alias-unchanged'):
-        assert mac_app.restore_framework_layouts(app, signature_scratch=scratch,
-                                                 environment_manifest=manifest) == [framework]
-        assert canonical.read_bytes() == original_canonical
-        assert aliases[0].is_symlink() and aliases[0].read_bytes() == original_canonical
-        assert (framework / 'Versions/Current').is_symlink()
-        assert aliases[1].read_bytes() == original_canonical
-        # Once canonical, release packaging and installed Stage no longer
-        # need the original Server relocation receipt.
-        assert mac_app.restore_framework_layouts(app) == [framework]
-    else:
-        with pytest.raises(RuntimeError, match='Conflicting flattened framework member'):
-            mac_app.restore_framework_layouts(app, signature_scratch=scratch,
-                                               environment_manifest=manifest)
-        assert canonical.read_bytes() == original_canonical
 
 
 @pytest.mark.skipif(os.sys.platform != 'darwin', reason='requires native Apple signing tools')
@@ -1270,6 +1189,160 @@ def test_card_catalog_rejects_legacy_template_payload(tmp_path):
     with pytest.raises(RuntimeError, match='current native Card Templates'):
         STAGE.stage_card_catalog(builds, tmp_path / 'Catalog')
     assert not (tmp_path / 'Catalog').exists()
+
+
+def native_pack_fixture(face, assets):
+    """Native v3 payload block layout, including byte-exact nested Cards."""
+    import struct
+    blocks = [b'{}', json.dumps({'format': 'cinterforge.payload.assets', 'assets': [
+        {'path': name, 'block': index + 2} for index, name in enumerate(assets)]}).encode(), *assets.values()]
+    table_size = (len(blocks) + 1) * 8
+    offsets = [28 + table_size]
+    for block in blocks:
+        offsets.append(offsets[-1] + len(block))
+    marker = b'AI Control Data: '
+    base = len(face) + len(marker) + 16
+    return (face + marker + f'{base:016d}'.encode() + b'04200420'
+            + struct.pack('<IIIII', 28, 3, 8, 8, table_size)
+            + struct.pack('<' + 'Q' * len(offsets), *offsets) + b''.join(blocks))
+
+
+def test_catalog_ownership_and_alias_projection(tmp_path):
+    builds = tmp_path / 'Builds'
+    catalog = tmp_path / 'Catalog'
+    storage = tmp_path / 'User'
+    contract = load_module('catalog_ownership', REPO.parent / 'CinterForgeServer/cf/io/CinterPluginCatalog.py')
+    face = b'\xff\xd8\xfftemplate'
+    alias = b'\xff\xd8\xffinstaller'
+    pending = b'\xff\xd8\xffpending'
+    payload = native_pack_fixture(b'\xff\xd8\xffpack', {'Templates/Example.jpg': face})
+    records = []
+    def record(relative, path, data):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        records.append({'path': relative, 'bytes': len(data), 'sha256': digest,
+                        'key': f'CinterForgePlugins/Distribution/beta/Native/Objects/{digest}/{relative}'})
+    generation = []
+    for name, data in [('Example', face), ('INSTALL-App-Example', alias), ('Pending', pending)]:
+        svg = builds / 'Templates/SVG' / (name + '.svg')
+        svg.parent.mkdir(parents=True, exist_ok=True)
+        svg.write_text('<svg/>')
+        output = builds / 'Templates/Output' / (name + '.jpg')
+        for prefix in ('Templates/', 'Catalog/Templates/'):
+            record(prefix + name + '.jpg', output, data)
+        generation.append({'template': name, 'output': str(output), 'status': 'generated'})
+    gen = builds / 'Templates/Manifest/template_generation_report.json'
+    gen.parent.mkdir(parents=True)
+    gen.write_text(json.dumps({'payload_format': 'template-svg-rendered-v3', 'templates': generation}))
+    owner = 'PACK-CORE-Example.jpg'
+    duplicate = 'PACK-CORE-Other.jpg'
+    for name in (owner, duplicate):
+        for prefix in ('Packs/', 'Catalog/Packs/'):
+            record(prefix + name, builds / 'Packs/Staged' / name, payload)
+    listing = 'PACK-INSTALL-App-Example.jpg'
+    record('Catalog/Packs/' + listing, builds / 'Intermediates/Packs/PackMasters' / listing, alias)
+    manifest = builds / 'Packs/Manifest/pack_dlc_manifest.json'
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({'schema': 'cinterforge.pack_dlc_manifest.v1', 'packs': [
+        {'content_id': Path(name).stem} for name in (owner, duplicate)]}))
+    distribution = {'schema': contract.SCHEMA, 'channel': 'beta', 'family': 'Native', 'files': records,
+                    'catalog': {'template_payload_format': 'template-svg-rendered-v3', 'collection': [
+                        {'content_id': Path(listing).stem, 'pack_card_image': 'Catalog/Packs/' + listing,
+                         'payload_kind': 'application', 'availability': 'coming_soon'}]}}
+    (manifest.parent / 'plugins_distribution.json').write_text(json.dumps(distribution))
+    policy = tmp_path / 'ownership.json'
+    assignments = {'Example': {'owner': Path(owner).stem, 'kind': 'pack_member'},
+                   'INSTALL-App-Example': {'owner': Path(listing).stem, 'kind': 'installer_listing'},
+                   'Pending': {'owner': 'PACK-CORE-Not-Staged', 'kind': 'shared_core_pack'}}
+    policy.write_text(json.dumps({'schema': 'cinterforge.template-ownership.v1', 'templates': assignments}))
+    STAGE.stage_card_catalog(builds, catalog, ownership_path=policy)
+    projected = json.loads((catalog / contract.MANIFEST_NAME).read_text())
+    assert projected['pack_owned_templates'] == {'Example.jpg': [owner]}
+    assert projected['catalog_template_aliases'] == {'INSTALL-App-Example.jpg': listing}
+    assert set(projected['template_ownership_pending']) == {'Pending.jpg'}
+    assert sorted(x.name for x in (catalog / 'Templates').glob('*.jpg')) == ['Pending.jpg']
+    assert contract.catalog_template_aliases(projected, contract.distribution_records(projected)) == projected['catalog_template_aliases']
+    def fetch(row, target):
+        rel = row['path']
+        if rel == 'Templates/INSTALL-App-Example.jpg':
+            rel = 'Catalog/Packs/' + listing
+        source = catalog / rel.removeprefix('Catalog/')
+        target.write_bytes(source.read_bytes())
+    def extract(card, folder):
+        (folder / 'Example.jpg').write_bytes(face)
+        return ['Example.jpg']
+    # An old standalone copy is migrated to the installed owner's projection.
+    old = storage / 'Catalog/Templates/Example.jpg'
+    old.parent.mkdir(parents=True)
+    old.write_bytes(face)
+    contract.sync_catalog(storage, projected, fetch)
+    result = contract.sync_installed(storage, projected, fetch, pack_metadata=lambda _: {'pack_title':'Example'},
+                                     extract_templates=extract, install_all=True)
+    assert not old.exists()
+    assert (storage / 'PlugIns/Templates/Example.jpg').read_bytes() == face
+    assert (storage / 'PlugIns/Templates/INSTALL-App-Example.jpg').read_bytes() == alias
+    entries = {row['pack_dest']:row for row in result['entries']}
+    assert entries[owner]['template_dests'] == ['Example.jpg']
+    assert entries[duplicate]['template_dests'] == []
+    installed = storage / 'PlugIns/Templates/Example.jpg'
+    installed.write_bytes(b'corrupt')
+    contract.sync_installed(storage, projected, fetch, pack_metadata=lambda _: {'pack_title':'Example'},
+                            extract_templates=extract, install_all=True)
+    assert installed.read_bytes() == face
+    # Native startup is offline, verifies all sealed aliases, restores a lost
+    # projection, and extracts Cinter's original built-in model from its Pack.
+    conv_name = 'CONV-CINTER.jpg'
+    weights = b'GGUF fixture bytes'
+    asset = 'Models/Pleias-RAG-1b-Q4_K_M.gguf'
+    conv = native_pack_fixture(b'\xff\xd8\xffconv', {asset: weights})
+    # Add a built-in Card to the existing fixture using the real v3 layout.
+    packed = native_pack_fixture(b'\xff\xd8\xffpack', {'Templates/Example.jpg': face,
+                                                             'Templates/' + conv_name: conv})
+    def replace_record(rel, data):
+        digest = hashlib.sha256(data).hexdigest()
+        row = next((x for x in projected['files'] if x['path'] == rel), None)
+        value = dict(path=rel, sha256=digest, bytes=len(data),
+                     key=f'CinterForgePlugins/Distribution/beta/Native/Objects/{digest}/{rel}')
+        if row is None:
+            projected['files'].append(value)
+        else:
+            row.update(value)
+    for prefix in ('Packs/', 'Catalog/Packs/'):
+        replace_record(prefix + owner, packed)
+    (catalog / 'Packs' / owner).write_bytes(packed)
+    for prefix in ('Templates/', 'Catalog/Templates/'):
+        replace_record(prefix + conv_name, conv)
+    projected['pack_owned_templates'][conv_name] = [owner]
+    projected['catalog']['builtin_model'] = {'id': 'pleias-rag-1b-q4_k_m',
+        'card': 'Templates/' + conv_name, 'asset': asset, 'bytes': len(weights),
+        'sha256': hashlib.sha256(weights).hexdigest()}
+    (catalog / contract.MANIFEST_NAME).write_text(json.dumps(projected))
+    fresh = tmp_path / 'FreshUser'
+    def launch():
+        contract.runtime_sync(fresh, catalog, pack_metadata=lambda _: {'pack_title': 'Fixture'},
+                              extract_templates=extract)
+    launch()
+    generated = fresh / 'PlugIns/Templates' / conv_name
+    model = fresh / 'Models/BuiltIn/pleias-rag-1b-q4_k_m/Pleias-RAG-1b-Q4_K_M.gguf'
+    assert generated.read_bytes() == conv and model.read_bytes() == weights
+    assert not (fresh / 'Catalog/Templates' / conv_name).exists()
+    assert (fresh / 'PlugIns/Templates/INSTALL-App-Example.jpg').read_bytes() == alias
+    generated.unlink()
+    model.write_bytes(b'bad model')
+    launch()
+    assert generated.read_bytes() == conv and model.read_bytes() == weights
+    measured = [generated, model, fresh / 'PlugIns/Templates/INSTALL-App-Example.jpg']
+    times = [p.stat().st_mtime_ns for p in measured]
+    launch()
+    assert times == [p.stat().st_mtime_ns for p in measured]
+    bad = dict(projected, catalog_template_aliases={'INSTALL-App-Example.jpg': owner})
+    with pytest.raises(RuntimeError, match='alias differs'):
+        contract.catalog_template_aliases(bad, contract.distribution_records(bad))
+    del assignments['Pending']
+    policy.write_text(json.dumps({'schema': 'cinterforge.template-ownership.v1', 'templates': assignments}))
+    with pytest.raises(RuntimeError, match='Assign a Template owner.*Pending'):
+        STAGE.stage_card_catalog(builds, tmp_path / 'Invalid', ownership_path=policy)
 
 
 def test_current_catalog_and_checkout_free_initialization(tmp_path, monkeypatch):
@@ -2097,16 +2170,8 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
         driver = runpy.run_path(str(REPO / 'Cinter'))
         return driver['main']([action, kind, 'internal', *options])
 
-    rag_conflicts = tuple('Templates/RAG/'+assistant+'/'+leaf
-                          for assistant, leaves in (
-                              ('agatha', ('manifest.json', 'records.jsonl', 'sources.json')),
-                              ('lagomorph', ('manifest.json', 'sources.json')),
-                              ('rembrandt', ('manifest.json', 'records.jsonl', 'sources.json')))
-                          for leaf in leaves)
-    old_template = 'Templates/SVG/Content/PACk-CONTENT-Template.svg'
-    new_template = 'Templates/SVG/Content/PACK-CONTENT-Template.svg'
     content_files = ('Templates/SVG/Current.svg', 'Templates/RAG/cinter/records.jsonl',
-                     old_template, *rag_conflicts, 'RAG/corpus/records.jsonl',
+                     'RAG/corpus/records.jsonl',
                      'SharedCode/Steam/steamworks_sdk_163/sdk/public/steam/steam_api.h',
                      'SharedCode/Steam/steamworks_sdk_163/sdk/redistributable_bin/steam_api.dll',
                      'SharedCode/CraftMaster/ui/www/index.html')
@@ -2193,7 +2258,7 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
     assert set(store) == ({prefix + '/' + name, index} |
                           ({prefix + '/' + rel for rel in content_files} if kind == 'content' else set()) |
                           ({prefix + '/' + rel for rel in retained_story_files} if kind == 'stories' else set()))
-    assert json.loads(store[index]) == library.inventory(author_builds if kind=='content' else author / folder, kind, with_times=True)
+    assert json.loads(store[index]) == library.inventory(author_builds if kind=='content' else author / folder, kind)
     # The historical receipt is intentionally shared with the CraftMaster CLI.
     receipt = author_builds / 'Applications/CinterForgeCraftMaster/Sync' / (
         'Stories-internal.json' if kind == 'stories' else
@@ -2308,73 +2373,13 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
     assert [item for item in transfers if item[0] == 'put'] == [
         ('put', prefix + '/' + name), ('put', index)]
 
-    # Concurrent changes: the newer author's bytes win, not the last setup.
-    t = (source.stat().st_mtime_ns // 10**9 + 10) * 10**9
     source.write_bytes(b'author edit')
-    os.utime(source, ns=(t+2*10**9, t+2*10**9))
-    destination.write_bytes(b'older recipient edit')
-    os.utime(destination, ns=(t, t))
+    destination.write_bytes(b'recipient edit')
     assert run('publish', author, author_builds) == 0
-    transfers.clear()
-    assert run('setup', recipient, recipient_builds) == 0
-    assert destination.read_bytes() == b'author edit'
-    assert destination.stat().st_mtime_ns == source.stat().st_mtime_ns
-    assert not any(op == 'put' for op, _ in transfers)
-    # A newer local change remains eligible for normal publication; Setup
-    # must not overwrite it or upload without permission.
-    source.write_bytes(b'older author change')
-    os.utime(source, ns=(t+3*10**9, t+3*10**9))
-    destination.write_bytes(b'newer recipient change')
-    os.utime(destination, ns=(t+4*10**9, t+4*10**9))
-    assert run('publish', author, author_builds) == 0
-    transfers.clear()
-    assert run('setup', recipient, recipient_builds) == 0
-    assert not transfers
-    assert destination.read_bytes() == b'newer recipient change'
-    assert run('publish', recipient, recipient_builds) == 0
-    assert run('setup', author, author_builds) == 0
-    assert source.read_bytes() == destination.read_bytes() == b'newer recipient change'
-    assert source.stat().st_mtime_ns == destination.stat().st_mtime_ns
-    # Legacy indexes cannot establish original remote mtime. Use the committed
-    # revision for an ambiguous conflict, retaining the local bytes once.
-    recipient_receipt = library.receipt_path(recipient_builds, kind, 'internal')
-    remote_doc = json.loads(store[index]); remote_doc.pop('modified_ns', None)
-    legacy_receipt = json.loads(recipient_receipt.read_text()); legacy_receipt.pop('modified_ns', None)
-    recipient_receipt.write_text(json.dumps(legacy_receipt))
-    legacy_bytes = b'legacy remote change'
-    local_bytes = b'legacy local change'
-    remote_doc['files'][name].update(sha256=hashlib.sha256(legacy_bytes).hexdigest(), bytes=len(legacy_bytes))
-    store[prefix+'/'+name] = legacy_bytes
-    destination.write_bytes(local_bytes)
-    if kind == 'content':
-        # Reproduce Kevin's exact eight RAG conflicts alongside the incoming
-        # capitalization correction. Neither should block normal Content Setup.
-        for rel in rag_conflicts:
-            remote_data = b'published '+rel.encode()
-            remote_doc['files'][rel].update(sha256=hashlib.sha256(remote_data).hexdigest(), bytes=len(remote_data))
-            store[prefix+'/'+rel] = remote_data
-            (recipient_builds/rel).write_bytes(b'local '+rel.encode())
-        remote_doc['files'][new_template] = remote_doc['files'].pop(old_template)
-        store[prefix+'/'+new_template] = store.pop(prefix+'/'+old_template)
-    store[index] = json.dumps(remote_doc).encode()
-    transfers.clear()
-    assert run('setup', recipient, recipient_builds) == 0
-    assert destination.read_bytes() == legacy_bytes
-    if kind == 'content':
-        for rel in rag_conflicts:
-            assert (recipient_builds/rel).read_bytes() == b'published '+rel.encode()
-            recovery = recipient_receipt.parent/'Recovered'/kind/hashlib.sha256(b'local '+rel.encode()).hexdigest()/rel
-            assert recovery.read_bytes() == b'local '+rel.encode()
-        assert new_template in library.inventory(recipient_builds, kind)['files']
-        assert old_template not in library.inventory(recipient_builds, kind)['files']
-        assert (recipient_builds/new_template).read_bytes() == old_template.encode()
-    recovered = recipient_receipt.parent/'Recovered'/kind/hashlib.sha256(local_bytes).hexdigest()/name
-    assert recovered.read_bytes() == local_bytes
-    assert not any(op == 'put' for op, _ in transfers)
-    transfers.clear()
-    assert run('setup', recipient, recipient_builds) == 0
-    assert not transfers
-    assert 'modified_ns' not in json.loads(recipient_receipt.read_text())
+    with pytest.raises(RuntimeError, match='conflicts'):
+        run('setup', recipient, recipient_builds)
+    assert destination.read_bytes() == b'recipient edit'
+    assert store[prefix + '/' + name] == b'author edit'
     assert not list((recipient / 'Intermediates/CinterForgeTerminal').glob('Library-*'))
 
 
@@ -2735,7 +2740,7 @@ def test_content_incremental_publication(tmp_path, monkeypatch, scenario):
         assert puts == [index]
         assert not gets
 
-    assert json.loads(store[index]) == library.inventory(root, 'content', with_times=True)
+    assert json.loads(store[index]) == library.inventory(root, 'content')
     puts.clear()
     gets.clear()
     publish()
@@ -4556,6 +4561,8 @@ def test_native_mitsua_acquisition_receipt(tmp_path, monkeypatch):
     assert status['installed'] and not status['inference_verified']
     (folder / files[-1]).write_bytes(b'truncated')
     assert catalog.native_generation_model(models, row) is None
+    (folder / 'cinterforge-model.json').write_text('{bad receipt')
+    assert catalog.native_generation_model(models, row) is None
 
 def test_native_cinter_rag_owner_and_gguf_loader_diagnostics(tmp_path):
     # Real CinterBrain and runtime, with external Card EXIF and llama.cpp
@@ -5091,3 +5098,698 @@ def test_identifire_dev_registry_separate_owner(tmp_path, monkeypatch):
     monkeypatch.setenv('CINTERFORGE_BUILD_MODE', 'Release')
     with pytest.raises(PermissionError):
         module.developer_registry_archive('WIZCST')
+
+
+@pytest.fixture
+def media_glb_library(tmp_path, monkeypatch):
+    """A real self-contained triangle GLB; use the original asset writer."""
+    import struct
+    import threading
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.assets import CinterForgeAssetOriginal as original
+    root = tmp_path / 'Assets'
+    monkeypatch.setenv('CINTERFORGE_ASSETS_ROOT', str(root))
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(tmp_path))
+    server = SimpleNamespace(mutable_builds=tmp_path / 'Builds', asset_actions_lock=threading.RLock())
+    document = {'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}],
+                'nodes': [{'mesh': 0}], 'meshes': [{'primitives': [{'attributes': {'POSITION': 0}}]}],
+                'buffers': [{'byteLength': 36}], 'bufferViews': [{'buffer': 0, 'byteLength': 36}],
+                'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': 3,
+                               'type': 'VEC3', 'min': [0, 0, 0], 'max': [1, 1, 0]}]}
+    payload = json.dumps(document).encode()
+    payload += b' ' * (-len(payload) % 4)
+    vertices = struct.pack('<9f', 0,0,0, 1,0,0, 0,1,0)
+    chunks = struct.pack('<I4s', len(payload), b'JSON') + payload + struct.pack('<I4s', len(vertices), b'BIN\0') + vertices
+    source = tmp_path / 'triangle.glb'
+    source.write_bytes(struct.pack('<4sII', b'glTF', 2, 12+len(chunks)) + chunks)
+    return original, server, root, source
+
+
+def test_media_glb_canonical_import_and_repeat(media_glb_library):
+    original, server, root, source = media_glb_library
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    assert original.authoring_command(server, {'operation': 'find-imported-glb', 'sha256': digest})['ucis'] == []
+    result = original.import_model(server, source)
+    assert not result['existing']
+    resolved = original.existing_uci(server, result['uci'])
+    assert (root / resolved['solid_model']).read_bytes() == source.read_bytes()
+    assert resolved['manifest']['versions'][0]['provider'] == 'Local'
+    assert original.authoring_command(server, {'operation': 'find-imported-glb', 'sha256': digest})['ucis'] == [result['uci']]
+    renamed = source.with_name('renamed.glb')
+    renamed.write_bytes(source.read_bytes())
+    repeat = original.import_model(server, renamed)
+    assert repeat['existing'] and repeat['uci'] == result['uci']
+    assert len(list(root.rglob('manifest.json'))) == 1
+    assert not list(root.parent.glob('AssetImport-*'))
+    (root / resolved['solid_model']).write_bytes(b'changed')
+    with pytest.raises(RuntimeError, match='missing, unsafe or changed'):
+        original.authoring_command(server, {'operation': 'find-imported-glb', 'sha256': digest})
+
+
+def test_media_glb_import_writer_failure_is_atomic(media_glb_library, monkeypatch):
+    original, server, root, source = media_glb_library
+    with original.library(server) as api:
+        save = api.save_version
+        def fail_after_write(**kwargs):
+            save(**kwargs)
+            raise RuntimeError('writer failure')
+        monkeypatch.setattr(api, 'save_version', fail_after_write)
+    with pytest.raises(RuntimeError, match='writer failure'):
+        original.import_model(server, source)
+    assert not list(root.rglob('manifest.json'))
+    assert not list(root.parent.glob('AssetImport-*'))
+
+
+def test_media_glb_rejects_truncated_source(media_glb_library):
+    original, server, root, source = media_glb_library
+    source.write_bytes(source.read_bytes()[:-1])
+    with pytest.raises(ValueError, match='complete GLB'):
+        original.import_model(server, source)
+    assert not root.exists()
+
+
+def test_media_glb_experience_descriptor(media_glb_library):
+    from urllib.parse import unquote
+    original, server, root, source = media_glb_library
+    uci = original.import_model(server, source)['uci']
+    model = original.authoring_command(server, {'operation': 'experience-model', 'uci': uci})['model']
+    assert model['uci'] == uci
+    assert model['sha256'] == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert model['size'] == source.stat().st_size
+    prefix = '/assets-library/SVG/Assets/'
+    assert model['url'].startswith(prefix) and '#' not in model['url']
+    assert (root / unquote(model['url'][len(prefix):])).read_bytes() == source.read_bytes()
+    assert model['provenance']['provider'] == 'Local'
+    assert model['provenance']['license'] == ''
+    with pytest.raises(ValueError, match='canonical'):
+        original.authoring_command(server, {'operation': 'experience-model', 'uci': '../triangle.glb'})
+    resolved = original.existing_uci(server, uci)
+    folder = root / resolved['folder']
+    # A migrated Solid GLTF is not a portable single-file GLB; the original
+    # recorded GLB remains usable. Do not synthesize a new asset identity.
+    with original.library(server) as api:
+        manifest = api._load_manifest(folder)
+        manifest['representations']['solid']['model'] = 'solid.gltf'
+        api._write_manifest(folder, manifest)
+    assert original.authoring_command(server, {'operation': 'experience-model', 'uci': uci})['model'] == model
+    with original.library(server) as api:
+        manifest['versions'][0]['provider'] = 'Mixamo'
+        api._write_manifest(folder, manifest)
+    with pytest.raises(ValueError, match='Mixamo'):
+        original.authoring_command(server, {'operation': 'experience-model', 'uci': uci})
+    with original.library(server) as api:
+        manifest['versions'][0]['provider'] = 'Local'
+        api._write_manifest(folder, manifest)
+    target = root / unquote(model['url'][len(prefix):])
+    raw = bytearray(target.read_bytes())
+    raw[-1] ^= 1
+    target.write_bytes(raw)
+    with pytest.raises(RuntimeError, match='recorded hash'):
+        original.authoring_command(server, {'operation': 'experience-model', 'uci': uci})
+
+
+def test_media_glb_experience_forge_payload(media_glb_library):
+    """Exercise actual plugin, Forge save builder and v3 decoder in Node.
+
+    Transport is a fixture backed by the original native library. The v3
+    payload tests reopening/resaving, not the JPEG compositor or writer.
+    """
+    import shutil
+    import base64
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js not installed')
+    original, server, root, source = media_glb_library
+    uci = original.import_model(server, source)['uci']
+    model = original.authoring_command(server, {'operation': 'experience-model', 'uci': uci})['model']
+    fixture = {'model': model, 'listing': original.authoring_command(server, {'operation': 'saved-list'}),
+               'bytes': base64.b64encode(source.read_bytes()).decode('ascii'),
+               'files': [str(WEBAPP / 'static/Code/Cinter/Document/CinterCardIO.js'),
+                         str(WEBAPP / 'static/Code/Workspaces/Forge/Forge.js'),
+                         str(REPO.parent / 'CinterForgePlugins/Assistants/Creative Suite/PluginCode/EXPERIENCE-TCG.js')]}
+    script = r'''
+        const fs = require('node:fs'), vm = require('node:vm');
+        const fixture = JSON.parse(fs.readFileSync(0, 'utf8'));
+        globalThis.window = globalThis;
+        window.location = {origin:'http://127.0.0.1:20300'};
+        window.CINTERFORGE_DESKTOP_HOST = true;
+        globalThis.crypto = require('node:crypto').webcrypto;
+        globalThis.CinterCompositor = function () { this.initialize = () => {}; };
+        globalThis.Cinter = {gDesktopDevelopmentAccess: true,
+            RegisterCinterForgePlugin(name, plugin) { this.plugin = plugin; },
+            RegisterForgeSessionType() {}, GetCinterForgePlugin() { return this.plugin; }};
+        let reads=0;
+        globalThis.fetch = async (url, options) => {
+            if (url === '/assets/command') {
+                const request=JSON.parse(options.body);
+                if(request.operation==='saved-list') return {ok:true,json:async()=>fixture.listing};
+                if(request.operation==='experience-model' && request.uci===fixture.model.uci)
+                    return {ok:true,json:async()=>({ok:true,model:fixture.model})};
+            }
+            if(url===window.location.origin+fixture.model.url) {
+                reads++;
+                return {ok:true,blob:async()=>new Blob([Buffer.from(fixture.bytes,'base64')])};
+            }
+            throw new Error('unexpected request '+url);
+        };
+        for(const file of fixture.files) vm.runInThisContext(fs.readFileSync(file,'utf8'),{filename:file});
+        const forge=new ForgeWorkspace(); forge.gCinter=Cinter;
+        Cinter.gCurrentControlCard={metadata:{template_name:'EXPERIENCE-TCG-Food',title:'Triangle'}};
+        (async()=>{
+            const expected=fixture.model;
+            const models=await Cinter.plugin.ListLibraryModels();
+            if(models.length!==1 || models[0].uci!==expected.uci) throw Error('canonical picker inventory');
+            await Cinter.plugin.AddLibraryModel(forge,Cinter.gCurrentControlCard,expected.uci);
+            if(reads!==1) throw Error('model read count');
+
+            function check(ok, message) { if (!ok) throw new Error(message); }
+            const plugin = Cinter.plugin, card = Cinter.gCurrentControlCard;
+            const meta = card.metadata, def = meta.experience_payload_assets[0];
+            check(def.id === expected.uci && def.metadata.sha256 === expected.sha256, 'canonical identity');
+            check(!def.url && !def.blob && def.metadata.provider === 'Local', 'portable metadata and provenance');
+            let assets = await forge.BuildCardAssetsForSave({metadata:meta});
+            const saved = assets.find(a => a.role === 'experience-model');
+            check(saved && saved.blob.size === expected.size, 'real model save bytes');
+            let rejected = false;
+            try { await plugin.AddLibraryModel(forge, card, expected.uci); } catch (error) { rejected = /already/.test(error.message); }
+            check(rejected && meta.experience_payload_assets.length === 1, 'duplicate rejected');
+            // In-flight I/O must not commit a model to a stale card or picker.
+            const stale={metadata:{template_name:'EXPERIENCE-TCG-Food'}};
+            Cinter.gCurrentControlCard=stale;
+            rejected=false;
+            try { await plugin.AddLibraryModel(forge,stale,expected.uci,()=>false); }
+            catch(error) { rejected=/Active Card changed/.test(error.message); }
+            check(rejected && !stale.metadata.experience_payload_assets,'stale picker rejected');
+            Cinter.gCurrentControlCard=card;
+            // Build a v3 fixture with actual model bytes and save manifest.
+            const {blob, ...entry} = saved;
+            const encoder = new TextEncoder();
+            const blocks = [encoder.encode(JSON.stringify(meta)), encoder.encode(JSON.stringify({format:'cinterforge.payload.assets',version:3,assets:[{...entry,block:2}]})),new Uint8Array(await blob.arrayBuffer())];
+            const table = (blocks.length+1)*8, first = 28+table;
+            const bytes = new Uint8Array(first+blocks.reduce((n,b)=>n+b.length,0));
+            bytes.set(encoder.encode('04200420')); const view = new DataView(bytes.buffer);
+            view.setUint32(8,28,true); view.setUint32(12,3,true); view.setUint32(24,table,true);
+            let offset=first; blocks.forEach((b,i)=>{view.setBigUint64(28+i*8,BigInt(offset),true); bytes.set(b,offset); offset+=b.length;});
+            view.setBigUint64(28+blocks.length*8,BigInt(offset),true);
+            const io=new CinterCardIO(Cinter);
+            const reopened=await new Promise(resolve=>io.ExtractCinterCardParts(bytes,{width:1,height:1},resolve));
+            reopened.metadata=JSON.parse(reopened.json_string);
+            Cinter.gCurrentControlCard=reopened;
+            // No library/network access on reopen/re-save, even if the original is gone.
+            globalThis.fetch = () => { throw new Error('Unexpected network read on re-save'); };
+            assets=await forge.BuildCardAssetsForSave({metadata:reopened.metadata});
+            const model=assets.find(a=>a.role==='experience-model');
+            check(model && model.blob.size===expected.size, 'reopened model saved from embedded bytes');
+            await plugin.VerifyLibraryModelBlob(model.blob,expected.sha256,expected.size);
+            const tampered = {...def,metadata:{...def.metadata,sha256:'0'.repeat(64)}};
+            rejected=false; try { await plugin.ResolveLibraryModelBlob(reopened,tampered); } catch(error) { rejected=/SHA-256/.test(error.message); }
+            check(rejected,'tampered embedded metadata rejected');
+            check(plugin.RemovePayloadAsset(def,reopened,forge), 'remove');
+            assets=await forge.BuildCardAssetsForSave({metadata:reopened.metadata});
+            check(!assets.some(a=>a.role==='experience-model'),'removed model not saved');
+        })().catch(error=>{console.error(error);process.exitCode=1;});
+    '''
+    result = subprocess.run([node, '-e', script], input=json.dumps(fixture), text=True,
+                            capture_output=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_desktop_close_returns_to_last_workspace():
+    """Actual native navigation adapter; session cleanup is a controlled fixture."""
+    import shutil
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js not installed')
+    script = r'''
+    const fs=require('fs'),vm=require('vm'),assert=require('assert');
+    global.window=global;
+    global.CINTERFORGE_DESKTOP_HOST=true;
+    global.document={documentElement:{dataset:{}},getElementById:()=>null};
+    const home={key:1,kind:'terminal',profileId:'modern',session:{}}, log={key:2,kind:'server'}, viewer={key:3,kind:'asset-view'}, viewer2={key:4,kind:'asset-view'};
+    const controls=new Map(),history=[];
+    global.Cinter={gCurrentWorkspace:'Terminal',gActiveWorkspaces:['Terminal','Media','Voxel','Collection','Code'],gComponents:{WorkspaceSwitcher:{EnsureControl:(name,id,icon,control)=>controls.set(name,control),RemoveSession:name=>controls.delete(name)}},WorkspaceButtonClicked(name){this.gCurrentWorkspace=name;history.push(name);CinterForgeDesktop.recordWorkspace(name);if(CinterForgeDesktop.isNativeWorkspace(name))return CinterForgeDesktop.select(name);}};
+    global.CinterForgeClientState={tabs:[home,log],activeTab:home,activateTab:async function(tab){this.activeTab=tab;CinterForgeDesktop.synchronize();},closeTab:async function(tab){return CinterForgeDesktop.closeWorkspace(tab,async()=>{tab.closed=true;this.tabs=this.tabs.filter(t=>t!==tab);if(this.activeTab===tab)await this.activateTab(log);else CinterForgeDesktop.synchronize();});}};
+    vm.runInThisContext(fs.readFileSync(process.argv[1],'utf8'));
+    const state=CinterForgeClientState;
+    async function open(tab){state.tabs.push(tab);await state.activateTab(tab);}
+    (async()=>{
+      CinterForgeDesktop.synchronize();
+      Cinter.WorkspaceButtonClicked('Media');await open(viewer);
+      assert.equal(Cinter.gCurrentWorkspace,'Session-3');
+      await controls.get('Session-3').close();assert.equal(Cinter.gCurrentWorkspace,'Media');
+      assert.deepEqual(history.slice(-3),['Media','Session-3','Media']);
+      Cinter.WorkspaceButtonClicked('Voxel');await open(viewer2);
+      Cinter.WorkspaceButtonClicked('Media');CinterForgeDesktop.synchronize(true);assert.equal(Cinter.gCurrentWorkspace,'Session-4');
+      Cinter.WorkspaceButtonClicked('Collection');await controls.get('Session-4').close();assert.equal(Cinter.gCurrentWorkspace,'Collection');
+      const a={key:5,kind:'asset-view'},b={key:6,kind:'asset-view'};
+      await open(a);await open(b);await state.closeTab(b);assert.equal(Cinter.gCurrentWorkspace,'Session-5');
+      await state.closeTab(a);assert.equal(Cinter.gCurrentWorkspace,'Collection');
+      Cinter.WorkspaceButtonClicked('Voxel');const c={key:7,kind:'asset-view'};await open(c);
+      Cinter.gActiveWorkspaces=Cinter.gActiveWorkspaces.filter(n=>n!=='Voxel');await state.closeTab(c);assert.equal(Cinter.gCurrentWorkspace,'Collection');
+    })().catch(e=>{console.error(e);process.exitCode=1;});
+    '''
+    result = subprocess.run([node, '-e', script, str(REPO/'webapp/client/CinterForgeDesktop.js')],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_media_glb_verified_objaverse_attribution(media_glb_library):
+    original, server, root, source = media_glb_library
+    from runtime.assets import CinterForgeAssetViews as views
+    uid = 'a' * 32
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    receipt = {'state':'ready', 'sha256':digest, 'size':source.stat().st_size,
+               'metadata':{'provider':'objaverse','asset_id':uid,'creator':'Artist','license':'by',
+                           'source_url':'https://sketchfab.com/models/test','title':'Triangle'}}
+    server.converter_service = SimpleNamespace(request=lambda *args: (200,'application/json',json.dumps(receipt).encode(),None))
+    provenance = views._verified_objaverse_provenance(server, uid, digest, source.stat().st_size)
+    result = original.import_model(server, source, provenance=provenance)
+    model = original.authoring_command(server, {'operation':'experience-model','uci':result['uci']})['model']
+    assert model['provenance']['provider'] == 'objaverse'
+    assert model['provenance']['asset_id'] == uid
+    assert model['provenance']['creator'] == 'Artist'
+    with pytest.raises(ValueError, match='does not match'):
+        views._verified_objaverse_provenance(server, uid, 'b'*64, source.stat().st_size)
+    with pytest.raises(ValueError, match='does not match'):
+        views._verified_objaverse_provenance(server, uid, digest, source.stat().st_size+1)
+
+
+
+def test_development_entitlement_grants(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.CinterForgeCapabilities import DevelopmentEntitlements, test_entitlement_required
+    state = DevelopmentEntitlements(True)
+    assert state.permits('code') and not state.snapshot()['test_mode']
+    with pytest.raises(ValueError): state.apply('grant', ['code'])
+    assert state.apply('reset')['entitlements'] == []
+    assert not state.permits('code')
+    assert state.apply('grant', ['developer'])['entitlements'] == ['code', 'publisher']
+    state.apply('checkout', ['code', 'designer', 'collectors'])
+    assert len(state.snapshot()['entitlements']) == 6
+    assert state.apply('revoke', ['developer'])['entitlements'] == ['code', 'identifire', 'media', 'vault', 'voxel']
+    state.apply('grant', ['studio'])
+    assert state.permits('publisher')
+    before = state.snapshot()
+    with pytest.raises(ValueError): state.apply('checkout', ['code', 'companion'])
+    assert state.snapshot() == before
+    state.apply('reset')
+    class Handler:
+        server = SimpleNamespace(development_entitlements=state)
+        def _json(self, status, body): self.response = (status, body)
+    handler = Handler()
+    assert test_entitlement_required(handler, 'media') and handler.response[0] == 403
+    state.apply('grant', ['media'])
+    assert not test_entitlement_required(handler, 'media')
+    assert state.apply('full')['test_mode'] is False and state.permits('code')
+    assert not DevelopmentEntitlements(True).snapshot()['test_mode']
+    with pytest.raises(PermissionError): DevelopmentEntitlements(False).apply('reset')
+
+
+@pytest.mark.parametrize('initial_mode,lan,browser_debug', [
+    ('developer', True, False),  # Normal native desktop listener.
+    (None, True, False),         # Mode determined from source root before service sets env.
+    ('developer', False, True),  # Browser debug.
+    ('installed', True, False), # Signed/native installed service, even with stale Builds pin.
+])
+def test_development_entitlement_real_listener(tmp_path, monkeypatch, capsys, initial_mode, lan, browser_debug):
+    """Use the actual constructor, HTTP routes and Terminal CLI, not a pre-enabled state double."""
+    import threading
+    from http.client import HTTPConnection
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime import CinterForgeHTTP as http, CinterForgeSessions as sessions
+    from runtime import CinterForgeAuthentication as auth, CinterForgeCapabilities as capabilities
+    from runtime import CinterForgeCommands as commands, CinterForgeDiscovery as discovery
+    from runtime import CinterForgeSettings as settings
+    import runtime
+    monkeypatch.setattr(runtime, 'CinterForgeCraftMasterMap', SimpleNamespace(
+        __file__=str(REPO / 'webapp/runtime/CinterForgeCraftMasterMap.py'),
+        serve_code_zoomify=lambda *_: False, serve_map_asset=lambda *_: False), raising=False)
+    builds = tmp_path / 'Builds'
+    builds.mkdir()
+    native_root = tmp_path / 'CinterForge'
+    native_root.mkdir()
+    monkeypatch.setenv('CINTERFORGE_ROOT', str(native_root))
+    monkeypatch.setenv('CINTER_BUILDS_ROOT', str(builds))
+    if initial_mode is None:
+        monkeypatch.delenv('CINTER_TERMINAL_RUNTIME_MODE', raising=False)
+    else:
+        monkeypatch.setenv('CINTER_TERMINAL_RUNTIME_MODE', initial_mode)
+    if initial_mode == 'installed':
+        packaged = native_root / 'Terminal.app/Contents/Resources/Builds'
+        packaged.mkdir(parents=True)
+        monkeypatch.setattr(settings, 'ASSETS', packaged / 'Python/Host')
+        builds = packaged
+    monkeypatch.setattr(sessions, 'target_platform', lambda: 'mac')
+    monkeypatch.setattr(sessions, '_runtime_logs_root', lambda _: tmp_path / 'Logs')
+    monkeypatch.setattr(auth, 'LAN_HTTP_PORT', 0)
+    monkeypatch.setattr(capabilities, 'detect', lambda: {'assets': False, 'discord': False})
+    monkeypatch.setattr(discovery, 'CinterForgeDiscovery', lambda *_: None)
+    def no_bedrock():
+        raise RuntimeError('No Bedrock fixture')
+    monkeypatch.setattr(sessions, '_load_bedrock_manager', no_bedrock)
+    server = http.CinterForgeHTTPServer(builds, lan=lan, browser_debug=browser_debug)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        def request(method='GET', body=None, headers=None):
+            conn = HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+            try:
+                conn.request(method, '/api/dev/entitlements',
+                             body=json.dumps(body) if body is not None else None,
+                             headers=headers or {})
+                response = conn.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                conn.close()
+        native_headers = {'Cookie': 'cinter_native=' + server.native_cookie}
+        cli_headers = {'X-CPH-Token': server.token, 'X-Cinter-CLI-Token': server.cli_token,
+                       'Content-Type': 'application/json'}
+        assert request()[0] == 403
+        if initial_mode == 'installed':
+            assert server.mutable_builds == native_root
+            assert not server.development_entitlements.enabled
+            assert request(headers=native_headers)[0] == 403
+            assert request('POST', {'action': 'reset'}, cli_headers)[0] == 403
+            return
+        assert server.mutable_builds == builds
+        assert server.development_entitlements.enabled
+        # Match native startup: the service sets the mode after construction.
+        monkeypatch.setenv('CINTER_TERMINAL_RUNTIME_MODE', 'developer')
+        monkeypatch.setenv('CINTER_TERMINAL_URL', server.origin)
+        monkeypatch.setenv('CINTER_TERMINAL_TOKEN', server.token)
+        monkeypatch.setenv('CINTER_TERMINAL_CLI_TOKEN', server.cli_token)
+        def run_cli(*args):
+            capsys.readouterr()  # Clear startup diagnostics from browser-debug owner.
+            assert commands.execute(['entitlements', *args]) == 0
+            # Browser debug additionally streams HTTP logs to stdout. The CLI
+            # itself prints the same multiline JSON result in every mode.
+            output = '\n'.join(line for line in capsys.readouterr().out.splitlines()
+                               if ' [Terminal] ' not in line)
+            return json.loads(output)
+        assert run_cli('reset')['test_mode'] is True
+        status, snapshot = request(headers=native_headers)
+        assert status == 200 and snapshot['test_mode'] and snapshot['entitlements'] == []
+        assert len(run_cli('grant', 'studio')['entitlements']) == 6
+        assert len(request(headers=native_headers)[1]['entitlements']) == 6
+        # Native checkout must be same-origin, and ordinary browser/HTTP clients
+        # may not reset the test grants even on the LAN-capable listener.
+        assert request('POST', {'action': 'reset'}, {'Content-Type': 'application/json'})[0] == 403
+        assert request('POST', {'action': 'reset'}, {**native_headers,
+                       'Content-Type': 'application/json', 'Origin': server.origin})[0] == 403
+        assert request('POST', {'action': 'checkout', 'skus': ['code']}, {**native_headers,
+                       'Content-Type': 'application/json', 'Origin': 'https://other.invalid'})[0] == 403
+        assert run_cli('revoke', 'studio')['entitlements'] == []
+        status, snapshot = request('POST', {'action': 'checkout', 'skus': ['designer']},
+                                   {**native_headers, 'Content-Type': 'application/json', 'Origin': server.origin})
+        assert status == 200 and snapshot['entitlements'] == ['media', 'voxel']
+        assert run_cli('full')['workspace_access'] == 'Full'
+        assert request(headers=native_headers)[1]['test_mode'] is False
+    finally:
+        server.shutdown()
+        worker.join(timeout=5)
+        server.server_close()
+        server.log.close()
+
+
+def test_development_entitlement_endpoint_authentication(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / 'webapp'))
+    from runtime.CinterForgeCapabilities import DevelopmentEntitlements
+    from runtime.CinterForgeHTTPRoutes import CinterForgeHTTPRoutes
+    from runtime.CinterForgeHTTPAuthorization import CinterForgeHTTPAuthorization
+    state = DevelopmentEntitlements(True)
+    owner = SimpleNamespace(development_entitlements=state, server_port=20300,
+                            cli_token='private-cli', token='private-api', native_cookie='native-cookie')
+    class Request(CinterForgeHTTPRoutes, CinterForgeHTTPAuthorization):
+        server = owner
+        client_address = ('127.0.0.1', 55555)
+        def _json(self, status, data): self.response = status, data
+    def request(method='POST', action='reset', skus=(), native=False, cli=False, origin=None,
+                peer='127.0.0.1', host='127.0.0.1:20300'):
+        r = Request()
+        r.client_address = (peer, 55555)
+        r.headers = {'Host': host, 'Content-Type': 'application/json'}
+        if native: r.headers['Cookie'] = 'cinter_native=native-cookie'
+        if cli: r.headers.update({'X-Cinter-CLI-Token': 'private-cli', 'X-CPH-Token': 'private-api'})
+        if origin: r.headers['Origin'] = origin
+        body = json.dumps({'action': action, 'skus': skus}).encode()
+        r.headers['Content-Length'] = str(len(body))
+        r.rfile = io.BytesIO(body)
+        r._entitlement_test(method)
+        return r.response
+    assert request()[0] == 403
+    assert request(cli=True, peer='192.0.2.10')[0] == 403
+    assert request('GET', native=True, peer='192.0.2.10')[0] == 403
+    assert request(cli=True, host='other.invalid:20300')[0] == 403
+    assert request(native=True, origin='http://127.0.0.1:20300')[0] == 403
+    assert request(cli=True)[0] == 200
+    assert request('GET', native=True)[1]['test_mode'] is True
+    assert request(action='checkout', skus=['studio'], native=True)[0] == 403
+    assert request(action='checkout', skus=['studio'], native=True, origin='https://other.invalid')[0] == 403
+    assert request(action='checkout', skus=['designer'], native=True, origin='http://127.0.0.1:20300')[1]['entitlements'] == ['media', 'voxel']
+    owner.development_entitlements = DevelopmentEntitlements(False)
+    assert request(cli=True)[0] == 403
+
+
+def test_development_entitlement_navigation():
+    import shutil
+    node = shutil.which('node')
+    if not node: pytest.skip('Node.js not installed')
+    script = r'''
+    const fs = require('fs'), vm = require('vm'), assert = require('assert');
+    const source = fs.readFileSync(process.argv[1], 'utf8');
+    global.window = global; global.CINTERFORGE_DESKTOP_HOST = true;
+    global.document = {getElementById:()=>null};
+    const registry = JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+    const controls = new Set(registry.workspaces.filter(e=>e.featureFlag.includes('Desktop')).map(e=>e.name));
+    let timer, events=0;
+    global.setInterval=(fn,delay)=>{assert.equal(delay,1000);timer=fn;return 1;};
+    global.dispatchEvent=event=>{assert.equal(event.type,'cinterforge-entitlements-changed');events++;};
+    global.Cinter = {app_mode:'Desktop', gDesktopDevelopmentAccess:true, gDesktopFullAccess:true,
+      gDesktopEntitlements:new Set(),gCurrentWorkspaceName:'Code',gWorkspaces:registry,gOriginalWorkspacesJSON:registry,
+      gWorkspaceSettings:Object.fromEntries(registry.workspaces.map(e=>[e.name,{workspaces:{}}])),
+      gComponents:{WorkspaceSwitcher:{RemoveSession:n=>controls.delete(n)}},
+      EnsureWorkspaceControl(n){controls.add(n)},WorkspaceButtonClicked(n){this.gCurrentWorkspaceName=n;}};
+    // Execute the actual lifecycle transition, with workspace-specific init bodies
+    // stubbed. This catches the registry-to-instance-map replacement at startup.
+    for(const name of ['CollectionWorkspace','VaultWorkspace','IdentifireWorkspace','CinterHelp','MosaicWorkspace','ForgeWorkspace',
+      'BreweryWorkspace','CinterWorkspace','LobbyWorkspace','DesignSystemWorkspace','ResearchWorkspace','ViewARWorkspace','PluginWorkspace','TemplateWorkspace','UniverseWorkspace'])
+      global[name]=class {init(c,settings,done){done();}};
+    vm.runInThisContext(source.slice(source.indexOf('Cinter.InitializeWorkspaces ='),source.indexOf('Cinter.LoadMasterWorkspaceJSON =')));
+    vm.runInThisContext(source.slice(source.indexOf('Cinter.IsWorkspaceAvailable ='), source.indexOf('Cinter.RenderSharedWorkspace =')));
+    Cinter.InitializeWorkspaces(()=>{});
+    assert.equal(Cinter.gWorkspaces.workspaces,undefined);
+    assert.equal(typeof timer,'function');
+    let snapshot={revision:1,test_mode:true,entitlements:[]};
+    global.fetch=async(url,options)=>{assert.equal(url,'/api/dev/entitlements');assert.equal(options.credentials,'same-origin');return {ok:true,json:async()=>snapshot};};
+    (async()=>{
+      // Deliberately fail one projection: retry the same revision on the next poll.
+      const remove=Cinter.gComponents.WorkspaceSwitcher.RemoveSession;
+      Cinter.gComponents.WorkspaceSwitcher.RemoveSession=()=>{throw Error('fixture: navigation not ready');};
+      await timer();
+      assert.notEqual(Cinter._entitlementRevision,1);
+      Cinter.gComponents.WorkspaceSwitcher.RemoveSession=remove;
+      await timer();
+      assert.deepEqual(Cinter.gActiveWorkspaces,['Terminal','Collection','Cinter','Forge','Universe']);
+      assert.equal(Cinter.gCurrentWorkspaceName,'Terminal');
+      assert(!controls.has('Identifire') && !controls.has('Vault'));
+      assert.equal(Cinter._entitlementRefreshError,false);
+      snapshot={revision:2,test_mode:true,entitlements:['code','media','vault']}; await timer();
+      assert(controls.has('Code') && controls.has('Media') && controls.has('Vault') && !controls.has('Voxel'));
+      Cinter.gCurrentWorkspaceName = 'Media';
+      snapshot={revision:3,test_mode:true,entitlements:['code']}; await timer();
+      assert.equal(Cinter.gCurrentWorkspaceName,'Terminal');
+      snapshot={revision:2,test_mode:true,entitlements:['media']}; await timer();
+      assert(!controls.has('Media'));
+      snapshot={revision:4,test_mode:false,entitlements:[]}; await timer();
+      assert.equal(Cinter.gActiveWorkspaces.length,11);
+      assert.equal(controls.size,11);
+      assert.equal(events,4);
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+    '''
+    result = subprocess.run([node, '-e', script, str(WEBAPP/'static/Code/CinterForge.js'),
+                             str(WEBAPP/'static/Code/Workspaces/Workspaces.json')], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_development_entitlement_workspace_controls_and_story_menu():
+    """Actual workspace button and native-menu models in a browser DOM; fixture transport."""
+    import shutil
+    playwright = pytest.importorskip('playwright.sync_api')
+    executable = shutil.which('chromium') or shutil.which('chromium-browser')
+    if not executable: pytest.skip('Chromium not installed')
+    source = (WEBAPP/'static/Code/CinterForge.js').read_text()
+    registry = json.loads((WEBAPP/'static/Code/Workspaces/Workspaces.json').read_text())
+    catalog = json.loads((REPO/'webapp/data/application_menus.json').read_text())
+    with playwright.sync_playwright() as engine:
+        browser = engine.chromium.launch(executable_path=executable, args=['--no-sandbox'])
+        try:
+            page = browser.new_page()
+            page.set_content('<div data-workspace-switcher data-workspace-switcher-style="label-group"></div><div id="code-menu-zone"></div>')
+            page.evaluate("""({registry,catalog}) => {
+                window.CINTERFORGE_DESKTOP_HOST=true;
+                window.Cinter={app_mode:'Desktop',gDesktopDevelopmentAccess:true,gDesktopFullAccess:true,
+                    gDesktopEntitlements:new Set(),gOriginalWorkspacesJSON:registry,gWorkspaces:{Collection:{}},
+                    gCurrentWorkspaceName:'Code',gComponents:{},
+                    WorkspaceButtonClicked(name){this.gCurrentWorkspaceName=name;this.gComponents.WorkspaceSwitcher.SetActiveWorkspace(name);}};
+                window.storyRequests=0;window.nativeModels={};
+                window.CinterForgeClientState={
+                    $:id=>document.getElementById(id),platform:'mac',CODE_MENU_NAMES:[],titleMenus:[],
+                    guestReady:new Set(),guestVncReady:new Set(),
+                    nativeEvent:async (type,model)=>{nativeModels[model.name]=model.items;},
+                    api:async ()=>{storyRequests++;if(Cinter.gDesktopEntitlementTest&&!Cinter.gDesktopEntitlements.has('code'))throw Error('Unexpected unauthorized poll');
+                        return {current:'STORY-Dracula',folders_ready:true,can_build:true,recent:[]};}
+                };
+                window.fetch=async()=>({ok:true,json:async()=>catalog});
+            }""", {'registry':registry,'catalog':catalog})
+            page.add_script_tag(path=WEBAPP/'static/Code/Components/WorkspaceSwitcher.js')
+            page.add_script_tag(content=source[source.index('Cinter.EnsureWorkspaceControl ='):source.index('Cinter.InitializeWorkspace =')])
+            page.add_script_tag(content=source[source.index('Cinter.IsWorkspaceAvailable ='):source.index('Cinter.RenderSharedWorkspace =')])
+            page.add_script_tag(path=REPO/'webapp/client/CinterForgeMenus.js')
+            page.evaluate("""async()=>{
+                Cinter.gOriginalWorkspacesJSON.workspaces.forEach((entry,i)=>{
+                    if(Cinter.IsWorkspaceAvailable(entry)) Cinter.EnsureWorkspaceControl(entry.name,'workspaceBtn'+i,'');
+                });
+                Cinter.gComponents.WorkspaceSwitcher.EnsureControl('asset-session','assetSession','',{label:'Asset Viewer',close:async()=>{}});
+                await CinterForgeClientState.initializeApplicationMenus();
+            }""")
+            def names():
+                return page.locator('[data-workspace-switcher] [data-workspace]').evaluate_all('nodes=>nodes.map(n=>n.dataset.workspace)')
+            assert len(names()) == 12
+            page.evaluate('Cinter.ApplyDevelopmentEntitlements({revision:1,test_mode:true,entitlements:[]})')
+            assert names() == ['Terminal','Collection','Cinter','Forge','Universe','asset-session']
+            assert page.evaluate('Cinter.gCurrentWorkspaceName') == 'Terminal'
+            assert page.evaluate('nativeModels.Story.filter(x=>!x.separator).every(x=>x.enabled===false)')
+            assert page.evaluate("nativeModels.Terminal.find(x=>x.action==='terminal:code').enabled") is False
+            page.evaluate('CinterForgeClientState.refreshStoryMenu()')
+            assert page.evaluate('storyRequests') == 1
+            page.evaluate('Cinter.ApplyDevelopmentEntitlements({revision:2,test_mode:true,entitlements:["code","media"]})')
+            assert names() == ['Terminal','Collection','Cinter','Forge','Universe','Code','Media','asset-session']
+            assert page.evaluate("nativeModels.Story.find(x=>x.action==='command:story build').enabled") is True
+            assert page.evaluate('storyRequests') == 2
+            page.evaluate('Cinter.ApplyDevelopmentEntitlements({revision:3,test_mode:false,entitlements:[]})')
+            assert len(names()) == 12
+            assert len(set(names())) == 12
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize('has_editing_model', [True, False])
+def test_forge_first_entry_download_progress_retry_and_inventory(has_editing_model):
+    """Real Forge methods and native-select DOM, with simulated HTTP and install inventory."""
+    import shutil
+    playwright = pytest.importorskip('playwright.sync_api')
+    executable = shutil.which('chromium') or shutil.which('chromium-browser')
+    if not executable: pytest.skip('Chromium not installed')
+    with playwright.sync_playwright() as engine:
+        browser = engine.chromium.launch(executable_path=executable, args=['--no-sandbox'])
+        try:
+            page = browser.new_page()
+            page.set_content('<select id="model-select" data-cinterui-source="generative_models"></select>'
+                             '<select data-cinterui-source="style_presets"></select>'
+                             '<details id="forge-native-model-manager" hidden><div id="forge-native-model-list"></div>'
+                             '<p id="forge-native-model-status"></p></details>')
+            page.add_script_tag(path=WEBAPP/'static/Code/Workspaces/Forge/Forge.js')
+            page.add_script_tag(path=WEBAPP/'static/Code/Components/PanelRenderer.js')
+            page.evaluate("""hasEditing => {
+                window.CINTERFORGE_HOST_MODE='Terminal';
+                window.fixture = {phase:'absent', posts:0, refreshes:0, modelChanges:0};
+                const model={id:'mitsua-diffusion-one', name:'Mitsua Diffusion One'};
+                const editing={id:'depth',value:'depth',label:'Depth Anything',selection_kind:'imaging_model'};
+                const base={id:'base',value:'Base',label:'Base'};
+                window.forge=new ForgeWorkspace();
+                forge._forgeEnterToken=1; forge._forgeWorkspaceActive=true;
+                forge.gCinter={gCurrentControlCard:{metadata:{model_id:hasEditing?'depth':'',model_preset:hasEditing?'depth':''}},cinteruiSources:{}};
+                const service={getMenu:async query=>query.type==='forge-loras'?[base]:
+                    (fixture.phase==='complete'?[{...model,value:model.id,label:model.name,selection_kind:'sd_model'}]:[]).concat(hasEditing?[editing]:[]),
+                    refreshAfterNativeModelInstall:async()=>{fixture.refreshes++;}};
+                forge.getForgeInstalledContentService=()=>service;
+                forge.applyForgeModelSelection=(card,row)=>{card.metadata.model_id=row.id;card.metadata.model_preset=row.value;return row;};
+                forge.normalizeForgeStyleSelection=(card)=>{card.metadata.style_preset='Base';};
+                forge.SyncHiddenGenerateFields=()=>{};
+                const select=document.getElementById('model-select');
+                select.addEventListener('change',()=>fixture.modelChanges++);
+                window.fetch=async (url,opts)=>{
+                    if(url!=='/card-service/native/forge-models') throw Error('unexpected '+url);
+                    if(opts.method==='POST') {
+                        if(JSON.parse(opts.body).model_id!==model.id) throw Error('wrong model');
+                        fixture.posts++; fixture.phase='running';
+                    }
+                    const phase=fixture.phase;
+                    const job=phase==='absent'?{}:phase==='running'?{state:'running',downloaded_bytes:1048576,total_bytes:4194304,message:'weights'}:phase==='failed'?{state:'failed',message:'network failure'}:{state:'complete'};
+                    return {ok:true,json:async()=>({ok:true,models:[{...model,installed:phase==='complete',job}]})};
+                };
+                return (async()=>{
+                    await forge.loadInstalledFeatureMenuData(false);
+                    forge.refreshForgeSelectControl('generative_models',forge.gCinter.gCurrentControlCard.metadata.model_id);
+                    forge.bindNativeModelManager();
+                })();
+            }""", has_editing_model)
+            page.wait_for_function("fixture.posts===1 && [...document.querySelectorAll('option')].some(o=>o.textContent.includes('25%'))")
+            assert page.locator('option[data-native-model-action="__forge_acquire__mitsua-diffusion-one"]').is_disabled()
+            assert page.locator('#model-select').input_value() == ('depth' if has_editing_model else '')
+            # Leaving and returning while acquisition is running must not start it twice.
+            page.evaluate('forge._forgeEnterToken++; forge.bindNativeModelManager()')
+            page.wait_for_function("[...document.querySelectorAll('option')].some(o=>o.textContent.includes('25%'))")
+            assert page.evaluate('fixture.posts') == 1
+            page.evaluate("fixture.phase='failed'")
+            page.wait_for_function("[...document.querySelectorAll('option')].some(o=>o.textContent.includes('Download failed'))")
+            page.locator('#model-select').select_option('__forge_acquire__mitsua-diffusion-one')
+            page.wait_for_function('fixture.posts===2')
+            assert page.evaluate('fixture.modelChanges') == 0  # retry is not a model selection
+            page.evaluate("fixture.phase='complete'")
+            page.wait_for_function("fixture.refreshes===1 && !!document.querySelector('#model-select option[value=mitsua-diffusion-one]')")
+            assert page.locator('#model-select option[value=mitsua-diffusion-one]').count() == 1
+            assert page.locator('#model-select option[data-native-model-action="__forge_acquire__mitsua-diffusion-one"]').count() == 0
+            page.evaluate('forge._forgeEnterToken++; forge.bindNativeModelManager()')
+            page.wait_for_timeout(100)
+            assert page.evaluate('fixture.posts') == 2
+            assert page.evaluate('fixture.refreshes') == 1
+        finally:
+            browser.close()
+
+
+def test_forge_model_route_reports_actual_subprocess_progress(tmp_path):
+    import sys
+    script = r'''
+import asyncio, json, os, sys, types
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+uci=types.ModuleType('cf.io.CinterUCI'); uci.writeEXIF=lambda *a:None
+files=types.ModuleType('cf.io.CinterFileIO'); files.__getattr__=lambda name: (lambda *a:None) if not name.startswith('__') else None
+sys.modules[uci.__name__]=uci;sys.modules[files.__name__]=files
+from cf.io import CinterHTTP as http, CinterPluginCatalog as catalog
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+root=Path(sys.argv[2]); root.mkdir(exist_ok=True)
+app_root=root/'Application'; worker=app_root/'PluginsModelAcquisition/pipeline/build/models/model_pipeline.py'
+worker.parent.mkdir(parents=True)
+worker.write_text("import time, pathlib, sys\nroot=pathlib.Path(sys.argv[-1])\n(root/'starts').write_text('one')\nprint('[ForgeModelProgress] {\"downloaded_bytes\":3,\"total_bytes\":9,\"member\":\"fixture\"}',flush=True)\nwhile not (root/'finish').exists(): time.sleep(.02)\n(root/'installed').touch()\n")
+http.__file__=str(app_root/'cf/io/CinterHTTP.py')
+http._forge_model_native_root=lambda:root
+catalog.desktop_forge_model_status=lambda _: [dict(id='mitsua-diffusion-one',name='Mitsua',installed=(root/'installed').exists())]
+os.environ['CINTERFORGE_DESKTOP_APP_ROOT']=str(app_root);os.environ['CINTERFORGE_DESKTOP_USER_DATA_ROOT']=str(root)
+async def main():
+    app=web.Application();app.router.add_route('*','/native/forge-models',http.handle_forge_models)
+    async with TestClient(TestServer(app)) as client:
+        path='/native/forge-models'; payload={'model_id':'mitsua-diffusion-one'}
+        async def get():
+            async with client.get(path) as response:
+                assert response.status==200; return (await response.json())['models'][0]
+        assert (await get())['job']=={}
+        for _ in range(2):
+            async with client.post(path,json=payload) as response: assert response.status==200
+        for _ in range(100):
+            row=await get()
+            if row['job'].get('downloaded_bytes')==3: break
+            await asyncio.sleep(.02)
+        assert row['job']['total_bytes']==9 and row['job']['state']=='running',row
+        (root/'finish').touch()
+        await http._forge_model_jobs[payload['model_id']]['_task']
+        row=await get();assert row['installed'] and row['job']['state']=='complete',row
+        async with client.post(path,json=payload) as response: assert response.status==200
+        assert (await get())['job']['state']=='complete'
+asyncio.run(main())
+'''
+    result = subprocess.run([sys.executable, '-c', script, str(REPO.parent/'CinterForgeServer'), str(tmp_path)],
+                            capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr

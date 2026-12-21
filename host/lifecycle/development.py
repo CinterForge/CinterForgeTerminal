@@ -999,7 +999,8 @@ def _assemble_stopped(repo, builds, destination):
                             [service / 'python', service / 'launch.json'], full_service)
     app_outputs = [service / 'Application', service / 'Application/CinterCore.py']
     catalog_outputs = [service / 'Catalog', service / 'Catalog/cinterforge_catalog_metadata.json']
-    catalog_inputs = [local_manifest, builds / 'Templates/Output', pack_stage, service_builder]
+    catalog_inputs = [local_manifest, builds / 'Templates/Output', pack_stage, service_builder,
+                      plugins / 'Templates/Ownership.json', server / 'cf/io/CinterPluginCatalog.py']
     if refreshed:
         for name, inputs, outputs in (('Card Service source', service_source, app_outputs),
                                      ('Card Service Catalog', catalog_inputs, catalog_outputs)):

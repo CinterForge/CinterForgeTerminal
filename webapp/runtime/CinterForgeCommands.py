@@ -816,6 +816,27 @@ def _application_command(args):
 
 def execute(args: list[str]) -> int:
     from runtime import CinterForgeDevTools as _CinterForgeDevTools
+    if args == ['help', 'entitlements']:
+        args = ['entitlements', 'help']
+    if args and args[0] == 'entitlements':
+        usage = 'entitlements list | reset | grant <sku> | revoke <sku> | full'
+        if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'developer':
+            print('Entitlement testing is available only in local development.', file=sys.stderr)
+            return 2
+        if args[1:] in ([], ['help'], ['--help']):
+            print(usage)
+            return 0
+        action = args[1]
+        if action == 'list' and len(args) == 2:
+            result = _api('/api/dev/entitlements')
+        elif ((action in ('reset', 'full') and len(args) == 2) or
+              (action in ('grant', 'revoke') and len(args) == 3)):
+            result = _api('/api/dev/entitlements', body={'action': action, 'skus': args[2:]})
+        else:
+            print(usage, file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2))
+        return 0
     capabilities = _external_capabilities()
     if args in (['system'], ['system','help'], ['help','system']):
         print('system <command>  Run a native OS shell command (ordinary shell commands also work directly).\n'
@@ -846,6 +867,8 @@ def execute(args: list[str]) -> int:
                 devtools_installed = False
             print(_visible_help(capabilities, devtools_installed=devtools_installed,
                                 cfdev_config=_cfdev_config_present()))
+            if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer':
+                print('  entitlements                  Local test grants; see entitlements help')
         elif len(option) == 1 and option[0] in ('infinitemac', 'infinite-mac'):
             print('infinitemac — Open a searchable gallery of Macintosh, NeXTSTEP and BeOS emulators.')
             print('Select a thumbnail to open that machine in a new Session tab.')

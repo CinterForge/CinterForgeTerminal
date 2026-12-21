@@ -25,6 +25,37 @@
     let home = null;
     let selecting = false;
     let lastActive = null;
+    let closing = 0;
+    const workspaceHistory = [];
+    // Cinter records the accepted navigation, including non-native workspaces.
+    // The native session registry alone cannot tell Media from Voxel or Forge.
+    function recordWorkspace(name) {
+        if (!name) return;
+        const index = workspaceHistory.indexOf(name);
+        if (index !== -1) workspaceHistory.splice(index, 1);
+        workspaceHistory.push(name);
+    }
+    async function closeWorkspace(tab, close) {
+        const name = sessionName(tab);
+        const cinter = window.Cinter;
+        const wasCurrent = cinter.gCurrentWorkspace === name;
+        const index = workspaceHistory.indexOf(name);
+        if (index !== -1) workspaceHistory.splice(index, 1);
+        closing++;
+        try {
+            // closeTab still owns PTY/frame cleanup and its internal selection.
+            // Do not let that internal neighbor selection navigate the WebApp.
+            await close();
+            synchronize();
+        } finally {
+            closing--;
+        }
+        if (!wasCurrent || cinter.gCurrentWorkspace !== name) return;
+        const destination = [...workspaceHistory].reverse().find(candidate =>
+            candidate !== name && (entitled(candidate) || Boolean(lookup(candidate) && allowedSession(lookup(candidate)))))
+            || (entitled("Terminal") ? "Terminal" : cinter.gActiveWorkspaces?.[0]);
+        if (destination) await cinter.WorkspaceButtonClicked(destination);
+    }
     const registered = new Map();
     const state = () => window.CinterForgeClientState;
     const switcher = () => window.Cinter?.gComponents?.WorkspaceSwitcher;
@@ -35,7 +66,7 @@
     const isVisible = () => Boolean(host() && !host().hidden);
     const allowedSession = tab => tab.profileId !== "codeoss" || entitled("Code");
 
-    function synchronize() {
+    function synchronize(forceSelection = false) {
         const owner = state();
         const bar = switcher();
         if (!owner || !bar || !entitled("Terminal")) return;
@@ -68,24 +99,18 @@
             if (registered.has(name)) continue;
             bar.EnsureControl(name, "native-" + name, "", {
                 label: tab.label,
-                close: async () => {
-                    await owner.closeTab(tab);
-                    synchronize();
-                    if (window.Cinter.gCurrentWorkspace === name) {
-                        window.Cinter.WorkspaceButtonClicked("Terminal");
-                    }
-                }
+                close: () => owner.closeTab(tab)
             });
             registered.set(name, tab.label);
         }
         // A session created from an existing menu or command must become an
         // actual dynamic workspace, not a second tab inside Terminal.
-        const changed = lastActive !== owner.activeTab;
+        const changed = forceSelection || lastActive !== owner.activeTab;
         lastActive = owner.activeTab;
         // Do not let PTY creation or saved-session restoration change the
         // application default before the Desktop initialization handshake.
         const startup = window.CinterForgeDesktopStartup;
-        if ((!startup || startup.isReady) && !selecting && changed &&
+        if ((!startup || startup.isReady) && !selecting && !closing && changed &&
             owner.activeTab && allowedSession(owner.activeTab)) {
             const name = sessionName(owner.activeTab);
             if (name !== window.Cinter.gCurrentWorkspace &&
@@ -129,6 +154,8 @@
         isVisible,
         select,
         synchronize,
+        recordWorkspace,
+        closeWorkspace,
         setVisible(visible) {
             host().hidden = !visible;
             if (!visible && host().contains(document.activeElement)) document.activeElement.blur();

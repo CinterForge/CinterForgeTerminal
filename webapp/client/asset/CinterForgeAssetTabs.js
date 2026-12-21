@@ -21,6 +21,8 @@
   document.body.append(dialog);
   const status = dialog.querySelector('#asset-upload-status');
   let working = false;
+  let cancelRequested = false;
+  let committing = false;
   // Explicit hidden rather than CSS display; hidden alone cannot beat a CSS grid.
   const toggleDialog = visible => { dialog.hidden = !visible; dialog.style.display = visible ? 'grid' : 'none'; };
   toggleDialog(false);
@@ -39,6 +41,10 @@
   });
   dialog.querySelector('#asset-dismiss').addEventListener('click', () => {
     if (!working) toggleDialog(false);
+    else if (!committing) {
+      cancelRequested = true;
+      status.textContent = 'Cancelling asset upload…';
+    }
   });
 
   async function awaitAssetMigration(job, uci) {
@@ -69,13 +75,18 @@
     }
   }
 
-  state.uploadAssetFile = async file => {
-    if (working || !(file instanceof File)) return;
+  state.uploadAssetFile = async (file, objaverseUid=null) => {
+    if (working) throw new Error('Another asset import is running');
+    cancelRequested = false;
+    if (!(file instanceof File)) throw new Error('Select a native File for import');
     if (!/\.(zip|glb|gltf)$/i.test(file.name) || file.size > 256 * 1024 * 1024 || !file.size) {
-      state.notice('Asset file must be a nonempty ZIP/GLB/GLTF under 256 MiB for the picker; use assets import <path> for larger files.');
-      return;
+      throw new Error('Asset file must be a nonempty ZIP/GLB/GLTF under 256 MiB for the picker; use assets import <path> for larger files.');
     }
     working = true;
+    committing = false;
+    const cancelButton = dialog.querySelector('#asset-dismiss');
+    cancelButton.disabled = false;
+    const checkCancel = () => { if (cancelRequested) throw new Error('Asset upload cancelled'); };
     toggleDialog(true);
     status.textContent = 'Preparing ' + file.name + '…';
     let session;
@@ -85,9 +96,11 @@
       // upload exactly the selected bytes to the authenticated session.
       const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
       const sha = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+      checkCancel();
       session = await state.api('/api/assets/upload/start', {name: file.name, size: file.size});
       const size = session.chunk_bytes;
       for (let offset = 0; offset < file.size; offset += size) {
+        checkCancel();
         const bytes = new Uint8Array(await file.slice(offset, offset + size).arrayBuffer());
         let chars = '';
         for (let i = 0; i < bytes.length; i += 0x4000)
@@ -95,7 +108,11 @@
         const reply = await state.api('/api/assets/upload/chunk', {id: session.id, offset, data: btoa(chars)});
         status.textContent = `Uploading ${file.name}: ${Math.round(reply.received * 100 / reply.size)}%`;
       }
-      const result = await state.api('/api/assets/upload/finish', {id: session.id, sha256: sha});
+      checkCancel();
+      committing = true;
+      cancelButton.disabled = true;
+      status.textContent = 'Verifying and committing asset…';
+      const result = await state.api('/api/assets/upload/finish', {id: session.id, sha256: sha, ...(objaverseUid?{objaverse_uid:objaverseUid}:{})});
       sourceCommitted = true;
       toggleDialog(false);
       if (result.conversion_job) {
@@ -105,6 +122,7 @@
       } else {
         state.notice('Imported asset ' + result.uci + ' · opening Asset Viewer');
       }
+      return result;
     } catch (error) {
       // A failed migration must not be misreported as a completed import or
       // cause removal of the already-committed original source GLB.
@@ -112,14 +130,20 @@
       status.textContent = prefix + error.message;
       state.notice(prefix + error.message);
       if (!sourceCommitted && session?.id) {
-        void state.api('/api/assets/upload/cancel', {id: session.id}).catch(() => {});
+        await state.api('/api/assets/upload/cancel', {id: session.id}).catch(() => {});
       }
+      if (cancelRequested && !sourceCommitted) toggleDialog(false);
+      throw new Error(prefix + error.message);
     } finally {
       working = false;
+      committing = false;
+      cancelButton.disabled = false;
     }
   };
   input.addEventListener('change', () => {
-    if (input.files?.[0]) void state.uploadAssetFile(input.files[0]);
+    if (input.files?.[0]) void state.uploadAssetFile(input.files[0]).catch(error => {
+      if (!cancelRequested) { status.textContent = error.message; state.notice(error.message); }
+    });
   });
 
   // A removed Asset View or completed batch no longer belongs in a tab.

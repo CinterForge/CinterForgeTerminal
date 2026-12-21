@@ -128,7 +128,7 @@
             // worker with a 90-second deadline. Do not abandon its response at
             // the ordinary filesystem/shell request deadline of 12 seconds.
             const operation = body?.operation || '';
-            const timeout = ['story-workspace','story-website-preview','story-path-preview'].includes(operation)
+            const timeout = ['story-workspace','story-website-preview','story-path-preview','story-experience-cards','story-attach-experience-card'].includes(operation)
                 ? 120000 : operation === 'inform7-preview' ? 60000 : /^rive-preview-/.test(operation) ? 90000 : 12000;
             return terminalParentRequest('host-request', path, body || {}, method, timeout);
         }
