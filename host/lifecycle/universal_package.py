@@ -1964,6 +1964,8 @@ def status_four(builds: Path, *, release: str = HOST_RELEASE,
             'complete_stage_receipt': all(x['installed_receipt_matches'] for x in state.values())}
 
 
+# Local producer/consumer paths are not Cloudflare object keys.
+LOCAL_DISTRIBUTION_ROOT = Path('Applications/CinterForgeTerminal/Distribution')
 CLOUDFLARE_OBJECT_ROOT = 'CinterForgeTerminal/Distribution'
 # This section is intentionally stable: ./Cinter updates it only after a
 # fully verified PUBLIC publish or subsequent public HTTP verification.
@@ -2014,7 +2016,7 @@ def artifact_filename(target: str) -> str:
 
 def _distribution_files(builds: Path, release: str, *,
                         verify_installers: bool = True) -> tuple[Path, dict, dict[str, Path]]:
-    root = builds.resolve() / CLOUDFLARE_OBJECT_ROOT
+    root = builds.resolve() / LOCAL_DISTRIBUTION_ROOT
     receipt_path = root / 'four-artifacts.json'
     if not receipt_path.is_file() or receipt_path.is_symlink():
         raise FileNotFoundError('Four-artifact distribution must be prepared by Publish: ' + str(receipt_path))
@@ -2637,7 +2639,7 @@ def verify_public_four(builds: Path, *, release: str = HOST_RELEASE,
             receipt.get('roundtrip') != 'sha256-verified' or
             receipt.get('release') != release):
         raise RuntimeError('Public R2 receipt does not represent a verified ' + channel + ' release')
-    root = builds / CLOUDFLARE_OBJECT_ROOT
+    root = builds / LOCAL_DISTRIBUTION_ROOT
     manifest = root / 'four-artifacts.json'
     if (not manifest.is_file() or manifest.is_symlink() or
             _hash(manifest) != receipt.get('files', {}).get(manifest.name)):
@@ -2983,7 +2985,7 @@ def fetch_four(builds: Path, *, release: str = HOST_RELEASE,
                config: Path | None = None, channel: str = 'dev') -> dict:
     """Companion-style fetch: chosen Cloudflare bucket -> Builds Distribution."""
     cfg = _cloudflare_config(config, channel=channel)
-    downloaded = builds.resolve() / CLOUDFLARE_OBJECT_ROOT
+    downloaded = builds.resolve() / LOCAL_DISTRIBUTION_ROOT
     return _download_four_to(builds, release, cfg, downloaded)
 
 

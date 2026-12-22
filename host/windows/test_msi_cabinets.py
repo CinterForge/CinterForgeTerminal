@@ -166,6 +166,79 @@ class OfflineMediaTests(unittest.TestCase):
         result=env._run([sys.executable,'-c',"print('header'); print('x'*2200000)"],quiet=True,full_output=True)
         self.assertTrue(result.stdout.startswith('header\n')); self.assertGreater(len(result.stdout),2200000)
 
+    def test_publish_consumes_owner_distribution_not_r2_prefix(self):
+        from host.lifecycle import universal_package as up
+        from host.mac import mac_dmg
+        from host.publishing import cloudflare_r2_sync as r2
+        with tempfile.TemporaryDirectory() as d:
+            builds = Path(d) / 'Builds'
+            root = builds / 'Applications/CinterForgeTerminal/Distribution'
+            root.mkdir(parents=True)
+            version = up.HOST_RELEASE
+            signed = (builds / 'Applications/CinterForgeTerminal/Prepared/MacSigned/MacSignedRelease' /
+                      up.APP_ROOTS['mac'])
+            signed.mkdir(parents=True)
+            entries = {target: {'fingerprint': target, 'files': {}} for target in up.APP_TARGETS}
+            files = {'linux': {up.APP_ROOTS['linux'] + '/README.md': b'linux'},
+                     'win': {up.WINDOWS_SHELL_PREFIX + name: b'MZfixture' for name in up.WINDOWS_SHELL_REQUIRED}}
+            files['win'][up._windows_discovery_member(version)] = b'MZfixture'
+            for target, items in files.items():
+                for name, data in items.items():
+                    path = builds / 'Inputs' / target / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                    entries[target]['files'][name] = {'source': str(path), 'bytes': len(data),
+                                                     'sha256': sha(data), 'stat': release._stat(path)}
+            def create_mac(app, path, builds, **kwargs):
+                path.write_bytes(b'dmg fixture')
+                return {'filename': path.name, 'bytes': path.stat().st_size,
+                        'sha256': sha(path.read_bytes()), 'format': 'dmg',
+                        'layout': mac_dmg.OFFLINE_LAYOUT, 'notarized': False}
+            def create_msi(*args, **kwargs):
+                db = root / tp.MSI_NAME
+                db.write_bytes(b'database fixture')
+                media = root / 'cf000001.cab'
+                media.write_bytes(b'cabinet fixture')
+                rec = {'filename': db.name, 'release': version, 'sha256': sha(db.read_bytes()),
+                       'bytes': db.stat().st_size, 'cabinets': {
+                           media.name: {'sha256': sha(media.read_bytes()), 'bytes': media.stat().st_size}}}
+                bundle = tp.seal_msi_bundle(root, db, rec)
+                return {**rec, 'bundle_bytes': bundle['bytes'], 'bundle_sha256': bundle['sha256']}
+            # Prepare via the actual producer and use real Linux/Windows ZIP
+            # and installer bundle verification; native compiler/DMG and R2 are doubles.
+            with patch.object(release, '_load', return_value={'targets': entries}), \
+                 patch.object(release, '_check_mac_topology'), \
+                 patch.object(msi, 'preflight_media'), patch.object(msi, 'publish', side_effect=create_msi), \
+                 patch.object(mac_dmg, 'create_offline_dmg', side_effect=create_mac), \
+                 patch.object(mac_dmg, 'verify_dmg'), \
+                 patch.object(up, '_cloudflare_config', return_value={'bucket': 'fixture'}), \
+                 patch.object(r2, '_list_remote', return_value={}) as listing:
+                result = up.publish_four(builds, channel='dryrun')
+                self.assertEqual(Path(result['distribution']), root)
+                self.assertIn(tp.MSI_ZIP_NAME, result['files'])
+                self.assertFalse((builds / up.CLOUDFLARE_OBJECT_ROOT).exists())
+                self.assertEqual([call.args[1] for call in listing.call_args_list],
+                                 ['CinterForgeTerminal/Distribution'] * 2)
+                self.assertEqual(up._publish_destination('beta')[1], 'CinterForgeTerminal/Distribution/beta')
+                # Public HTTP-only retry must read the very same local manifest.
+                receipt = builds / 'Applications/CinterForgeTerminal/Publish/Receipts/beta' / version / 'cloudflare.json'
+                receipt.parent.mkdir(parents=True)
+                receipt.write_text(json.dumps({'schema': up.FOUR_SCHEMA, 'release': version,
+                    'channel': 'beta', 'bucket': 'cinterforge', 'prefix': up._publish_destination('beta')[1],
+                    'roundtrip': 'sha256-verified', 'files': result['files']}))
+                with patch.object(up, '_verify_public_urls'):
+                    self.assertEqual(up.verify_public_four(builds, channel='beta')['public_http'], 'verified')
+                with patch.object(up, '_download_four_to') as download:
+                    up.fetch_four(builds)
+                    self.assertEqual(download.call_args.args[3], root)
+                # A stale duplicate tree cannot hide damage to the owner output.
+                stale = builds / up.CLOUDFLARE_OBJECT_ROOT
+                stale.mkdir(parents=True)
+                (stale / 'four-artifacts.json').write_bytes((root / 'four-artifacts.json').read_bytes())
+                (root / up.artifact_filename('linux')).write_bytes(b'changed')
+                with self.assertRaisesRegex(RuntimeError, 'Missing or changed release package'):
+                    up._distribution_files(builds, version)
+
     def test_checkpoint_after_failed_msi(self):
         with tempfile.TemporaryDirectory() as d:
             builds=Path(d)/'Builds';builds.mkdir();calls=[]
