@@ -775,6 +775,8 @@ def main(argv: list[str]) -> int:
                     signing.get('CINTER_MAC_SIGN_IDENTITY')):
                 raise RuntimeError('BUILDER has no usable Developer ID Application private key in Keychain. '
                                    'Import the signing identity with its .p12 private key before public Mac Publish.')
+            from host.mac.xcode_signing import installer_signing_identity
+            installer_signing_identity()
         invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'setup', 'all' if selected == 'all' else selected)
         invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'build', selected)
         invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'stage', selected)

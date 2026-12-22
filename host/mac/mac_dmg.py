@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import hashlib
+import json
 import os
 import plistlib
 from pathlib import Path
@@ -44,6 +45,9 @@ INSTALL_README_PATH = INSTALLER_ASSETS / 'README.md'
 DMG_BACKGROUND_PATH = INSTALLER_ASSETS / 'DMGBackground.png'
 DMG_LAYOUT_SCRIPT_PATH = INSTALLER_ASSETS / 'mac_dmg.applescript'
 INSTALL_README = INSTALL_README_PATH.read_text(encoding='utf-8')
+OFFLINE_INSTALLER = 'Install CinterForge Terminal.pkg'
+OFFLINE_LAYOUT = 'offline-catalog-pkg-v1'
+OFFLINE_SCRIPT = INSTALLER_ASSETS / 'mac_catalog_preinstall.sh'
 
 
 
@@ -118,6 +122,12 @@ def verify_dmg(dmg: Path, builds: Path, *, app_name: str, public: bool = False,
     _require_mac()
     _run(['/usr/bin/hdiutil', 'verify', str(dmg)])
     with mounted_dmg(dmg, builds) as volume:
+        if (volume / OFFLINE_INSTALLER).exists() or (volume / OFFLINE_INSTALLER).is_symlink():
+            if expected_readme is not None and (volume / 'README.md').read_bytes() != expected_readme:
+                raise RuntimeError('Compressed offline DMG has an altered README')
+            with offline_payload(volume, builds, app_name=app_name, public=public):
+                pass
+            return  # Apple's data-carrier layout does not staple the outer DMG.
         app = volume / app_name
         _validate_app(app)
         shortcut = volume / 'Applications'
@@ -145,10 +155,10 @@ def verify_dmg(dmg: Path, builds: Path, *, app_name: str, public: bool = False,
         _run(['xcrun', 'stapler', 'validate', str(dmg)])
 
 
-def _notarize_dmg(dmg: Path, profile: str) -> None:
+def _notarize_container(dmg: Path, profile: str) -> None:
     import json
     if not profile:
-        raise RuntimeError('Public macOS DMG requires the notarytool keychain profile')
+        raise RuntimeError('Public macOS distribution requires the notarytool keychain profile')
     from host.mac.xcode_signing import login_keychain_environment
     result = subprocess.run(['xcrun', 'notarytool', 'submit', str(dmg),
                              '--keychain-profile', profile, '--wait',
@@ -160,7 +170,7 @@ def _notarize_dmg(dmg: Path, profile: str) -> None:
     except (ValueError, TypeError):
         response = {}
     if result.returncode or response.get('status') != 'Accepted':
-        raise RuntimeError('Mac DMG notarization rejected: ' + (result.stderr or result.stdout)[-5000:])
+        raise RuntimeError('Mac notarization rejected: ' + (result.stderr or result.stdout)[-5000:])
     _run(['xcrun', 'stapler', 'staple', str(dmg)])
 
 
@@ -251,7 +261,7 @@ def create_dmg(app: Path, output: Path, builds: Path, *,
         _run(['/usr/bin/hdiutil', 'convert', str(editable), '-format', 'UDZO',
               '-o', str(candidate)])
         if public:
-            _notarize_dmg(candidate, notary_profile)
+            _notarize_container(candidate, notary_profile)
         verify_dmg(candidate, builds, app_name=app.name, public=public,
                    expected_readme=readme_bytes, expected_background=background_bytes)
         # Only promote an independently verified complete image.
@@ -270,37 +280,236 @@ def restore_dmg(dmg: Path, builds: Path, *, app_name: str, destination: Path) ->
     if destination.is_symlink():
         raise RuntimeError('Unsafe existing Mac application symlink')
     with mounted_dmg(dmg, builds) as volume:
-        source = volume / app_name
-        _validate_app(source)
-        incoming = destination.parent / (app_name + '.setup-incoming')
-        backup = destination.parent / (app_name + '.setup-previous')
-        # An interrupted older Setup must not leave the app missing or
-        # permanently block all future retries. Recover an owned backup, then
-        # discard only our own incomplete incoming candidate.
-        if backup.is_symlink() or incoming.is_symlink():
-            raise RuntimeError('Unsafe Setup application recovery symlink')
-        if backup.is_dir():
-            if destination.exists():
-                raise RuntimeError('Conflicting Setup Mac application backup')
-            backup.replace(destination)
-        if incoming.is_dir():
-            shutil.rmtree(incoming)
+        if (volume / OFFLINE_INSTALLER).exists() or (volume / OFFLINE_INSTALLER).is_symlink():
+            from webapp.runtime.CinterForgePaths import application_root
+            from webapp.runtime.CinterForgeOfflineCatalog import install_local
+            with offline_payload(volume, builds, app_name=app_name) as (source, raw):
+                install_local(volume / 'Catalog', raw, application_root(create=True))
+                _restore_app(source, destination)
+        else:
+            _restore_app(volume / app_name, destination)
+
+
+def _restore_app(source: Path, destination: Path) -> None:
+    _validate_app(source)
+    app_name = destination.name
+    incoming = destination.parent / (app_name + '.setup-incoming')
+    backup = destination.parent / (app_name + '.setup-previous')
+    # An interrupted older Setup must not leave the app missing or
+    # permanently block all future retries. Recover an owned backup, then
+    # discard only our own incomplete incoming candidate.
+    if backup.is_symlink() or incoming.is_symlink():
+        raise RuntimeError('Unsafe Setup application recovery symlink')
+    if backup.is_dir():
+        if destination.exists():
+            raise RuntimeError('Conflicting Setup Mac application backup')
+        backup.replace(destination)
+    if incoming.is_dir():
+        shutil.rmtree(incoming)
+    try:
+        shutil.copytree(source, incoming, symlinks=True)
+        _validate_app(incoming)
+        previous = destination.exists()
+        if previous:
+            if not destination.is_dir():
+                raise RuntimeError('Existing Setup Mac app is not a bundle directory')
+            destination.replace(backup)
         try:
-            shutil.copytree(source, incoming, symlinks=True)
-            _validate_app(incoming)
-            previous = destination.exists()
-            if previous:
-                if not destination.is_dir():
-                    raise RuntimeError('Existing Setup Mac app is not a bundle directory')
-                destination.replace(backup)
-            try:
-                incoming.replace(destination)
-            except BaseException:
-                if previous and backup.exists():
-                    backup.replace(destination)
-                raise
-            if previous:
-                shutil.rmtree(backup)
-        finally:
-            if incoming.exists() and not incoming.is_symlink():
-                shutil.rmtree(incoming)
+            incoming.replace(destination)
+        except BaseException:
+            if previous and backup.exists():
+                backup.replace(destination)
+            raise
+        if previous:
+            shutil.rmtree(backup)
+    finally:
+        if incoming.exists() and not incoming.is_symlink():
+            shutil.rmtree(incoming)
+
+
+def offline_recipe_fingerprint() -> str:
+    """Invalidate cached distribution if installer source changes independently of Build."""
+    digest = hashlib.sha256(OFFLINE_LAYOUT.encode())
+    for path in (Path(__file__), OFFLINE_SCRIPT, INSTALL_README_PATH):
+        digest.update(_sha(path).encode())
+    return digest.hexdigest()
+
+
+def _application_team(app: Path) -> str:
+    import re
+    authority = subprocess.run(['/usr/bin/codesign', '-dv', '--verbose=4', str(app)],
+                               capture_output=True, text=True, check=True)
+    detail = authority.stderr + authority.stdout
+    match = re.search(r'^TeamIdentifier=([A-Z0-9]{10})$', detail, re.MULTILINE)
+    if 'Authority=Developer ID Application:' not in detail or not match:
+        raise RuntimeError('Offline public installer requires Developer ID Application signature')
+    return match.group(1)
+
+
+def _verify_installer(pkg: Path, team: str) -> None:
+    from host.mac.xcode_signing import login_keychain_environment
+    result = subprocess.run(['/usr/sbin/pkgutil', '--check-signature', str(pkg)],
+                            capture_output=True, text=True, check=True,
+                            env=login_keychain_environment())
+    if not any('Developer ID Installer:' in line and line.rstrip().endswith(f'({team})')
+               for line in (result.stdout + result.stderr).splitlines()):
+        raise RuntimeError('Offline installer does not have a matching Developer ID Installer signature')
+    _run(['xcrun', 'stapler', 'validate', str(pkg)])
+    _run(['/usr/sbin/spctl', '--assess', '--type', 'install', '--verbose=4', str(pkg)])
+
+
+@contextmanager
+def offline_payload(volume: Path, builds: Path, *, app_name: str, public: bool = False):
+    """Inspect actual flat package payload and its signed Catalog binding."""
+    from webapp.runtime import CinterForgeOfflineCatalog as catalog
+    visible = {p.name for p in volume.iterdir() if not p.name.startswith('.')}
+    if visible != {OFFLINE_INSTALLER, 'Catalog', 'README.md'}:
+        raise RuntimeError('Unexpected offline DMG layout: ' + str(sorted(visible)))
+    pkg, readme = volume / OFFLINE_INSTALLER, volume / 'README.md'
+    if any(not p.is_file() or p.is_symlink() for p in (pkg, readme)):
+        raise RuntimeError('Offline DMG installer or README is missing or redirected')
+    scratch = builds / 'Intermediates/CinterForgeTerminal/DMG'
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='Inspect-', dir=scratch) as directory:
+        expanded = Path(directory) / 'Package'
+        _run(['/usr/sbin/pkgutil', '--expand-full', str(pkg), str(expanded)])
+        app = expanded / 'Payload/Applications' / app_name
+        _validate_app(app)
+        service = app / catalog.APP_RELATIVE
+        pointer = service / catalog.MANIFEST
+        if (not pointer.is_file() or pointer.is_symlink() or
+                (service / 'Catalog').exists() or (service / 'Catalog').is_symlink()):
+            raise RuntimeError('Installer app missing sealed Catalog manifest or contains duplicate Catalog')
+        raw = pointer.read_bytes()
+        expected = catalog.records(raw)
+        catalog.verify(volume / 'Catalog', raw)
+        # pkgutil --expand-full also expands the signed script archive. Bind
+        # the preinstall checksums to the exact manifest in the sealed app.
+        scripts = expanded / 'Scripts'
+        if ((scripts / 'catalog-id').read_text().strip() != catalog.identity(raw) or
+                (scripts / 'catalog-files').read_text() != _catalog_checksum_list(expected)):
+            raise RuntimeError('Installer scripts and signed app Catalog inventory disagree')
+        if not (scripts / 'preinstall').is_file():
+            raise RuntimeError('Offline Installer missing its local data install script')
+        if public:
+            _verify_installer(pkg, _application_team(app))
+        yield app, raw
+
+
+def _catalog_checksum_list(records: dict) -> str:
+    return ''.join(f'{row["sha256"]}|{name}\n' for name, row in sorted(records.items()))
+
+
+def _seal_offline_app(app: Path, *, public: bool) -> None:
+    """Only re-seal the outer application after moving non-native Card data.
+
+    Nested code, VM entitlements, framework signatures and signed receipts are
+    left byte-for-byte intact. Never use --deep for signing.
+    """
+    from host.mac.mac_app import _codesign
+    from host.mac.xcode_signing import login_keychain_environment
+    identity = os.environ.get('CINTER_MAC_SIGN_IDENTITY', '').strip()
+    if public and not identity:
+        raise RuntimeError('Offline public application has no Developer ID signing identity')
+    flags = ['--options', 'runtime', '--timestamp'] if identity else ['--timestamp=none']
+    previous_home = os.environ.get('HOME')
+    try:
+        os.environ['HOME'] = login_keychain_environment()['HOME']
+        _codesign(['--force', '--preserve-metadata=entitlements', '--sign', identity or '-',
+                   *flags, str(app)])
+    finally:
+        if previous_home is None:
+            os.environ.pop('HOME', None)
+        else:
+            os.environ['HOME'] = previous_home
+    _validate_app(app)
+
+
+def create_offline_dmg(app: Path, output: Path, builds: Path, *,
+                       public: bool = False, notary_profile: str = '') -> dict:
+    """One offline installer DMG, notarize the executable package only.
+
+    The original Build app is never modified. macOS Installer consumes a signed
+    component pkg, and a read-only Catalog data folder is carried beside it.
+    This follows Apple's large-upload exception for non-executable data.
+    """
+    from webapp.runtime import CinterForgeOfflineCatalog as catalog
+    from host.mac.xcode_signing import installer_signing_identity, login_keychain_environment
+    _require_mac()
+    _validate_app(app)
+    if not output.is_relative_to(builds) or output.suffix.lower() != '.dmg':
+        raise RuntimeError('Offline DMG must be generated under canonical Builds')
+    installer_identity = installer_signing_identity(_application_team(app)) if public else ''
+    if public and not notary_profile:
+        raise RuntimeError('Offline public Installer requires notarytool Keychain profile')
+    if not OFFLINE_SCRIPT.is_file() or OFFLINE_SCRIPT.is_symlink():
+        raise RuntimeError('Missing authored offline Catalog installer script')
+    original_catalog = app / catalog.APP_RELATIVE / 'Catalog'
+    raw = catalog.inventory(original_catalog)
+    expected = catalog.records(raw)
+    data_bytes = sum(row['bytes'] for row in expected.values())
+    # Refuse to publish against an app built before this runtime path existed.
+    if not any(app.glob('Contents/Resources/Builds/Python/Host/mac/arm64/*/webapp/runtime/CinterForgeOfflineCatalog.py')):
+        raise RuntimeError('Build Mac with the current offline Catalog runtime before Publish')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    scratch = builds / 'Intermediates/CinterForgeTerminal/DMG'
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='OfflinePublish-', dir=scratch) as directory:
+        root = Path(directory)
+        content = root / 'Content'
+        payload = root / 'Payload'
+        scripts = root / 'Scripts'
+        content.mkdir()
+        scripts.mkdir()
+        (payload / 'Applications').mkdir(parents=True)
+        copy = payload / 'Applications' / app.name
+        _run(['/usr/bin/ditto', str(app), str(copy)])
+        service = copy / catalog.APP_RELATIVE
+        if (service / catalog.MANIFEST).exists():
+            raise RuntimeError('Build unexpectedly already contains split Catalog')
+        (service / 'Catalog').rename(content / 'Catalog')
+        catalog.verify(content / 'Catalog', raw)
+        (service / catalog.MANIFEST).write_bytes(raw)
+        _seal_offline_app(copy, public=public)
+        shutil.copyfile(OFFLINE_SCRIPT, scripts / 'preinstall')
+        (scripts / 'preinstall').chmod(0o755)
+        (scripts / 'catalog-id').write_text(catalog.identity(raw) + '\n')
+        (scripts / 'catalog-files').write_text(_catalog_checksum_list(expected))
+        with (copy / 'Contents/Info.plist').open('rb') as stream:
+            version = plistlib.load(stream)['CFBundleVersion']
+        components = root / 'Components.plist'
+        with components.open('wb') as stream:
+            plistlib.dump([{'RootRelativeBundlePath': 'Applications/' + app.name,
+                            'BundleIsRelocatable': False, 'BundleIsVersionChecked': False,
+                            'BundleHasStrictIdentifier': True, 'BundleOverwriteAction': 'upgrade'}], stream)
+        pkg = content / OFFLINE_INSTALLER
+        command = ['/usr/bin/pkgbuild', '--root', str(payload), '--component-plist', str(components),
+                   '--scripts', str(scripts), '--install-location', '/', '--identifier',
+                   'com.cinterforge.terminal.offline', '--version', str(version)]
+        if public:
+            command.extend(['--sign', installer_identity, '--timestamp'])
+        command.append(str(pkg))
+        subprocess.run(command, check=True, timeout=1800, env=login_keychain_environment())
+        (content / 'README.md').write_bytes(INSTALL_README_PATH.read_bytes())
+        # Prove the pkgbuild payload and the signed data binding before upload.
+        with offline_payload(content, builds, app_name=app.name):
+            pass
+        installer_bytes = pkg.stat().st_size
+        print(f'[MAC NOTARY] Installer {installer_bytes:,} bytes; excluded Catalog {data_bytes:,} bytes '
+              f'({len(expected)} files); final DMG is not uploaded to Apple', flush=True)
+        if public:
+            _notarize_container(pkg, notary_profile)
+            _verify_installer(pkg, _application_team(copy))
+        # This package, not a drag-to-Applications app, is the single user action.
+        candidate = root / 'Package.dmg'
+        _run(['/usr/bin/hdiutil', 'create', '-ov', '-format', 'UDZO', '-fs', 'HFS+',
+              '-volname', 'CinterForge Terminal', '-srcfolder', str(content), str(candidate)])
+        verify_dmg(candidate, builds, app_name=app.name, public=public,
+                   expected_readme=(content / 'README.md').read_bytes())
+        candidate.replace(output)
+    return {'filename': output.name, 'sha256': _sha(output), 'bytes': output.stat().st_size,
+            'target': 'mac', 'format': 'dmg', 'layout': OFFLINE_LAYOUT,
+            'app_name': app.name, 'notarized': bool(public), 'dmg_notarized': False,
+            'notarization_scope': 'installer-pkg', 'installer_bytes': installer_bytes,
+            'notary_upload_bytes': installer_bytes if public else 0,
+            'catalog_bytes_excluded': data_bytes, 'catalog_sha256': catalog.identity(raw)}

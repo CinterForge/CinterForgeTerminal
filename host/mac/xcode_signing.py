@@ -304,5 +304,36 @@ def main() -> int:
     return 0
 
 
+
+def installer_signing_identity(team: str | None = None) -> str:
+    """Developer ID Installer is distinct from Developer ID Application."""
+    if team is None:
+        team = _macos_release_setting(_project_release_settings(), 'DEVELOPMENT_TEAM')
+    if not re.fullmatch(r'[A-Z0-9]{10}', team or ''):
+        raise RuntimeError('Offline Mac installer requires the configured Apple Team ID')
+    result = subprocess.run(['/usr/bin/security', 'find-identity', '-v', '-p', 'basic'],
+                            capture_output=True, text=True, check=True, timeout=20,
+                            env=login_keychain_environment())
+    candidates = {}
+    for line in result.stdout.splitlines():
+        match = re.search(r'\b([0-9A-Fa-f]{40})\s+"(Developer ID Installer: [^"]+)"', line)
+        if match and match.group(2).endswith(f'({team})'):
+            candidates[match.group(1).upper()] = match.group(2)
+    selected = os.environ.get('CINTER_MAC_INSTALLER_IDENTITY', '').strip()
+    if selected:
+        candidates = {key: value for key, value in candidates.items()
+                      if selected.upper() == key or selected == value}
+    if len(candidates) != 1:
+        raise RuntimeError('Offline Mac distribution requires exactly one usable Developer ID Installer '
+                           f'certificate/private key for Apple Team {team} in the login Keychain '
+                           '(distinct from the Application signing certificate). '
+                           'If several are present select CINTER_MAC_INSTALLER_IDENTITY.')
+    # pkgbuild documents the certificate Common Name as its signing identity.
+    # Duplicate same-name certificates cannot be selected safely by name.
+    name = next(iter(candidates.values()))
+    if sum(1 for line in result.stdout.splitlines() if f'"{name}"' in line) != 1:
+        raise RuntimeError('Duplicate Developer ID Installer certificate names in Keychain; select a unique identity')
+    return name
+
 if __name__ == '__main__':
     raise SystemExit(main())

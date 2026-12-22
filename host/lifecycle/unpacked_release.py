@@ -758,28 +758,56 @@ def prepare_publish_packages(builds: Path, *, release: str | None = None,
     if notarize and 'mac' in selected and not os.environ.get('CINTER_MAC_SIGN_IDENTITY', '').strip():
         raise RuntimeError('Public Mac Publish requires a Developer ID Application signing identity '
                            'with its paired private key; configure BUILDER Keychain before Publish')
+    if 'win' in selected:
+        from host.windows.msi_installer import preflight_media
+        preflight_media(record['targets']['win']['files'])
     root = builds / 'Applications/CinterForgeTerminal/Distribution'
     try:
         previous = json.loads((root / receipt_name).read_text())
     except (OSError, ValueError, TypeError):
         previous = {}
+    # Keep local successful package receipts independently of the final release
+    # manifest. A failed later installer must not make earlier verified work dirty.
+    checkpoint = root / (receipt_name.removesuffix('.json') + '-checkpoint.json')
+    try:
+        saved = json.loads(checkpoint.read_text()) if not checkpoint.is_symlink() else {}
+    except (OSError, ValueError, TypeError):
+        saved = {}
+    if not isinstance(saved, dict):
+        saved = {}
+    if not isinstance(previous, dict) or not isinstance(previous.get('artifacts', {}), dict):
+        previous = {}
+    cached = (saved.get('artifacts', {}) if saved.get('schema') == 'cinterforge.terminal.package-checkpoint.v1'
+              and saved.get('release') == release else {})
+    if not isinstance(cached, dict):
+        cached = {}
+    def remember(target, item):
+        cached[target] = item.copy()
+        _atomic_json(checkpoint, {'schema': 'cinterforge.terminal.package-checkpoint.v1',
+                                  'release': release, 'artifacts': cached})
     artifacts = {}
     for target in selected:
         info = record['targets'][target]
         # Beta and release use the same already-signed Build app. Their
         # manifests and destinations remain separate, not their signatures.
         package_fingerprint = info['fingerprint']
+        if target == 'mac':
+            # Invalidate legacy drag-to-Applications DMGs.
+            from host.mac.mac_dmg import OFFLINE_LAYOUT, offline_recipe_fingerprint
+            package_fingerprint = hashlib.sha256((info['fingerprint'] + '|' + offline_recipe_fingerprint()).encode()).hexdigest()
         if target == 'win':
             # Invalidate any earlier MSI-only archive, while retaining the
             # canonical ZIP of the staged Windows product folder.
             package_fingerprint = hashlib.sha256(
                 (info['fingerprint'] + '|windows-product-zip-v3-bundled-discovery').encode()).hexdigest()
         name = up.artifact_filename(target)
-        old = previous.get('artifacts', {}).get(target, {})
+        old = cached.get(target, previous.get('artifacts', {}).get(target, {}))
+        if not isinstance(old, dict):
+            old = {}
         path = root / name
         if (old.get('build_fingerprint') == package_fingerprint and
                 (target != 'win' or old.get('format') != 'zip-msi') and
-                (target != 'mac' or (old.get('format') == 'dmg' and
+                (target != 'mac' or (old.get('format') == 'dmg' and old.get('layout') == OFFLINE_LAYOUT and
                  (not notarize or not os.environ.get('CINTER_MAC_SIGN_IDENTITY', '').strip() or
                   old.get('notarized') is True))) and
                 path.is_file() and not path.is_symlink() and
@@ -791,6 +819,7 @@ def prepare_publish_packages(builds: Path, *, release: str | None = None,
             artifacts[target] = old.copy()
             if target == 'devtools':
                 artifacts[target]['archive_identity'] = up._release_archive_identity(path)
+            remember(target, artifacts[target])
             print(f'[TERMINAL PUBLISH] {target} clean; reusing verified distribution package', flush=True)
             continue
         if target == 'devtools' and reuse_remote_devtools:
@@ -818,22 +847,9 @@ def prepare_publish_packages(builds: Path, *, release: str | None = None,
             if not signed.is_dir() or signed.is_symlink():
                 raise RuntimeError('Signed macOS Build app missing before DMG Publish')
             _check_mac_topology(signed.parent, info.get('framework_links', {}))
-            publish_app = signed
             public = notarize and bool(os.environ.get('CINTER_MAC_SIGN_IDENTITY', '').strip())
-            if public:
-                temporary = builds / 'Applications/CinterForgeTerminal/Distribution/PublishMac'
-                publish_app = temporary / up.APP_ROOTS['mac']
-                if publish_app.exists():
-                    if publish_app.is_symlink() or not publish_app.is_dir():
-                        raise RuntimeError('Unsafe prior Publish-only Mac app')
-                    shutil.rmtree(publish_app)
-                publish_app.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(signed, publish_app, symlinks=True)
-                up._notarize_mac_app(publish_app, temporary)
-            from host.mac.mac_dmg import create_dmg
-            artifact = create_dmg(publish_app, path, builds,
-                                  volume_name='CinterForge Terminal',
-                                  public=public,
+            from host.mac.mac_dmg import create_offline_dmg
+            artifact = create_offline_dmg(signed, path, builds, public=public,
                                   notary_profile=os.environ.get('CINTER_MAC_NOTARY_PROFILE', '').strip())
         else:
             artifact = up._write_release_zip(path, inputs, target=target, release=release,
@@ -842,6 +858,7 @@ def prepare_publish_packages(builds: Path, *, release: str | None = None,
         if target == 'devtools':
             artifact['archive_identity'] = up._release_archive_identity(path)
         artifacts[target] = artifact
+        remember(target, artifact)
     # Publish produces the MSI from already-built Windows inputs, wraps it in
     # its own ZIP, and records it separately from the four standard artifacts.
     installers = {}

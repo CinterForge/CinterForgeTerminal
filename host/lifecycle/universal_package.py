@@ -2072,7 +2072,7 @@ def _distribution_files(builds: Path, release: str, *,
                 package.stat().st_size != item['bytes'] or
                 _hash(package) != item.get('sha256') or
                 not _zip_contains_msi(package, sha256=item['msi_sha256'],
-                                      size=item['msi_bytes'])):
+                                      size=item['msi_bytes'], cabinets=item.get('cabinets'))):
             raise RuntimeError('Windows MSI ZIP changed since Publish: ' + str(package))
         files[MSI_ZIP_NAME] = package
     return root, report, files
@@ -2150,7 +2150,7 @@ def _download_four_to(builds: Path, release: str, cfg: dict, destination: Path,
                          expected_size=item['bytes'])
             if (_hash(result) != item['sha256'] or
                     not _zip_contains_msi(result, sha256=item['msi_sha256'],
-                                          size=item['msi_bytes'])):
+                                          size=item['msi_bytes'], cabinets=item.get('cabinets'))):
                 raise RuntimeError('Cloudflare Windows MSI ZIP round-trip mismatch')
             print('[TERMINAL PUBLISH] verified Windows MSI ZIP round-trip SHA-256', flush=True)
     if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
@@ -2670,7 +2670,7 @@ def verify_public_four(builds: Path, *, release: str = HOST_RELEASE,
         if (item.get('filename') != MSI_ZIP_NAME or not path.is_file() or
                 path.is_symlink() or path.stat().st_size != item.get('bytes') or
                 receipt.get('files', {}).get(MSI_ZIP_NAME) != item.get('sha256') or
-                not _zip_contains_msi(path, sha256=item['msi_sha256'], size=item['msi_bytes'])):
+                not _zip_contains_msi(path, sha256=item['msi_sha256'], size=item['msi_bytes'], cabinets=item.get('cabinets'))):
             raise RuntimeError('Windows MSI ZIP does not match verified R2 receipt')
         files[MSI_ZIP_NAME] = path
     if channel == 'public':
@@ -2694,9 +2694,15 @@ def _require_notarized_mac_release(dmg: Path, builds: Path) -> None:
     if platform.system() != 'Darwin':
         raise RuntimeError('Public Mac DMG requires native Gatekeeper verification on macOS')
     import subprocess
-    from host.mac.mac_dmg import mounted_dmg, verify_dmg
+    from host.mac.mac_dmg import mounted_dmg, verify_dmg, OFFLINE_INSTALLER
     verify_dmg(dmg, builds, app_name=APP_ROOTS['mac'], public=True)
     with mounted_dmg(dmg, builds) as volume:
+        if (volume / OFFLINE_INSTALLER).is_file():
+            # verify_dmg already checked the actual signed package, app,
+            # stapled ticket, Gatekeeper and hash-bound offline Catalog.
+            print('[TERMINAL PUBLISH] macOS offline DMG: stapled Developer ID Installer '
+                  'and offline Catalog verified', flush=True)
+            return
         app = volume / APP_ROOTS['mac']
         authority = subprocess.run(['/usr/bin/codesign', '-dv', '--verbose=4', str(app)],
                                    capture_output=True, text=True, check=True)

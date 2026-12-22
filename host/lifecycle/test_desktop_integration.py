@@ -5950,3 +5950,199 @@ asyncio.run(main())
     result = subprocess.run([sys.executable, '-c', script, str(REPO.parent/'CinterForgeServer'), str(tmp_path)],
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+# Offline macOS distribution: only Card data is external; native package tools
+# are exercised as explicit boundary doubles on non-Mac test hosts.
+@pytest.fixture
+def offline_catalog_fixture(tmp_path):
+    from webapp.runtime import CinterForgeOfflineCatalog as contract
+    source = tmp_path / 'Catalog'
+    (source / 'Packs').mkdir(parents=True)
+    (source / 'Templates').mkdir()
+    (source / contract.CATALOG_METADATA).write_text('{"catalog":"fixture"}')
+    (source / 'Packs/PACK-CINTER-Example.jpg').write_bytes(b'\xff\xd8\xffpack')
+    (source / 'Templates/CONV-CINTER.jpg').write_bytes(b'\xff\xd8\xffmodel')
+    return source, contract.inventory(source)
+
+
+def test_mac_offline_catalog_resolver(tmp_path, offline_catalog_fixture):
+    from webapp.runtime import CinterForgeOfflineCatalog as contract
+    import shutil
+    source, raw = offline_catalog_fixture
+    service, user, shared = (tmp_path / n for n in ('Service', 'User', 'Shared'))
+    service.mkdir()
+    assert contract.resolve(service, user, shared_root=shared) == service / 'Catalog'
+    (service / contract.MANIFEST).write_bytes(raw)
+    with pytest.raises(RuntimeError, match='Required offline Catalog missing'):
+        contract.resolve(service, user, shared_root=shared)
+    local = contract.install_local(source, raw, user)
+    assert contract.resolve(service, user, shared_root=shared) == local
+    assert contract.install_local(source, raw, user) == local
+    actual = shared / contract.identity(raw)
+    shutil.copytree(source, actual)
+    assert contract.resolve(service, user, shared_root=shared) == actual
+    # A bad primary source must not silently fall back to a local older copy.
+    (actual / 'Templates/CONV-CINTER.jpg').write_bytes(b'\xff\xd8\xffwrong')
+    with pytest.raises(RuntimeError, match='checksum mismatch'):
+        contract.resolve(service, user, shared_root=shared)
+    (service / 'Catalog').mkdir()
+    with pytest.raises(RuntimeError, match='ambiguous'):
+        contract.resolve(service, user, shared_root=shared)
+
+
+@pytest.mark.parametrize('problem', ['missing', 'extra', 'tampered', 'symlink', 'code', 'bad-jpeg'])
+def test_mac_offline_catalog_rejects_unsafe_data(offline_catalog_fixture, problem):
+    from webapp.runtime import CinterForgeOfflineCatalog as contract
+    root, raw = offline_catalog_fixture
+    item = root / 'Templates/CONV-CINTER.jpg'
+    if problem == 'missing':
+        item.unlink()
+    elif problem == 'extra':
+        (root / 'Packs/Extra.jpg').write_bytes(b'\xff\xd8\xffextra')
+    elif problem == 'tampered':
+        item.write_bytes(b'\xff\xd8\xffwrong')
+    elif problem == 'symlink':
+        item.unlink()
+        item.symlink_to(root / 'Packs/PACK-CINTER-Example.jpg')
+    elif problem == 'code':
+        (root / 'Packs/execute.dylib').write_bytes(b'\xcf\xfa\xed\xfe')
+    else:
+        item.write_bytes(b'not a card')
+    with pytest.raises(RuntimeError):
+        contract.verify(root, raw)
+
+
+def test_mac_offline_catalog_preinstall_checks_real_files(tmp_path, offline_catalog_fixture):
+    # Exercise the actual authored shell script, substituting only the system
+    # destination and macOS stat syntax for this isolated POSIX test.
+    from host.mac import mac_dmg
+    from webapp.runtime import CinterForgeOfflineCatalog as contract
+    import sys
+    import shutil
+    if sys.platform != 'linux' or os.getuid() != 0:
+        pytest.skip('root-owned isolated Linux fixture for macOS installer script')
+    source, raw = offline_catalog_fixture
+    root = tmp_path / 'SystemLibrary'
+    root.mkdir()
+    scripts = tmp_path / 'Scripts'
+    scripts.mkdir()
+    script = mac_dmg.OFFLINE_SCRIPT.read_text().replace('/Library', str(root))
+    script = script.replace("/usr/bin/stat -f '%u'", "/usr/bin/stat -c '%u'")
+    script = script.replace("/usr/bin/stat -f '%Lp'", "/usr/bin/stat -c '%a'")
+    preinstall = scripts / 'preinstall'
+    preinstall.write_text(script)
+    (scripts / 'catalog-id').write_text(contract.identity(raw) + '\n')
+    (scripts / 'catalog-files').write_text(mac_dmg._catalog_checksum_list(contract.records(raw)))
+    pkg = source.parent / mac_dmg.OFFLINE_INSTALLER
+    pkg.touch()
+    destination = root / 'Application Support/CinterForge/OfflineCatalogs' / contract.identity(raw)
+    env = dict(os.environ)
+    env.pop('PACKAGE_PATH', None)
+    command = ['/bin/sh', str(preinstall), str(pkg), '/', '/']
+    result = subprocess.run(command, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    contract.verify(destination, raw)
+    old = (destination / 'Templates/CONV-CINTER.jpg').read_bytes()
+    (source / 'Templates/CONV-CINTER.jpg').write_bytes(b'\xff\xd8\xffwrong')
+    result = subprocess.run(command, env=env, capture_output=True, text=True)
+    assert result.returncode != 0 and 'checksum mismatch' in result.stderr
+    assert (destination / 'Templates/CONV-CINTER.jpg').read_bytes() == old
+    assert not list(destination.parent.glob('Install-*'))
+    shutil.rmtree(source)
+    result = subprocess.run(command, env=env, capture_output=True, text=True)
+    assert result.returncode != 0 and 'Catalog missing' in result.stderr
+    contract.verify(destination, raw)
+
+
+def test_mac_offline_dmg_only_notarizes_installer(tmp_path, monkeypatch, offline_catalog_fixture):
+    from host.mac import mac_dmg, xcode_signing
+    from webapp.runtime import CinterForgeOfflineCatalog as contract
+    from contextlib import contextmanager
+    import plistlib
+    import shutil
+    source, raw = offline_catalog_fixture
+    builds = tmp_path / 'Builds'
+    builds.mkdir()
+    app = builds / 'CinterForge Terminal.app'
+    service = app / contract.APP_RELATIVE
+    shutil.copytree(source, service / 'Catalog')
+    (app / 'Contents/MacOS').mkdir(parents=True)
+    (app / 'Contents/MacOS/CinterForgeTerminal').write_bytes(b'fixture-native-code')
+    (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleVersion': '2026.11.23'}))
+    runtime = app / 'Contents/Resources/Builds/Python/Host/mac/arm64/2026.11.23/webapp/runtime'
+    runtime.mkdir(parents=True)
+    (runtime / 'CinterForgeOfflineCatalog.py').write_text('# actual packaged runtime marker fixture')
+    output = builds / 'CinterForgeTerminal-mac.dmg'
+    calls, submits, validated = [], [], []
+    volume, archived = {}, {}
+    monkeypatch.setattr(mac_dmg, '_require_mac', lambda: None)
+    monkeypatch.setattr(mac_dmg, '_validate_app', lambda app: (app / 'Contents/MacOS/CinterForgeTerminal').read_bytes())
+    monkeypatch.setattr(mac_dmg, '_application_team', lambda app: 'TEAM123456')
+    monkeypatch.setattr(xcode_signing, 'installer_signing_identity', lambda team: 'Developer ID Installer: Fixture')
+    monkeypatch.setattr(mac_dmg, '_seal_offline_app', lambda app, public: calls.append('outer seal'))
+    monkeypatch.setattr(mac_dmg, '_verify_installer', lambda pkg, team: validated.append(pkg.name))
+    monkeypatch.setattr(mac_dmg, '_notarize_container', lambda pkg, profile: submits.append((pkg.name, profile)))
+
+    def run(command, **kwargs):
+        if command[0] == '/usr/bin/pkgbuild':
+            assert '--timestamp' in command
+            payload = Path(command[command.index('--root') + 1])
+            scripts = Path(command[command.index('--scripts') + 1])
+            copied_app = payload / 'Applications' / app.name
+            assert not (copied_app / contract.APP_RELATIVE / 'Catalog').exists()
+            assert (copied_app / contract.APP_RELATIVE / contract.MANIFEST).read_bytes() == raw
+            assert (copied_app / 'Contents/MacOS/CinterForgeTerminal').read_bytes() == b'fixture-native-code'
+            archived['payload'], archived['scripts'] = payload, scripts
+            Path(command[-1]).write_bytes(b'installer-pkg')
+            return subprocess.CompletedProcess(command, 0)
+        pytest.fail(f'Unexpected subprocess: {command}')
+
+    def native(command):
+        if command[0] == '/usr/bin/ditto':
+            shutil.copytree(command[1], command[2])
+        elif command[:2] == ['/usr/sbin/pkgutil', '--expand-full']:
+            root = Path(command[-1]); root.mkdir()
+            shutil.copytree(archived['payload'], root / 'Payload')
+            shutil.copytree(archived['scripts'], root / 'Scripts')
+        elif command[:2] == ['/usr/bin/hdiutil', 'create']:
+            volume['path'] = Path(command[command.index('-srcfolder') + 1])
+            Path(command[-1]).write_bytes(b'final-dmg')
+        elif command[:2] == ['/usr/bin/hdiutil', 'verify']:
+            pass
+        else:
+            pytest.fail(f'Unexpected native command: {command}')
+
+    @contextmanager
+    def mount(dmg, builds):
+        yield volume['path']
+
+    monkeypatch.setattr(mac_dmg.subprocess, 'run', run)
+    monkeypatch.setattr(mac_dmg, '_run', native)
+    monkeypatch.setattr(mac_dmg, 'mounted_dmg', mount)
+    receipt = mac_dmg.create_offline_dmg(app, output, builds, public=True, notary_profile='fixture')
+    assert calls == ['outer seal']
+    assert submits == [(mac_dmg.OFFLINE_INSTALLER, 'fixture')]
+    assert validated == [mac_dmg.OFFLINE_INSTALLER, mac_dmg.OFFLINE_INSTALLER]
+    assert receipt['notarized'] and not receipt['dmg_notarized']
+    assert receipt['notary_upload_bytes'] == len(b'installer-pkg')
+    assert receipt['catalog_bytes_excluded'] == sum(r['bytes'] for r in contract.records(raw).values())
+    assert output.read_bytes() == b'final-dmg'
+    contract.verify(service / 'Catalog', raw)  # original signed Build not touched
+
+
+def test_mac_offline_installer_requires_matching_keychain_identity(monkeypatch):
+    from host.mac import xcode_signing
+    team = 'TEAM123456'
+    app = 'A' * 40
+    installer = 'B' * 40
+    other = 'C' * 40
+    output = '\n'.join((f'1) {app} "Developer ID Application: Example ({team})"',
+                        f'2) {installer} "Developer ID Installer: Example ({team})"',
+                        f'3) {other} "Developer ID Installer: Other (OTHER12345)"'))
+    monkeypatch.delenv('CINTER_MAC_INSTALLER_IDENTITY', raising=False)
+    monkeypatch.setattr(xcode_signing.subprocess, 'run', lambda *a, **k: subprocess.CompletedProcess(a[0], 0, output, ''))
+    assert xcode_signing.installer_signing_identity(team) == f'Developer ID Installer: Example ({team})'
+    monkeypatch.setenv('CINTER_MAC_INSTALLER_IDENTITY', other)
+    with pytest.raises(RuntimeError, match='Developer ID Installer'):
+        xcode_signing.installer_signing_identity(team)

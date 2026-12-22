@@ -80,7 +80,7 @@ TOOL_VERSIONS = {
 
 def _run(command: list[str], *, cwd: Path | None = None, timeout: int = 600,
          quiet: bool = False, env: dict[str, str] | None = None,
-         output_log: Path | None = None) -> subprocess.CompletedProcess:
+         output_log: Path | None = None, full_output: bool = False) -> subprocess.CompletedProcess:
     """Stream actual guest/Windows build output as it happens (and keep logs).
 
     Unlike subprocess.run(capture_output=True), a hung Wine or compiler child
@@ -148,7 +148,7 @@ def _run(command: list[str], *, cwd: Path | None = None, timeout: int = 600,
         data = b''.join(chunks).decode('utf-8', errors='replace')
         # Native compiler output remains live and in Cinter's persistent log.
         # Preserve the last 2 MiB for caller validations and failure context.
-        return subprocess.CompletedProcess(command, result, data[-2 * 1024 * 1024:])
+        return subprocess.CompletedProcess(command, result, data if full_output else data[-2 * 1024 * 1024:])
     finally:
         if log is not None:
             log.close()
@@ -583,7 +583,8 @@ class WindowsCrossEnvironment:
                 graphical: bool = False, network: bool = False,
                 diagnostic_log: Path | None = None,
                 stream_output: bool = False,
-                native_workspace: bool = False) -> subprocess.CompletedProcess:
+                native_workspace: bool = False, full_output: bool = False,
+                owned_container: bool = False) -> subprocess.CompletedProcess:
         if native_workspace and self.provider == 'host':
             raise RuntimeError('Guest-native workspace requires the managed AMD64 image')
         if self.provider == 'host':
@@ -605,7 +606,7 @@ class WindowsCrossEnvironment:
                     raise RuntimeError('Wine WebView requires xvfb-run on the Linux host')
                 command = [xvfb, '-a', '--server-args=-screen 0 1280x800x24', *command]
             return _run(command, cwd=cwd, timeout=timeout, quiet=False, env=env,
-                        output_log=diagnostic_log)
+                        output_log=diagnostic_log, full_output=full_output)
         if not self.docker or not self.image:
             raise RuntimeError('Windows cross environment was not successfully provisioned')
         # Native Linux filesystems are required for Wine's registry, DLL
@@ -648,8 +649,27 @@ class WindowsCrossEnvironment:
         from host.lifecycle.gui_preflight import IMAGE_SCRIPT
         guest_command = (['python3', '-u', IMAGE_SCRIPT, '--platform', 'windows', '--']
                          if graphical else []) + [str(part) for part in command]
-        return _run(docker_command + [self.image] + guest_command,
-                    cwd=cwd, timeout=timeout, quiet=not stream_output, output_log=diagnostic_log)
+        container = None
+        if owned_container:
+            import uuid
+            container = 'cinterforge-msi-' + uuid.uuid4().hex
+            docker_command[2:2] = ['--name', container]
+        try:
+            return _run(docker_command + [self.image] + guest_command,
+                        cwd=cwd, timeout=timeout, quiet=not stream_output,
+                        output_log=diagnostic_log, full_output=full_output)
+        except BaseException:
+            # Killing the Docker CLI on timeout does not stop its container.
+            # Only cancel this invocation's randomly named, lifecycle-owned job.
+            if container:
+                try:
+                    cleanup = _run([self.docker, 'rm', '-f', container], quiet=True, timeout=30)
+                    if cleanup.returncode and 'No such container' not in (cleanup.stdout or ''):
+                        print('[WINDOWS CROSS] Owned MSI container cleanup failed: ' +
+                              (cleanup.stdout or '')[-500:], flush=True)
+                except Exception as error:
+                    print('[WINDOWS CROSS] Owned MSI container cleanup failed: ' + str(error), flush=True)
+            raise
 
     def version_probes(self, cwd: Path) -> dict[str, dict]:
         result = {}

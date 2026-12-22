@@ -116,7 +116,8 @@ class CinterForgeCardService:
         env['CINTERFORGE_INSTALL_STORAGE_ROOT'] = str(product_root)
         env['CINTERFORGE_DESKTOP_APP_ROOT'] = str(root)
         env['CINTERFORGE_DESKTOP_SITE_ROOT'] = str(site)
-        env['CINTERFORGE_DESKTOP_CATALOG_ROOT'] = str(script.parent.parent / 'Catalog')
+        from runtime.CinterForgeOfflineCatalog import resolve as resolve_catalog
+        env['CINTERFORGE_DESKTOP_CATALOG_ROOT'] = str(resolve_catalog(script.parent.parent, user_root))
         env['CINTERFORGE_DESKTOP_USER_DATA_ROOT'] = str(user_root)
         # Exact existing CraftMaster package boundary; verify its receipt only
         # on an Identifire operation, never block Terminal startup.
