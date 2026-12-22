@@ -36,6 +36,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -334,6 +335,64 @@ def installer_signing_identity(team: str | None = None) -> str:
     if sum(1 for line in result.stdout.splitlines() if f'"{name}"' in line) != 1:
         raise RuntimeError('Duplicate Developer ID Installer certificate names in Keychain; select a unique identity')
     return name
+
+def run_installer_pkgbuild(command: list[str], *, timeout: int) -> None:
+    """Keep Apple's private-key authorization in Keychain; report the actual failure."""
+    try:
+        result = subprocess.run(command, capture_output=True, text=True,
+                                check=False, timeout=timeout, env=login_keychain_environment())
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError('macOS pkgbuild timed out. Check for a pending Keychain '
+                           'authorization dialog; no unsigned package will be published.') from error
+    for output in (result.stdout, result.stderr):
+        if output:
+            print(output.rstrip(), flush=True)
+    if result.returncode:
+        detail = ((result.stderr or '') + '\n' + (result.stdout or '')).strip()
+        if any(word in detail.lower() for word in ('cssmerr_csp_user_canceled', 'usercancelederr',
+                                                    'errsecinteractionnotallowed', 'interaction is not allowed')):
+            raise RuntimeError('macOS Keychain did not authorize pkgbuild to use the Developer ID '
+                               'Installer private key. In Apple’s authorization dialog, authorize '
+                               'pkgbuild (Always Allow if this is your trusted build machine). '
+                               'If no dialog appeared, inspect this specific private key in Keychain Access. '
+                               'No unsigned package will be published. Apple diagnostic: ' + detail[-2000:])
+        raise RuntimeError(f'macOS pkgbuild failed ({result.returncode}): {detail[-2000:]}')
+
+
+def require_installer_signing_access(builds: Path) -> str:
+    """Prove timestamped package signing works, before spending time building.
+
+    Discovery alone cannot prove that pkgbuild has access to a private key.
+    The tiny probe is never installed, uploaded, notarized or cached; Keychain
+    must authorize the same Apple tool that signs the real distribution.
+    """
+    identity = installer_signing_identity()
+    scratch = builds / 'Intermediates/CinterForgeTerminal/DMG'
+    scratch.mkdir(parents=True, exist_ok=True)
+    print('[MAC INSTALLER PREFLIGHT] Checking actual timestamped package signing. '
+          'Authorize Apple pkgbuild in Keychain if macOS prompts.', flush=True)
+    with tempfile.TemporaryDirectory(prefix='InstallerSigningProbe-', dir=scratch) as directory:
+        root = Path(directory)
+        payload = root / 'Payload'
+        payload.mkdir()
+        (payload / 'probe.txt').write_text('CinterForge installer signing probe\n', encoding='utf-8')
+        pkg = root / 'Probe.pkg'
+        run_installer_pkgbuild(['/usr/bin/pkgbuild', '--root', str(payload),
+                               '--install-location', '/', '--identifier',
+                               'com.cinterforge.terminal.signingprobe', '--version', '1',
+                               '--sign', identity, '--timestamp', str(pkg)], timeout=180)
+        if not pkg.is_file() or pkg.stat().st_size == 0:
+            raise RuntimeError('macOS pkgbuild did not produce the signing probe package')
+        result = subprocess.run(['/usr/sbin/pkgutil', '--check-signature', str(pkg)],
+                                capture_output=True, text=True, check=False, timeout=30,
+                                env=login_keychain_environment())
+        detail = (result.stdout or '') + '\n' + (result.stderr or '')
+        if result.returncode or not any(re.fullmatch(r'(?:[0-9]+[.)]\s+)?' + re.escape(identity), line.strip())
+                                        for line in detail.splitlines()):
+            raise RuntimeError('Installer signing probe signature could not be verified: ' + detail[-2000:])
+    print('[MAC INSTALLER PREFLIGHT] PASS Developer ID Installer signing and timestamp', flush=True)
+    return identity
+
 
 if __name__ == '__main__':
     raise SystemExit(main())

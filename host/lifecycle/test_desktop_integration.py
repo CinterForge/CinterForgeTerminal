@@ -4440,6 +4440,42 @@ def test_dev_tree_cleanup_failure_is_fatal_and_identifies_detached_transaction(t
     assert (calls[0] / 'Previous/payload').read_text() == 'old'
 
 
+@pytest.mark.parametrize('unexpected', [False, True])
+def test_dev_tree_cleanup_reconciles_only_late_macos_metadata(tmp_path, monkeypatch, unexpected):
+    import errno
+    from host.lifecycle import development as dev
+    destination = tmp_path / 'CardService'
+    destination.mkdir()
+    (destination / 'payload').write_text('old')
+    scratch = tmp_path / 'Transactions'
+    real_rmtree = dev.shutil.rmtree
+
+    def late_metadata(path):
+        # Reproduce a root ENOTEMPTY after the old payload was removed.
+        path = Path(path)
+        real_rmtree(path / 'Previous')
+        (path / '.DS_Store').write_bytes(b'Finder metadata')
+        (path / '._Previous').write_bytes(b'AppleDouble')
+        if unexpected:
+            (path / 'unexpected.txt').write_bytes(b'unknown data')
+        raise OSError(errno.ENOTEMPTY, 'Directory not empty', str(path))
+
+    def populate(stage):
+        stage.mkdir()
+        (stage / 'payload').write_text('new')
+
+    monkeypatch.setattr(dev.shutil, 'rmtree', late_metadata)
+    if unexpected:
+        with pytest.raises(OSError) as caught:
+            dev.replace_tree(destination, populate, scratch=scratch)
+        assert any('unexpected.txt' in note for note in caught.value.__notes__)
+        assert len(list(scratch.glob('dev-stage-*/unexpected.txt'))) == 1
+    else:
+        dev.replace_tree(destination, populate, scratch=scratch)
+        assert not list(scratch.iterdir())
+    assert (destination / 'payload').read_text() == 'new'
+
+
 def test_managed_node_archive_launchers_repair_and_verify(tmp_path, monkeypatch):
     """Reproduce the old flattened ZIP with real Node and relative JS imports."""
     from webapp.runtime.CinterForgeNodeTools import (NAMES, MEMBER_PREFIX, cli_relative,
@@ -6146,3 +6182,60 @@ def test_mac_offline_installer_requires_matching_keychain_identity(monkeypatch):
     monkeypatch.setenv('CINTER_MAC_INSTALLER_IDENTITY', other)
     with pytest.raises(RuntimeError, match='Developer ID Installer'):
         xcode_signing.installer_signing_identity(team)
+
+
+@pytest.mark.parametrize('mode', ['success', 'cancel', 'timeout', 'other_error', 'missing_package', 'bad_signature'])
+def test_mac_installer_signing_access_preflight(tmp_path, monkeypatch, mode):
+    from host.mac import xcode_signing as signing
+    identity = 'Developer ID Installer: Fixture (TEAM123456)'
+    monkeypatch.setattr(signing, 'installer_signing_identity', lambda: identity)
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if command[0] == '/usr/bin/pkgbuild':
+            assert command[command.index('--sign') + 1] == identity
+            assert '--timestamp' in command and kwargs['timeout'] == 180
+            assert (Path(command[command.index('--root') + 1]) / 'probe.txt').is_file()
+            if mode == 'timeout':
+                raise subprocess.TimeoutExpired(command, 180)
+            if mode == 'cancel':
+                return subprocess.CompletedProcess(command, 1, '', 'CSSMERR_CSP_USER_CANCELED')
+            if mode == 'other_error':
+                return subprocess.CompletedProcess(command, 1, '', 'timestamp service unavailable')
+            if mode != 'missing_package':
+                Path(command[-1]).write_bytes(b'fixture signed package')
+            return subprocess.CompletedProcess(command, 0, '', '')
+        assert command[:2] == ['/usr/sbin/pkgutil', '--check-signature']
+        return subprocess.CompletedProcess(command, 0, '    1. ' + (identity if mode != 'bad_signature' else 'Other'), '')
+
+    monkeypatch.setattr(signing.subprocess, 'run', run)
+    if mode == 'success':
+        assert signing.require_installer_signing_access(tmp_path) == identity
+    else:
+        expected = {'cancel': 'Keychain did not authorize', 'timeout': 'timed out',
+                    'other_error': 'timestamp service unavailable', 'missing_package': 'did not produce',
+                    'bad_signature': 'signature could not be verified'}
+        with pytest.raises(RuntimeError, match=expected[mode]):
+            signing.require_installer_signing_access(tmp_path)
+    assert len(calls) == (2 if mode in ('success', 'bad_signature') else 1)
+    assert not list((tmp_path / 'Intermediates/CinterForgeTerminal/DMG').iterdir())
+
+
+@pytest.mark.parametrize('args', [['all', 'all', 'publish', 'beta'],
+                                 ['publish', 'cfterminal', 'all', 'beta'],
+                                 ['publish', 'cfterminal', 'mac', 'release']])
+def test_mac_installer_signing_preflight_blocks_expensive_lifecycle(monkeypatch, args):
+    import runpy
+    from host.mac import mac_app, xcode_signing
+    driver = runpy.run_path(str(REPO / 'Cinter'))
+    monkeypatch.setattr(driver['platform'], 'system', lambda: 'Darwin')
+    monkeypatch.setattr(mac_app, 'require_native_ui_port_free', lambda: None)
+    monkeypatch.setattr(xcode_signing, 'release_signing_environment', lambda: {'CINTER_MAC_SIGN_IDENTITY': 'fixture'})
+    monkeypatch.setattr(xcode_signing, 'ensure_public_notary_profile', lambda *_: pytest.fail('Notary work started'))
+    def blocked(builds):
+        raise RuntimeError('Installer private key access denied')
+    monkeypatch.setattr(xcode_signing, 'require_installer_signing_access', blocked)
+    monkeypatch.setitem(driver['main'].__globals__, 'invoke', lambda *args: pytest.fail('Lifecycle started'))
+    with pytest.raises(RuntimeError, match='Installer private key access denied'):
+        driver['main'](args)

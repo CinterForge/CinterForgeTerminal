@@ -434,7 +434,7 @@ def create_offline_dmg(app: Path, output: Path, builds: Path, *,
     This follows Apple's large-upload exception for non-executable data.
     """
     from webapp.runtime import CinterForgeOfflineCatalog as catalog
-    from host.mac.xcode_signing import installer_signing_identity, login_keychain_environment
+    from host.mac.xcode_signing import installer_signing_identity, run_installer_pkgbuild
     _require_mac()
     _validate_app(app)
     if not output.is_relative_to(builds) or output.suffix.lower() != '.dmg':
@@ -489,7 +489,7 @@ def create_offline_dmg(app: Path, output: Path, builds: Path, *,
         if public:
             command.extend(['--sign', installer_identity, '--timestamp'])
         command.append(str(pkg))
-        subprocess.run(command, check=True, timeout=1800, env=login_keychain_environment())
+        run_installer_pkgbuild(command, timeout=1800)
         (content / 'README.md').write_bytes(INSTALL_README_PATH.read_bytes())
         # Prove the pkgbuild payload and the signed data binding before upload.
         with offline_payload(content, builds, app_name=app.name):

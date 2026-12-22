@@ -6,6 +6,7 @@ foreign-platform build or launch is part of assembly. Receipts are local only.
 from __future__ import annotations
 
 import ast
+import errno
 import hashlib
 import json
 import os
@@ -432,11 +433,31 @@ def plugins_setup_mismatches(report_path):
 
 
 def cleanup_stage_transaction(temporary):
-    """Remove a detached transaction once; preserve and identify failures."""
+    """Remove a detached transaction; only reconcile known archive/Finder debris."""
+    temporary = Path(temporary)
     try:
         shutil.rmtree(temporary)
     except OSError as error:
         error.add_note(f'Development transaction cleanup failed: {temporary}')
+        # Finder/AppleDouble metadata can appear after rmtree enumerates a
+        # directory. Only handle the final transaction-root removal, never a
+        # failed payload deletion or an unexpected surviving file.
+        if (error.errno == errno.ENOTEMPTY and error.filename is not None
+                and Path(error.filename) == temporary and not temporary.is_symlink()
+                and temporary.is_dir()):
+            remaining = sorted(temporary.iterdir())
+            if remaining and all(p.name in ('.DS_Store', '__MACOSX') or p.name.startswith('._')
+                                 for p in remaining):
+                print(f'[DEV] Removing late macOS metadata from detached transaction: {temporary}', flush=True)
+                for member in remaining:
+                    if member.is_dir() and not member.is_symlink():
+                        shutil.rmtree(member)
+                    else:
+                        member.unlink()
+                temporary.rmdir()
+                return
+            error.add_note('Remaining transaction members: ' +
+                           (', '.join(p.name for p in remaining) or '(none observed)'))
         error.add_note('Check for a process writing into the detached stage; no cleanup retry was attempted.')
         raise
 
