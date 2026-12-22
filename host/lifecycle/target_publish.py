@@ -51,7 +51,7 @@ def _installer_members(*, sha256: str, size: int, cabinets: dict | None = None) 
         raise ValueError('Invalid Windows cabinet inventory')
     members = {MSI_NAME: {'sha256': sha256, 'bytes': size}}
     for name, detail in (cabinets or {}).items():
-        if not re.fullmatch(r'payload-[0-9]{3}\.cab', name):
+        if not re.fullmatch(r'cf[0-9]{6}\.cab', name):
             raise ValueError('Unsafe Windows cabinet filename: ' + str(name))
         members[name] = detail
     for detail in members.values():

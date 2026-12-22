@@ -312,6 +312,7 @@ def ensure_macos_tools(builds: Path) -> dict[str, str]:
                 'skopeo': prefix / 'bin/skopeo',
                 'wixl': prefix / 'bin/wixl', 'msiinfo': prefix / 'bin/msiinfo',
                 'msiextract': prefix / 'bin/msiextract',
+                'msibuild': prefix / 'bin/msibuild',
                 'ffmpeg': prefix / 'bin/ffmpeg',
                 'ffprobe': prefix / 'bin/ffprobe',
                 'magick': prefix / 'bin/magick'}
@@ -331,6 +332,12 @@ def ensure_macos_tools(builds: Path) -> dict[str, str]:
     for name, path in expected.items():
         if not path.is_file():
             raise RuntimeError(f'Clean-Mac tool provisioning incomplete: {name} absent at {path}')
+        # msibuild has no successful --version/--help command; its actual
+        # database import is exercised by Test, not Setup.
+        if name == 'msibuild':
+            if not os.access(path, os.X_OK):
+                raise RuntimeError(f'Clean-Mac MSI database tool is not executable: {path}')
+            continue
         # Go and Docker Buildx use the `version` subcommand, not `--version`.
         _run([str(path), 'version' if name in ('go', 'buildx') else
               '-version' if name in ('ffmpeg', 'ffprobe', 'magick') else

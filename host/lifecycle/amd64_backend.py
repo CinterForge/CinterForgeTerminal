@@ -204,6 +204,7 @@ def managed_amd64_backend(builds: Path, *, setup: bool = True):
             print('[TERMINAL AMD64] PASS: one QEMU x86-64 t guest, '
                   'Docker daemon architecture=' + actual, flush=True)
             if setup:
+                vm.recover_failed_msi_job_locked(docker, env)
                 _setup_guest_rsync(builds, vm, sdk, env)
         # Replace every Docker selector as a unit, including a previous c
         # context. dict.update() alone leaves stale keys in os.environ.

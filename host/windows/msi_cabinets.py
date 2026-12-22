@@ -1,8 +1,8 @@
 """Bounded, offline MSZIP cabinet media for the Windows MSI producer.
 
-wixl 0.106 supports explicit Media/File.DiskId and wide File.Sequence, but
-its external-media path discards the generated cabinet stream. Generate
-those streams locally in compiled File.Sequence order, without a new tool.
+wixl 0.106 accepts only File.DiskId=1 and discards external cabinet streams.
+The installer producer imports the complete File and Media tables into its
+small compiled database. Generate the CABs in verified File.Sequence order.
 The MSI retains ownership of every installed file (repair/uninstall included).
 """
 from __future__ import annotations
@@ -24,7 +24,7 @@ FOLDER = struct.Struct('<IHH')
 FILE = struct.Struct('<IIHHHH')
 DATA = struct.Struct('<IHH')
 FILE_ID = re.compile(r'F[0-9a-f]{28}\Z')
-CAB_NAME = re.compile(r'payload-[0-9]{3}\.cab\Z')
+CAB_NAME = re.compile(r'cf[0-9]{6}\.cab\Z')
 
 
 def file_id(name: str) -> str:
@@ -32,7 +32,7 @@ def file_id(name: str) -> str:
 
 
 def cabinet_name(disk: int) -> str:
-    return f'payload-{disk:03d}.cab'
+    return f'cf{disk:06d}.cab'
 
 
 def plan_media(sizes: dict[str, int], *, max_bytes: int = CAB_BYTES,
@@ -80,12 +80,25 @@ def _header(length: int, count: int, start: int, blocks: int) -> bytes:
                         3, 1, 1, count, 0, 0, 0) + FOLDER.pack(start, blocks, 1))
 
 
+def _block_checksum(compressed: bytes, uncompressed_size: int) -> int:
+    """CFDATA parity: little-endian words, big-endian trailing 1–3 bytes.
+
+    Includes the two 16-bit sizes and all compressed bytes (including CK).
+    Even readers which require the optional checksum must accept our media.
+    """
+    end = len(compressed) & ~3
+    value = len(compressed) | (uncompressed_size << 16)
+    for (word,) in struct.iter_unpack('<I', compressed[:end]):
+        value ^= word
+    return value ^ int.from_bytes(compressed[end:], 'big')
+
+
 def write_cabinet(path: Path, files: list[tuple[str, Path, int, str]]) -> dict:
     """Write independent MSZIP blocks; source hashes must match the Build receipt.
 
     The order is supplied by the *compiled* MSI File table, not filesystem order.
-    CAB block checksums are optional (zero); we verify every decompressed file
-    against its original SHA-256 and seal the whole cabinet in the release ZIP.
+    Write real CFDATA checksums for strict CAB readers, and verify every
+    decompressed file against its original SHA-256 before sealing the release.
     """
     if not files or len(files) > CAB_FILES:
         raise RuntimeError('Invalid Windows cabinet file count')
@@ -113,7 +126,8 @@ def write_cabinet(path: Path, files: list[tuple[str, Path, int, str]]) -> dict:
             def emit(raw: bytes) -> None:
                 compressor = zlib.compressobj(level=3, wbits=-15)
                 compressed = b'CK' + compressor.compress(raw) + compressor.flush()
-                out.write(DATA.pack(0, len(compressed), len(raw))); out.write(compressed)
+                out.write(DATA.pack(_block_checksum(compressed, len(raw)), len(compressed), len(raw)))
+                out.write(compressed)
             for ident, source, expected, expected_sha in files:
                 digest = hashlib.sha256(); read = 0
                 with source.open('rb') as stream:
@@ -163,8 +177,10 @@ def verify_cabinet(path: Path, files: list[tuple[str, Path, int, str]]) -> None:
             for i in range(blocks):
                 checksum, compressed, size = DATA.unpack(stream.read(DATA.size))
                 data = stream.read(compressed)
-                if checksum or len(data) != compressed or data[:2] != b'CK':
+                if len(data) != compressed or data[:2] != b'CK':
                     raise RuntimeError('Invalid Windows cabinet MSZIP block')
+                if checksum != _block_checksum(data, size):
+                    raise RuntimeError(f'Windows cabinet CFDATA checksum mismatch: {path.name}, block {i + 1}')
                 decoder = zlib.decompressobj(wbits=-15)
                 raw = decoder.decompress(data[2:]) + decoder.flush()
                 if not decoder.eof or decoder.unused_data or len(raw) != size or size != min(BLOCK, offset - i*BLOCK):

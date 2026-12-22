@@ -15,7 +15,7 @@ can still be downloaded from inside Terminal.
 ## Windows
 
 1. Extract the entire Windows installer ZIP into one folder. Keep all accompanying
-   `payload-*.cab` files beside **CinterForgeTerminal-win.msi**.
+   `cf*.cab` files beside **CinterForgeTerminal-win.msi**.
 2. Run **CinterForgeTerminal-win.msi** from that folder. No network download is required.
 3. Open **CinterForge Terminal** from the Start menu.
 4. You can change or uninstall the app from Windows' Installed Apps settings.

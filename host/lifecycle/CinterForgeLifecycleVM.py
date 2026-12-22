@@ -651,6 +651,85 @@ class CinterForgeLifecycleVM:
             if removed.returncode:
                 raise RuntimeError('Cannot remove owned Docker guest: ' + name)
 
+    def recover_failed_msi_job_locked(self, docker: str, env: dict[str, str]) -> None:
+        """Recover only a proven abandoned MSI job from a completed failed Publish.
+
+        Called by Setup under the t mutation lock, before starting other jobs.
+        A legacy compiler used an anonymous --rm container; its Docker CLI
+        timed out without stopping the container. Require the previous publish
+        failure log, full container ID, exact compiler command/workspace, and
+        the MSI producer lock. Never remove other jobs merely by image or age.
+        """
+        if self.native_owner_active(env):
+            return
+        log = Path(env['CINTERFORGE_ROOT']) / 'Logs/CinterForgeTerminal/Lifecycle/publish-cfterminal-all-beta.log'
+        if log.is_symlink() or not log.is_file():
+            return
+        lines = log.read_text(encoding='utf-8', errors='replace').splitlines()
+        # A finished failed invocation, not an in-progress heartbeat. Only the
+        # actual timeout + final abandoned-container diagnostic authorizes recovery.
+        failure = re.compile(r'^\[CinterForgeTerminal\] FAIL: Cinter publish cfterminal all beta \(exit [1-9][0-9]*,')
+        ends = [i for i, line in enumerate(lines) if failure.match(line)]
+        if not ends:
+            return
+        tail = lines[(ends[-2]+1 if len(ends)>1 else 0):ends[-1]]
+        timeout = '[WINDOWS MSI] FAIL wixl native x64 MSI compiler (1200s elapsed)'
+        timeouts = [i for i, line in enumerate(tail) if line == timeout]
+        if not timeouts:
+            return
+        evidence = re.compile(r'^\[CinterForgeTerminal\] Leaving t running: active containers: ([0-9a-f]{64})\|[^|]+\|cinterforge-terminal-windows-cross:[0-9a-f]+\|[^|]+$')
+        ids = [m.group(1) for line in tail[timeouts[-1]+1:] if (m := evidence.fullmatch(line))]
+        if len(set(ids)) != 1:
+            return
+        container = ids[0]
+        # Do not acquire the producer lock in blocking mode: Publish obtains
+        # it before entering the VM backend, so that would invert lock order.
+        lock = self.builds / 'Intermediates/CinterForgeTerminal/WindowsMSI/Publish/.publish.lock'
+        try:
+            fd = os.open(lock, os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0))
+        except FileNotFoundError:
+            return
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            result = self.docker_call(docker, env, 'container', 'inspect', container, timeout=15)
+            if result.returncode:
+                # Already removed is normal. The regular VM drain still checks
+                # daemon health and refuses to stop an unidentified live job.
+                return
+            try:
+                info, = json.loads(result.stdout)
+                config = info['Config']; cmd = config['Cmd']; mounts = info['Mounts']
+                root = '/builds/Intermediates/CinterForgeTerminal/WindowsMSI/Publish/'
+                work = config['WorkingDir']
+                if not (info['Id'] == container and info['State']['Running'] is True and
+                        re.fullmatch(r'cinterforge-terminal-windows-cross:[0-9a-f]+', config['Image']) and
+                        info['HostConfig']['AutoRemove'] is True and
+                        isinstance(work, str) and re.fullmatch(re.escape(root) + r'Candidate-[A-Za-z0-9_-]+', work) and
+                        isinstance(cmd, list) and len(cmd) >= 6 and cmd[:2] == ['sh', '-c'] and
+                        cmd[3:6] == ['cinterforge-msi', work+'/Installer.wxs', work+'/CinterForgeTerminal-win.msi'] and
+                        'scratch=$(mktemp -d /tmp/cinterforge-msi.XXXXXXXX)' in cmd[2] and
+                        'wixl --arch x64 --output "$scratch/installer.msi" "$input" "$@"' in cmd[2] and
+                        'msiinfo tables "$scratch/installer.msi"' in cmd[2]):
+                    return
+                binds = {m['Destination']: m for m in mounts if m['Type'] == 'bind'}
+                if not (binds['/builds']['Source'] == '/host/mac'+str(self.builds) and
+                        binds['/source']['Source'] == '/host/mac'+str(Path(__file__).resolve().parents[2]) and
+                        binds['/source']['RW'] is False and
+                        binds['/run/cinterforge']['Source'] == '/host/mac'+env['CINTERFORGE_ROOT']):
+                    return
+            except (KeyError, ValueError, TypeError, AttributeError):
+                return
+            self.progress('Recovering abandoned timed-out Windows MSI container: ' + container)
+            removed = self.docker_call(docker, env, 'rm', '-f', container, timeout=30)
+            if removed.returncode:
+                raise RuntimeError('Cannot reclaim failed MSI job '+container+': '+(removed.stderr or removed.stdout).strip())
+            self.progress('PASS recovered abandoned Windows MSI job; other containers untouched')
+        finally:
+            os.close(fd)
+
     def wait_for_idle_docker(self, docker: str, env: dict[str, str]) -> None:
         """Allow completed --rm jobs to drain; never stop an unidentified job.
 
