@@ -93,6 +93,8 @@ class CinterForgeHTTPServer(NumericHTTPServer):
         self.discovery = None
         self.sidecars = None  # Same owner; HTTP viewer ports + browser WS ports.
         self.card_service = None
+        self.account_service = None
+        self.account_service_lock = threading.Lock()
         self.card_service_lock = threading.Lock()
         self.converter_service_lock = threading.Lock()
         self.converter_service = None
@@ -302,6 +304,14 @@ class CinterForgeHTTPServer(NumericHTTPServer):
             self.sidecars = None
             if self.lan:
                 _CinterForgeAuthentication._remove_lan_owner(self)
+        with self.account_service_lock:
+            if self.account_service is not None:
+                try:
+                    self.account_service.stop()
+                except Exception as error:
+                    self.log_event(f'Local account service shutdown failed: {error}')
+                finally:
+                    self.account_service = None
         card_error = None
         with self.card_service_lock:
             if self.card_service is not None:

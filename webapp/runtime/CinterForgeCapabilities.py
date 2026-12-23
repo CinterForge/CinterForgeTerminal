@@ -74,6 +74,7 @@ class DevelopmentEntitlements:
     def __init__(self, enabled: bool):
         self.enabled = enabled
         self._testing = False
+        self._account = False
         self._grants = set()
         self._revision = 0
         self._lock = threading.RLock()
@@ -81,26 +82,27 @@ class DevelopmentEntitlements:
     def snapshot(self):
         with self._lock:
             capabilities = set().union(*(_TEST_PRODUCTS[sku] for sku in self._grants))
-            return {'test_mode': self._testing, 'revision': self._revision,
+            return {'test_mode': self._testing, 'account_mode': self._account, 'revision': self._revision,
                     'granted_skus': sorted(self._grants),
                     'entitlements': sorted(capabilities),
-                    'workspace_access': 'Test' if self._testing else 'Full'}
+                    'workspace_access': 'Account' if self._account else ('Test' if self._testing else 'Full')}
 
     def apply(self, action, skus=()):
         if not self.enabled:
             raise PermissionError('Entitlement tests require local development mode')
-        if action not in ('reset', 'full', 'grant', 'revoke', 'checkout'):
+        if action not in ('reset', 'full', 'account', 'grant', 'revoke', 'checkout'):
             raise ValueError('Unknown entitlement test operation')
         if not isinstance(skus, (list, tuple)) or any(
                 not isinstance(sku, str) or sku not in _TEST_PRODUCTS for sku in skus):
             raise ValueError('Unknown or unsupported test SKU')
-        if ((action in ('reset', 'full') and skus) or
+        if ((action in ('reset', 'full', 'account') and skus) or
                 (action in ('grant', 'revoke') and len(skus) != 1) or
                 (action == 'checkout' and not skus)):
             raise ValueError('Invalid test SKU count')
         with self._lock:
-            if action in ('reset', 'full'):
+            if action in ('reset', 'full', 'account'):
                 self._testing = action == 'reset'
+                self._account = action == 'account'
                 self._grants.clear()
             else:
                 if not self._testing:
@@ -114,13 +116,21 @@ class DevelopmentEntitlements:
 
     def permits(self, *capabilities):
         with self._lock:
-            return not self._testing or bool(set(capabilities).intersection(self.snapshot()['entitlements']))
+            return not self._account and (not self._testing or bool(set(capabilities).intersection(self.snapshot()['entitlements'])))
 
 
 def test_entitlement_required(handler, *capabilities):
     """Gate selected native paid routes only in isolated entitlement tests."""
     state = getattr(handler.server, 'development_entitlements', None)
-    if state is None or state.permits(*capabilities):
+    if state is None:
+        return False
+    if state.snapshot().get('account_mode'):
+        from runtime.CinterForgeAccountTransport import account_rights
+        if set(capabilities).intersection(account_rights(handler)):
+            return False
+        handler._json(403, {'error': 'Account entitlement required: ' + ' or '.join(capabilities)})
+        return True
+    if state.permits(*capabilities):
         return False
     handler._json(403, {'error': 'Test entitlement required: ' + ' or '.join(capabilities)})
     return True

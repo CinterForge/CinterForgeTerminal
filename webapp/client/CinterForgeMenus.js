@@ -51,10 +51,15 @@ CinterForgeState.requestCodeServiceMenus = function requestCodeServiceMenus() {
   // Original source lines 2339–2351
 // Use the same projected entitlement state as the workspace switcher.
 // These checks are presentation only; the server still authorizes commands.
-CinterForgeState.codeEntitlementAllowed = () => !window.Cinter?.gDesktopEntitlementTest ||
-    window.Cinter.gDesktopEntitlements?.has('code') === true;
+CinterForgeState.codeEntitlementAllowed = () => {
+    const c = window.Cinter;
+    if (!c) return false;
+    if (c.gDesktopAccountPolicy || (c.IsHostedBrowser?.() && !c.gWebFullAccess))
+        return c.Accounts?.state?.status === 'authenticated' && c.Accounts.state.account?.entitlements?.includes('code') === true;
+    return !c.gDesktopEntitlementTest || c.gDesktopEntitlements?.has('code') === true;
+};
 CinterForgeState.terminalActionEnabled = function terminalActionEnabled(kind) {
-    if (CinterForgeState.browserOnly) return ['code','native','mac'].includes(kind);
+    if (CinterForgeState.browserOnly) return kind === 'code' ? CinterForgeState.codeEntitlementAllowed() : ['native','mac'].includes(kind);
     if (kind === 'mac') return CinterForgeState.platform === 'mac';
     // Code-OSS is a staged native web application, not a guest terminal.
     if (kind === 'code') return CinterForgeState.codeEntitlementAllowed();

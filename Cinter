@@ -405,6 +405,9 @@ def main(argv: list[str]) -> int:
     its application/channel rather than inferring targets or publishing in
     response to a general Setup/Build/Stage action.
     """
+    if argv[:2] == ['run', 'local']:
+        from host.lifecycle.development import command
+        return command(REPO, BUILDS, argv)
     if argv in (['pull'], ['pull', 'dev'], ['content'], ['content', 'dev'],
                 ['build', 'dev'], ['run', 'dev'], ['debug', 'dev'], ['all', 'dev'], ['all']):
         from host.lifecycle.development import command
@@ -1142,6 +1145,7 @@ def main(argv: list[str]) -> int:
         return 0
     raise ValueError('Usage: ./Cinter build|run|debug|all dev\n'
                      '       ./Cinter debug dev # Build/Stage, local Full developer server and browser\n'
+                     '       ./Cinter run local # shared WebApp owner\n'
                      '       ./Cinter pull|content [dev] # local repository/content refresh\n'
                      '       ./Cinter host <legacy-host-action> [options]\n'
                      '       ./Cinter all devtools [publish <channel>] # independent SDK product\n'

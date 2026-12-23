@@ -819,7 +819,7 @@ def execute(args: list[str]) -> int:
     if args == ['help', 'entitlements']:
         args = ['entitlements', 'help']
     if args and args[0] == 'entitlements':
-        usage = 'entitlements list | reset | grant <sku> | revoke <sku> | full'
+        usage = 'entitlements list | account | reset | grant <sku> | revoke <sku> | full'
         if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'developer':
             print('Entitlement testing is available only in local development.', file=sys.stderr)
             return 2
@@ -829,7 +829,7 @@ def execute(args: list[str]) -> int:
         action = args[1]
         if action == 'list' and len(args) == 2:
             result = _api('/api/dev/entitlements')
-        elif ((action in ('reset', 'full') and len(args) == 2) or
+        elif ((action in ('reset', 'full', 'account') and len(args) == 2) or
               (action in ('grant', 'revoke') and len(args) == 3)):
             result = _api('/api/dev/entitlements', body={'action': action, 'skus': args[2:]})
         else:

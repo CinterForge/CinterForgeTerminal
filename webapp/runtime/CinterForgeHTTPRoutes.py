@@ -290,6 +290,9 @@ class CinterForgeHTTPRoutes:
             else:
                 self._json(401, {'error': 'LAN login required'})
             return
+        from runtime.CinterForgeAccountTransport import serve_account
+        if serve_account(self, 'GET'):
+            return
         if path == '/api/dev/entitlements':
             self._entitlement_test('GET')
             return
@@ -1034,6 +1037,9 @@ class CinterForgeHTTPRoutes:
             return
         if getattr(self.server, 'browser_debug', False) and not self._lan_logged_in():
             self._json(403, {'error': 'Development browser authentication required'})
+            return
+        from runtime.CinterForgeAccountTransport import serve_account
+        if serve_account(self, 'POST'):
             return
         if route == '/api/dev/entitlements':
             self._entitlement_test('POST')
