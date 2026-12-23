@@ -233,7 +233,7 @@ async function activateCoordinator(context) {
     const isStoryOverlay=(path,root)=>path.startsWith(root)&&/^(?:Data|Source(?:\/Story)?)\/(people|characters|places|rooms|things|objects|map|layout|walkthrough|world)\.json$/i.test(path.slice(root.length));
     const spreadsheetMime = mime => ['text/csv','text/tab-separated-values'].includes(mime);
     async function previewRead(uri) {
-        if(uri.scheme!=='cinterforge' || !CinterForgeCode.terminalHostEnabled) return vscode.workspace.fs.readFile(uri);
+        if(uri.scheme!=='cinterforge' || !(CinterForgeCode.terminalHostEnabled||CinterForgeCode.browserProjectEnabled)) return vscode.workspace.fs.readFile(uri);
         let offset=0, size=null, chunks=[];
         do {
             const result=await request('/code/command',{operation:'preview-read',path:uri.path,offset});
@@ -326,7 +326,7 @@ async function activateCoordinator(context) {
                 if(doc.languageId!=='markdown')await vscode.languages.setTextDocumentLanguage(doc,'markdown');
                 message.markdown=await vscode.commands.executeCommand('markdown.api.render',doc.getText());
                 if(typeof message.markdown!=='string'||(!message.markdown.trim()&&doc.getText().trim()))throw new Error('Built-in Markdown renderer returned no content');
-            }else if(message.mime==='text/html'&&current.uri.scheme==='cinterforge'&&CinterForgeCode.terminalHostEnabled){
+            }else if(message.mime==='text/html'&&current.uri.scheme==='cinterforge'&&(CinterForgeCode.terminalHostEnabled||CinterForgeCode.browserProjectEnabled)){
                 const result=await request('/code/command',{operation:'html-preview-open',path:current.uri.path,session:current.htmlSession});
                 current.htmlSession=result.session;message.previewUrl=result.url;
                 const stylePath=uiStylePath(current.uri.path);
@@ -369,7 +369,7 @@ async function activateCoordinator(context) {
                 vscode.window.activeTextEditor?.document.uri || vscode.window.tabGroups?.activeTabGroup?.activeTab?.input?.uri;
             if(!uri)throw new Error('Select a file to preview');
             if (isLayout(uri)) { await openLayoutPreview(uri);return; }
-            if(CinterForgeCode.terminalHostEnabled&&await CinterForgeCode.openStoryJSONPreview(uri,openStorySite,openStoryPath,focus,activeGroup))return true;
+            if((CinterForgeCode.terminalHostEnabled||CinterForgeCode.browserProjectEnabled)&&await CinterForgeCode.openStoryJSONPreview(uri,openStorySite,openStoryPath,focus,activeGroup))return true;
             if(!isZoomify(uri.path)&&!/\.(gltf|glb|svg|png|jpg|jpeg|webp|gif|html?|schem|ogg|mp3|pdf|csv|tsv|tab|json|ni|rive|docx|md|markdown)$/i.test(uri.path))throw new Error('Unsupported preview format');
             await vscode.commands.executeCommand('cinterforge.layoutPreview.open',uri.toString(),focus===true,activeGroup===true);
             return await loadFilePreview(uri);
@@ -1240,6 +1240,10 @@ async function activateCoordinator(context) {
         terminalHost?.platform === 'win' ? 'Windows' : 'Linux';
 
     const openNativeTerminal = (backend = 'native', label = null) => {
+        if (CinterForgeCode.browserProjectEnabled) {
+            if (backend === 'native') return openZMachineInterpreter();
+            vscode.window.showInformationMessage('This terminal requires installed CinterForge Terminal.'); return;
+        }
         // Guest readiness controls menu availability, not the actual attach.
         // The host owns the live PTY and returns its actual error on failure.
         // The menu, command channel and startup all use this one creation path.
@@ -1316,6 +1320,10 @@ async function activateCoordinator(context) {
             guestReady.has('linux'));
         await vscode.commands.executeCommand('setContext', 'cinterforge.windowsReady',
             guestReady.has('win'));
+    }
+    if (CinterForgeCode.browserProjectEnabled) {
+        CinterForgeCode.registerStoryWorkspace(context,openPreview,openStorySite,openStoryPath);
+        await vscode.commands.executeCommand('setContext','cinterforge.canBuildStory',false);
     }
     for (const [id, platform, label] of [
         ['cinterforge.newMacTerminal', 'mac', 'Mac'],
@@ -1494,7 +1502,9 @@ async function activateCoordinator(context) {
         await loadFilePreview(uri);
     }
 
+    context.subscriptions.push(vscode.commands.registerCommand('cinterforge.playPublishedStory',()=>openCurrentPlay()));
     const buildStory = async (debug = false) => {
+        if (CinterForgeCode.browserProjectEnabled) { vscode.window.showInformationMessage('Build requires installed Terminal. Use Play for the published game.'); return; }
         if (terminalHostError) throw terminalHostError;
         if (terminalHost) {
             buildOutput.clear();
@@ -2011,7 +2021,7 @@ async function activateCoordinator(context) {
                 try {
                     // Terminal owns the project library. Its existing action
                     // creates the complete project and selects the new workspace.
-                    if(CinterForgeCode.terminalHostEnabled){
+                    if(CinterForgeCode.terminalHostEnabled||CinterForgeCode.browserProjectEnabled){
                         if(!await vscode.workspace.saveAll(false))return;
                         const created=await request('/code/command',{operation:'application-command',args:['story','new',trimmedName]});
                         vscode.window.showInformationMessage(`Created ${created.current?.name||trimmedName}`);
@@ -2080,7 +2090,7 @@ async function activateCoordinator(context) {
                 });
             }
 
-            if (terminalHost && type==='menu-action' && event.data.action==='play') {
+            if ((terminalHost||CinterForgeCode.browserProjectEnabled) && type==='menu-action' && event.data.action==='play') {
                 void openCurrentPlay().catch(error=>vscode.window.showErrorMessage('Play: '+String(error.message||error)));
             }
 
@@ -2306,7 +2316,7 @@ async function activateCoordinator(context) {
                 }
             }
 
-            const candidates = [
+            const candidates = CinterForgeCode.browserProjectEnabled ? ((await request('/code/command',{operation:'story-workspace'})).sources || []) : [
                 '/Project/Source/story.ni',
                 '/Project/Source/Source/story.ni'
             ];
@@ -2344,7 +2354,7 @@ async function activateCoordinator(context) {
             if (!storyUri) {
                 storyUri =
                     await findStorySourceInWorkspace(
-                        '/Project/Source'
+                        CinterForgeCode.browserProjectEnabled ? '/Source' : '/Project/Source'
                     );
             }
 
@@ -2479,7 +2489,7 @@ async function activateCoordinator(context) {
                 openZMachineInterpreter();
             }
 
-            if (globalThis.location?.protocol !== 'file:') {
+            if (!CinterForgeCode.browserProjectEnabled && globalThis.location?.protocol !== 'file:') {
                 const hasNativeTerminal =
                     (vscode.window.terminals || []).some(
                         (terminal) => /^Terminal \d+$/.test(terminal.name)

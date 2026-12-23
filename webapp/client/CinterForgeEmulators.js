@@ -91,7 +91,7 @@
     ocrWorkerPromise = (async () => {
       if (typeof window.Tesseract?.createWorker !== 'function')
         throw new Error('Bundled /ocr/tesseract.min.js unavailable (OCR required)');
-      const root = new URL('/ocr/', window.location.href);
+      const root = new URL(CinterForgeState.ownerURL('ocr/'));
       const worker = await window.Tesseract.createWorker('eng', 1, {
         workerPath: new URL('worker.min.js', root).href,
         workerBlobURL: false, // Load the bundled same-origin worker directly; CSP disallows Blob workers.
@@ -923,6 +923,24 @@
       CinterForgeState.codeFrame.hidden = true;
       CinterForgeState.frame.hidden = CinterForgeState.museumKind(profile) !== 'joshua';
       delete CinterForgeState.frame.dataset.launcher;
+    }
+    if (CinterForgeState.browserOnly && ['joshua','published-game'].includes(CinterForgeState.museumKind(profile))) {
+      if (!tab || tab.closed) return;
+      CinterForgeState.frame.hidden = true;
+      let frame = CinterForgeState.emulatorFrames.get(tab.key);
+      if (!frame) {
+        frame = document.createElement('iframe');
+        frame.className = 'infinitemac-session-frame';
+        frame.title = profile.name;
+        frame.referrerPolicy = 'no-referrer';
+        frame.src = profile.kind === 'joshua' ? CinterForgeState.ownerURL('joshua/index.html') : profile.url;
+        // Published game documents never receive the native host bridge.
+        frame.setAttribute('sandbox','allow-scripts allow-forms allow-pointer-lock allow-downloads' + (profile.kind === 'joshua' || new URL(frame.src).origin !== location.origin ? ' allow-same-origin' : ''));
+        CinterForgeState.computerView.append(frame);
+        CinterForgeState.emulatorFrames.set(tab.key, frame);
+      }
+      frame.hidden = false;
+      return;
     }
     if (CinterForgeState.museumKind(profile) === 'joshua') {
       // The actual standalone WarGames application, loaded from the staged

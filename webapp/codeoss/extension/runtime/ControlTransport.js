@@ -289,6 +289,7 @@
                 });
                 if (response.ok) {
                     const payload = await response.json();
+                    if (payload?.kind === 'published-project') { C.browserProjectEnabled = true; return null; }
                     if (payload?.kind === 'terminal') {
                         C.terminalHostEnabled = true;
                         return payload;
@@ -302,6 +303,7 @@
         }
         try {
             const payload = await terminalParentRequest('host-probe', '', {}, 'GET', 1500);
+            if (payload?.kind === 'published-project') { C.browserProjectEnabled = true; terminalViaParent = true; return null; }
             if (payload?.kind === 'terminal') {
                 C.terminalHostEnabled = true;
                 terminalViaParent = true;

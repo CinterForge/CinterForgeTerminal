@@ -196,7 +196,7 @@ CinterForgeState.restoreConnectedGuestTabs = async function restoreConnectedGues
 CinterForgeState.guestStatusPolling = false;
 
   // Original source lines 3026–3034
-setInterval(async () => {
+if (!CinterForgeState.browserOnly) setInterval(async () => {
     if (CinterForgeState.platform !== 'mac' || !CinterForgeState.devtoolsInstalled || CinterForgeState.guestStatusPolling) return;
     CinterForgeState.guestStatusPolling = true;
     try { CinterForgeState.updateGuestCapabilities(await CinterForgeState.api('/api/lifecycle/guest-status')); }

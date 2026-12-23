@@ -866,3 +866,10 @@ html[data-cinter-global-menu] #HTMLTargetFrame {
    top: calc(4rem + var(--cinter-browser-menu-offset));
    height: calc(100dvh - 6rem - var(--cinter-browser-menu-offset));
 }
+
+/* Browser game commands use the existing owner terminal screen and session tabs. */
+html[data-cinter-terminal-mode="games"] #terminal-mode-title { display: flex; align-items: center; gap: .6rem; padding: .3rem .6rem; }
+html[data-cinter-terminal-mode="games"] #code-menu-zone:empty { display: none; }
+html[data-cinter-terminal-mode="games"] #terminal-input[hidden] { display: none; }
+html[data-cinter-terminal-mode="games"] #computer-view > iframe { display: block; }
+html[data-cinter-terminal-mode="games"] #computer-view > iframe[hidden] { display: none; }

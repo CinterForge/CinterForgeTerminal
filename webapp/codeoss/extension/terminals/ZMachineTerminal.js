@@ -66,6 +66,7 @@
         }
 
         open() {
+            if (C.browserProjectEnabled) { this.writeEmitter.fire('Published project — play opens the built game; site opens the built website.\r\n> '); return; }
             // Inside the Terminal-hosted workbench, the original interpreter is
             // owned by CinterForgeTerminal.js. Its actual output/input is bridged here;
             // do not call IFPlayer-only /host/player-session endpoints.
@@ -295,6 +296,14 @@
 
             this.writeEmitter.fire('\r\n');
 
+            if (C.browserProjectEnabled) {
+                try {
+                    if (command === 'play') await vscode.commands.executeCommand('cinterforge.playPublishedStory');
+                    else if (command === 'site') await vscode.commands.executeCommand('cinterforge.previewFile',vscode.Uri.from({scheme:'cinterforge',path:'/Site/index.html'}),true,true);
+                    else if (command) this.writeEmitter.fire('Commands: play, site. Native shell/build requires Terminal.\r\n');
+                } catch (error) { this.writeEmitter.fire('ERROR: '+error.message+'\r\n'); }
+                this.writeEmitter.fire('> '); return;
+            }
             if (command) {
                 this.submittedCommands.push(
                     command

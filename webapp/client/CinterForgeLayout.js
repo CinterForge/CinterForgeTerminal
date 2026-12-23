@@ -12,7 +12,7 @@
   const CinterForgeState = window.CinterForgeClientState || (window.CinterForgeClientState = Object.create(null));
 
   // Original source lines 2587–2587
-CinterForgeState.layoutKey = 'cinterterminal.window-layout.v1';
+CinterForgeState.layoutKey = CinterForgeState.browserOnly ? 'cinterterminal.browser-layout.v1' : 'cinterterminal.window-layout.v1';
 
   // Original source lines 2588–2607
 CinterForgeState.saveTerminalLayout = function saveTerminalLayout(force = false) {
@@ -55,6 +55,7 @@ CinterForgeState.minecraftMenuState = null;
 
   // Original source lines 2620–2633
 CinterForgeState.updateMinecraftMenu = async () => {
+    if (CinterForgeState.browserOnly) return;
     let enabled = false;
     try {
       const state = await CinterForgeState.api('/api/bedrock/status');

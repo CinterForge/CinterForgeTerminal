@@ -182,7 +182,7 @@ if (CinterForgeState.codeCommands) CinterForgeState.codeCommands.onmessage = asy
   };
 
   // Original source lines 379–379
-CinterForgeState.codeAssetRoot = '/codeoss/current-v6';
+CinterForgeState.codeAssetRoot = CinterForgeState.browserOnly ? '/codeoss' : '/codeoss/current-v6';
 CinterForgeState.codeUrl = CinterForgeState.codeAssetRoot + '/out/vs/code/browser/workbench/workbench.html';
 
   // Original source lines 380–380

@@ -493,7 +493,7 @@ method: 'POST', headers: {
   }
 
   let pollingDisplay = false;
-  setInterval(async () => {
+  if (!CinterForgeState.browserOnly) setInterval(async () => {
     // Native bridge is present in the installed WebView, not a LAN browser.
     // Do not gate on visibility: the host can be playing in Minecraft.
     if (window.top !== window || typeof window.cinterNative !== 'function' || pollingDisplay) return;

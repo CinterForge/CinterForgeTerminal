@@ -11,6 +11,74 @@
   'use strict';
   const CinterForgeState = window.CinterForgeClientState || (window.CinterForgeClientState = Object.create(null));
 
+  CinterForgeState.launch68KGame = async command => {
+    let requestedOS = null;
+    try {
+      const game = CinterForgeState.macCatalog.get(command);
+      if (!game || !/^[a-z0-9]{1,64}$/.test(game.guest_command || ''))
+        throw new Error('Missing 68K game command for ' + command);
+      const os = game.guest_os === '7.1' ? 'System 7.1' :
+        game.guest_os === '7.6' ? 'Mac OS 7.6' : null;
+      const emulator = CinterForgeState.profiles.find(profile => profile.id === game.emulator_profile);
+      if (!os || emulator?.disk !== os || emulator.kind !== 'emulator' || emulator.lagomorph)
+        throw new Error('Unsupported 68K game emulator for ' + game.title);
+      // Queue before opening a cold emulator: this suppresses the host's
+      // normal startup greeting while Finder and Terminal are recognized by OCR.
+      // Commands are delivered through Infinite Mac's keyboard API, not
+      // through the host or guest clipboard.
+      requestedOS = os;
+      CinterForgeState.queue68KGame({os, command: game.guest_command,
+        title: game.title});
+      CinterForgeState.notice('Launching ' + game.title + '. This may take a second...');
+      const opened = await CinterForgeState.openSession(emulator.id);
+      // openSession returns an existing singleton tab, but returns undefined
+      // on its first (new) emulator open. Resolve the actual new tab by OS.
+      const tab = opened || CinterForgeState.tabs.find(item => !item.closed &&
+        item.kind === 'emulator' && CinterForgeState.profiles.some(profile =>
+          profile.id === item.profileId && profile.disk === os && !profile.lagomorph));
+      if (!tab || tab.closed) throw new Error('Could not open the ' + os + ' emulator');
+      CinterForgeState.resume68KGame(tab);
+    } catch (error) {
+      if (requestedOS) CinterForgeState.cancel68KGame(requestedOS);
+      throw error;
+    }
+  };
+
+  // Browser sessions use the same existing input renderer, tabs and launch owners.
+  CinterForgeState.browserCommandInput = (tab, data) => {
+    for (const char of String(data)) {
+      if (char === '\n' && tab.browserPendingCR) { tab.browserPendingCR=false; continue; }
+      tab.browserPendingCR=char === '\r';
+      if (char === '\r' || char === '\n') {
+        const command = tab.browserDraft.trim().toLowerCase();
+        tab.browserDraft = '';
+        tab.display.push('\r\n');
+        const run = async () => {
+          const games = CinterForgeState.profiles.filter(p => p.kind === 'published-game' || p.kind === 'joshua');
+          const write = value => { if (!tab.closed) tab.display.push(value + '\r\n'); };
+          if (command === 'help') write('games · play <game> · clear · help');
+          else if (command === 'clear') tab.display.reset();
+          else if (command === 'games' || command === 'play') {
+            write(games.map(p => `${p.command || p.id} — ${p.name}`).concat(Array.from(CinterForgeState.macCatalog.values(), g => `${g.command} — ${g.title}`)).join('\r\n'));
+          } else if (command) {
+            const name = command.replace(/^play\s+/, '');
+            const game = games.find(p => [p.command,p.id,p.name].some(v => String(v || '').toLowerCase() === name));
+            const mac = Array.from(CinterForgeState.macCatalog.values()).find(g => g.command === name || g.title.toLowerCase() === name);
+            if (game) await CinterForgeState.openSession(game.id);
+            else if (mac) await CinterForgeState.launch68KGame(mac.command);
+            else write('Unknown game or unavailable browser command. Type games or help.');
+          }
+        };
+        tab.browserCommands = (tab.browserCommands || Promise.resolve()).then(run).catch(error => tab.display.push(error.message+'\r\n')).then(() => {if (!tab.closed) tab.display.push('> ');});
+      } else if (char === '\x7f' || char === '\b') {
+        if (tab.browserDraft.length) { tab.browserDraft = tab.browserDraft.slice(0,-1); tab.display.push('\b \b'); }
+      } else if (char >= ' ' && char !== '\x7f' && tab.browserDraft.length < 2048) {
+        tab.browserDraft += char; tab.display.push(char);
+      }
+    }
+  };
+  if (CinterForgeState.browserOnly) return; // host command polling is native only
+
   // Original source lines 3042–3042
 CinterForgeState.pollingIF = false;
 
@@ -56,30 +124,7 @@ setInterval(async () => {
     try {
       const result = await CinterForgeState.api('/api/macgames/next');
       if (!result.game) return;
-      const game = CinterForgeState.macCatalog.get(result.game);
-      if (!game || !/^[a-z0-9]{1,64}$/.test(game.guest_command || ''))
-        throw new Error('Missing 68K game command for ' + result.game);
-      const os = game.guest_os === '7.1' ? 'System 7.1' :
-        game.guest_os === '7.6' ? 'Mac OS 7.6' : null;
-      const emulator = CinterForgeState.profiles.find(profile => profile.id === game.emulator_profile);
-      if (!os || emulator?.disk !== os || emulator.kind !== 'emulator' || emulator.lagomorph)
-        throw new Error('Unsupported 68K game emulator for ' + game.title);
-      // Queue before opening a cold emulator: this suppresses the host's
-      // normal startup greeting while Finder and Terminal are recognized by OCR.
-      // Commands are delivered through Infinite Mac's keyboard API, not
-      // through the host or guest clipboard.
-      requestedOS = os;
-      CinterForgeState.queue68KGame({os, command: game.guest_command,
-        title: game.title});
-      CinterForgeState.notice('Launching ' + game.title + '. This may take a second...');
-      const opened = await CinterForgeState.openSession(emulator.id);
-      // openSession returns an existing singleton tab, but returns undefined
-      // on its first (new) emulator open. Resolve the actual new tab by OS.
-      const tab = opened || CinterForgeState.tabs.find(item => !item.closed &&
-        item.kind === 'emulator' && CinterForgeState.profiles.some(profile =>
-          profile.id === item.profileId && profile.disk === os && !profile.lagomorph));
-      if (!tab || tab.closed) throw new Error('Could not open the ' + os + ' emulator');
-      CinterForgeState.resume68KGame(tab);
+      await CinterForgeState.launch68KGame(result.game);
     } catch (error) {
       if (requestedOS) CinterForgeState.cancel68KGame(requestedOS);
       CinterForgeState.notice('Mac game: ' + error.message);

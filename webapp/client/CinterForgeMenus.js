@@ -54,6 +54,7 @@ CinterForgeState.requestCodeServiceMenus = function requestCodeServiceMenus() {
 CinterForgeState.codeEntitlementAllowed = () => !window.Cinter?.gDesktopEntitlementTest ||
     window.Cinter.gDesktopEntitlements?.has('code') === true;
 CinterForgeState.terminalActionEnabled = function terminalActionEnabled(kind) {
+    if (CinterForgeState.browserOnly) return ['code','native','mac'].includes(kind);
     if (kind === 'mac') return CinterForgeState.platform === 'mac';
     // Code-OSS is a staged native web application, not a guest terminal.
     if (kind === 'code') return CinterForgeState.codeEntitlementAllowed();
@@ -100,6 +101,7 @@ CinterForgeState.codeMenuSnapshot = function codeMenuSnapshot(name) {
     function clone(item) {
       if (item.separator) return {separator: true};
       const result = {...item};
+      if (CinterForgeState.browserOnly && /^(app:|command:|discord:|lan:)/.test(String(item.action))) result.enabled = false;
       if (String(item.action).startsWith('terminal:')) {
         const kind = item.action.slice(9);
         result.enabled = CinterForgeState.terminalActionEnabled(kind) || CinterForgeState.devToolsRequestable(kind);
@@ -119,6 +121,7 @@ CinterForgeState.codeMenuSnapshot = function codeMenuSnapshot(name) {
         result.enabled = false;
       if (name === 'Story' && CinterForgeState.storyState.folders_ready && ['command:story new','command:story open'].includes(item.action))
         result.enabled = true;
+      if (CinterForgeState.browserOnly && /^(app:|command:|discord:|lan:)/.test(String(item.action))) result.enabled = false;
       if (!CinterForgeState.codeEntitlementAllowed() &&
           (name === 'Story' || String(item.action).startsWith('code:'))) result.enabled = false;
       return result;
@@ -140,7 +143,7 @@ CinterForgeState.setMachineMenuGroups = groups => {
 CinterForgeState.initializeMachineMenus = (data, byId) => {
       // Build the existing museum categories into the shared Machines menu.
       const menuLists = {
-        terminal: [{title:'Server · Live log',action:'terminal:server',enabled:true}],
+        terminal: [{title:'Server · Live log',action:'terminal:server',enabled:!CinterForgeState.browserOnly}],
         macintosh: [], beos: [], nextstep: []
       };
       /**
@@ -159,7 +162,8 @@ CinterForgeState.initializeMachineMenus = (data, byId) => {
         ...(data.profiles || []),
         ...(data.museum || []).map(item => byId.get(item.id)),
         ...(data.emulators || []),
-        data.codeoss
+        data.codeoss,
+        ...(CinterForgeState.browserOnly ? CinterForgeState.profiles.filter(p => p.kind === 'published-game' || p.kind === 'joshua') : [])
       ].filter(Boolean);
       available.sort((a, b) => (a.year || 0) - (b.year || 0) || a.name.localeCompare(b.name));
       for (const profile of available) {
@@ -452,6 +456,7 @@ CinterForgeState.publishStoryBuildCapability = canBuild => {
     CinterForgeState.codeFrame?.contentWindow?.postMessage({type:'cinterforge-story-build-capability',canBuild},window.location.origin);
   };
 CinterForgeState.refreshStoryMenu = async () => {
+    if (CinterForgeState.browserOnly) { CinterForgeState.publishStoryBuildCapability(false); return; }
     if (!CinterForgeState.codeEntitlementAllowed()) {
       CinterForgeState.refreshCodeMenu('Story');
       CinterForgeState.publishStoryBuildCapability(false);
@@ -484,6 +489,7 @@ CinterForgeState.chooseStoryFolder = async group => {
     return true;
   };
 CinterForgeState.ensureStoryFolders = async (interactive = true) => {
+    if (CinterForgeState.browserOnly) return true;
     if (!interactive) {
       try {
         const state=await CinterForgeState.api('/code/command',{operation:'story-state'});
@@ -573,7 +579,7 @@ CinterForgeState.dispatchApplicationCommand = async command => {
     } catch (error) { CinterForgeState.applicationDialog(command,error.message); }
   };
 CinterForgeState.initializeApplicationMenus = async () => {
-    const response=await fetch('/data/application_menus.json',{cache:'no-store'});
+    const response=await fetch(CinterForgeState.ownerURL('data/application_menus.json'),{cache:'no-store'});
     if (!response.ok) throw new Error('Application menu catalog unavailable');
     const groups=await response.json();
     if (!CinterForgeState.codeMenuZone) throw new Error('Application menu mount missing');

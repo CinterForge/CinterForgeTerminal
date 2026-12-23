@@ -68,6 +68,10 @@ CinterForgeState.closeTerminalSocket = function closeTerminalSocket(tab) {
   // normal live PTY input, output and window resize commands.
   CinterForgeState.terminalSocketCommand = function terminalSocketCommand(tab, command) {
     if (!tab?.session?.id) return false;
+    if (CinterForgeState.browserOnly) {
+      if (command.type === 'input') CinterForgeState.browserCommandInput(tab, command.data);
+      return true;
+    }
     if (tab.sessionSocketReady && tab.sessionSocket?.readyState === WebSocket.OPEN) {
       tab.sessionSocket.send(JSON.stringify(command));
     } else {
@@ -83,7 +87,7 @@ CinterForgeState.closeTerminalSocket = function closeTerminalSocket(tab) {
 
   CinterForgeState.pollTab = function pollTab(tab) {
     const id = tab.session?.id;
-    if (!id || tab.closed) return;
+    if (!id || tab.closed || CinterForgeState.browserOnly) return;
     if (tab.sessionSocket) CinterForgeState.closeTerminalSocket(tab);
     const socket = new WebSocket(`ws://${location.hostname}:20303/session`);
     tab.sessionSocket = socket;
@@ -139,6 +143,7 @@ CinterForgeState.closeTerminalSocket = function closeTerminalSocket(tab) {
 
   // Original source lines 1832–1952
 CinterForgeState.openSession = async function openSession(profileId, backend = 'native') {
+    if (CinterForgeState.browserOnly && backend !== 'native') throw new Error('Native sessions require installed Terminal');
     if (profileId === 'codeoss' && window.CinterForgeDesktop && !window.CinterForgeDesktop.entitled('Code')) {
       throw new Error('Code entitlement required');
     }
@@ -156,12 +161,12 @@ CinterForgeState.openSession = async function openSession(profileId, backend = '
     // preserve direct macGame sessions until the host Game Cards replace them.
     const requestedProfile = CinterForgeState.profiles.find(p => p.id === profileId);
     const requestedKind = CinterForgeState.museumKind(requestedProfile);
-    if (profileId === 'codeoss' || requestedKind === 'emulator' || requestedKind === 'joshua') {
+    if (profileId === 'codeoss' || requestedKind === 'emulator' || requestedKind === 'joshua' || requestedKind === 'published-game') {
       const emulatorKey = profile => profile?.macGame || profile?.lagomorph
         ? profile.id : `${profile?.os || 'macos'}:${profile?.disk || profile?.id}`;
       const current = CinterForgeState.tabs.find(tab => {
         if (tab.closed || tab.backend !== backend) return false;
-        if (profileId === 'codeoss' || requestedKind === 'joshua')
+        if (profileId === 'codeoss' || requestedKind === 'joshua' || requestedKind === 'published-game')
           return tab.profileId === profileId;
         if (tab.kind !== 'emulator') return false;
         const previous = CinterForgeState.profiles.find(p => p.id === tab.profileId);
@@ -254,6 +259,16 @@ CinterForgeState.openSession = async function openSession(profileId, backend = '
       }
       CinterForgeState.showTerminal();
       CinterForgeState.applyProfile(profile);
+      if (CinterForgeState.browserOnly) {
+        tab.session = {id:'browser-'+tab.key, platform:'web', shell:'CinterForge'};
+        tab.browserDraft = '';
+        CinterForgeState.session = tab.session;
+        CinterForgeState.$('terminal-shell').textContent = 'CinterForge';
+        CinterForgeState.notice('Ready · type help for CinterForgeTerminal commands');
+        tab.display.push('Welcome to CinterForge.\r\nSHALL WE PLAY A GAME?\r\n\r\n> ');
+        CinterForgeState.focusTerminal();
+        return tab;
+      }
       CinterForgeState.notice('Connecting to ' + profile.name + ' session…');
       const size = CinterForgeState.terminalSize();
       tab.display.setSize(size);
@@ -335,6 +350,7 @@ CinterForgeState.reconnectTab = async function reconnectTab() {
       return;
     }
     const tab = CinterForgeState.activeTab;
+    if (CinterForgeState.browserOnly && tab.kind === 'terminal') { CinterForgeState.focusTerminal(); return; }
     if (tab.kind === 'server') {
       tab.pollGeneration++;
       tab.cursor = 0;

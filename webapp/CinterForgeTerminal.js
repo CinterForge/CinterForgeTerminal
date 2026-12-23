@@ -56,23 +56,43 @@
   // Original source lines 3141–3275
   (async () => {
     try {
-      const status = await CinterForgeState.api('/api/status');
-      CinterForgeState.platform = status.platform;
-      CinterForgeState.updateGuestCapabilities(status);
+      const browser = CinterForgeState.browserOnly;
+      if (browser) {
+        CinterForgeState.platform = 'web';
+      } else {
+        const status = await CinterForgeState.api('/api/status');
+        CinterForgeState.platform = status.platform;
+        CinterForgeState.updateGuestCapabilities(status);
+      }
       document.documentElement?.setAttribute?.('data-cinter-platform', CinterForgeState.platform);
       CinterForgeState.setWindowsApplicationMenus();
       await CinterForgeState.initializeApplicationMenus();
 
-      const data = await (await fetch('/data/terminal_styles.json', { cache: 'no-store' })).json();
+      const data = await (await fetch(CinterForgeState.ownerURL('data/terminal_styles.json'), { cache: 'no-store' })).json();
       CinterForgeState.profiles = [
         ...(data.profiles || []),
         ...(data.emulators || []),
         data.codeoss,
         { id: 'joshua', name: 'JOSHUA', year: 2026, kind: 'joshua' }
       ].filter(Boolean);
+      if (browser) {
+        try {
+          const response = await fetch(CinterForgeState.ownerURL('games.json'), {cache:'no-store'});
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          const catalog = await response.json();
+          if (catalog.schema !== 'cinterforge.terminal.browser-games.v1' || !Array.isArray(catalog.games)) throw new Error('Invalid game catalog');
+          for (const game of catalog.games) {
+            if (!/^[A-Za-z0-9_-]+$/.test(game.id) || game.id === 'joshua') continue;
+            const url = new URL(game.url, CinterForgeState.ownerURL(''));
+            if (url.username || url.password || (url.origin !== location.origin && url.protocol !== 'https:')) continue;
+            CinterForgeState.profiles.push({id:'published-'+game.id, name:game.title || game.id, command:game.id, kind:'published-game', url:url.href, year:2026});
+          }
+          CinterForgeState.browserMedia = catalog.media || {};
+        } catch (error) { console.error('[Terminal] Published catalog:', error); }
+      }
       const byId = new Map(CinterForgeState.profiles.map(profile => [profile.id, profile]));
       CinterForgeState.initializeMachineMenus(data, byId);
-      const macData = await (await fetch('/data/mac_games.json', { cache: 'no-store' })).json();
+      const macData = await (await fetch(CinterForgeState.ownerURL('data/mac_games.json'), { cache: 'no-store' })).json();
       CinterForgeState.macCatalog = new Map((macData.games || []).map(game => [game.command, game]));
       const stored = localStorage.getItem('cinterterminal.profile.' + CinterForgeState.platform);
       const initial = stored === 'quadra-650' ? data.defaults[CinterForgeState.platform] : (stored || data.defaults[CinterForgeState.platform]);
@@ -81,7 +101,9 @@
       // concurrent PTY: openSession has a single-open guard, and an in-flight
       // Apple II connection previously made its VT100 probe a false failure.
       const initialId = byId.has(initial) ? initial : data.defaults[CinterForgeState.platform];
-      if (!CinterForgeState.acceptUI) {
+      if (browser) {
+        await CinterForgeState.openSession('modern');
+      } else if (!CinterForgeState.acceptUI) {
         if (CinterForgeState.platform === 'mac') {
           // Mac Bash and classic Macintosh emulators do NOT depend on Colima.
           // Always open the native shell first; the VM and its log run behind it.
@@ -150,7 +172,7 @@
       // Linux/Windows guest Bash and VNC tabs wait for guest readiness.
       if (!CinterForgeState.acceptUI && CinterForgeState.platform === 'mac' && CinterForgeState.retainingPriorLayout)
         void CinterForgeState.restoreConnectedGuestTabs();
-      if (!CinterForgeState.acceptUI) void CinterForgeState.refreshLAN().catch(() => { });
+      if (!browser && !CinterForgeState.acceptUI) void CinterForgeState.refreshLAN().catch(() => { });
       if (CinterForgeState.acceptUI) {
         // Exercise two real Sessions sequentially, using a public museum Mac
         // rather than the private Lagomorph Quadra.  No background default
@@ -175,7 +197,7 @@
   // Original source lines 3276–3281
   setInterval(
     () => {
-      if (document.visibilityState === 'visible' && !CinterForgeState.acceptUI && !CinterForgeState.codeMenuRoots.get('Machines')?.open)
+      if (!CinterForgeState.browserOnly && document.visibilityState === 'visible' && !CinterForgeState.acceptUI && !CinterForgeState.codeMenuRoots.get('Machines')?.open)
         void CinterForgeState.refreshLAN().catch(() => { });
     },
     12000);
@@ -184,7 +206,7 @@
   window.addEventListener(
     'resize',
     () => {
-      if (CinterForgeState.session) {
+      if (!CinterForgeState.browserOnly && CinterForgeState.session) {
         const size = CinterForgeState.terminalSize();
         CinterForgeState.api('/api/terminal/resize', { id: CinterForgeState.session.id, ...size }).catch(e => CinterForgeState.notice(e.message));
       }
@@ -192,7 +214,7 @@
 
   // Original source lines 3291–3293
   window.addEventListener('beforeunload', () => {
-    if (CinterForgeState.tabs.length) navigator.sendBeacon?.('/__noop');
+    if (!CinterForgeState.browserOnly && CinterForgeState.tabs.length) navigator.sendBeacon?.('/__noop');
   });
 
 })();

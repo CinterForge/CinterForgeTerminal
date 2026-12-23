@@ -78,7 +78,19 @@
   CinterForgeState.$ = id => document.getElementById(id);
 
   // Original source lines 191–191
-  CinterForgeState.api = window.CinterForgeAPI.create(CinterForgeState.token);
+  CinterForgeState.browserOnly = document.documentElement.dataset.cinterTerminalMode === 'browser';
+  CinterForgeState.ownerURL = relative => new URL(relative, CinterForgeState.browserOnly ? document.baseURI : location.origin + '/').href;
+  // No native host transport, even when the browser is running on localhost.
+  CinterForgeState.api = CinterForgeState.browserOnly ? async (path, data) => {
+    if (path === '/host/code-workspace') return {kind:'published-project',read_only:true};
+    if (path === '/code/command') {
+      const response = await fetch(path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(data || {})});
+      const result = await response.json(); if (!response.ok) throw new Error(result.error || 'Code request failed'); return result;
+    }
+    if (path === '/api/infinitemac/media') return CinterForgeState.browserMedia?.infinitemac || {configured:false, reason:'Published 68K disk unavailable'};
+    if (path === '/api/lagomorph/media') return CinterForgeState.browserMedia?.lagomorph || {configured:false, reason:'Published Lagomorph media unavailable'};
+    throw new Error('This operation requires installed Terminal: ' + path);
+  } : window.CinterForgeAPI.create(CinterForgeState.token);
 
   // Original source lines 200–203
   CinterForgeState.VTOutput = window.CinterForgeTerminals.createVTOutput({

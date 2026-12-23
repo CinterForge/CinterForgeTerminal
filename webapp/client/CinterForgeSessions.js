@@ -293,7 +293,7 @@ async function closeTabResources(tab) {
       else await CinterForgeState.openSession('modern');
     } else CinterForgeState.renderTabs();
     CinterForgeState.saveTerminalLayout();
-    if (closingSession) try {
+    if (closingSession && !CinterForgeState.browserOnly) try {
       CinterForgeState.closeTerminalSocket(tab);
       await CinterForgeState.api('/api/terminal/close', { id: closingSession.id });
     }
