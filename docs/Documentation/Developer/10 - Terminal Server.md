@@ -61,7 +61,7 @@ its separate real guest/PTY/VNC acceptance operations in
 same configuration policy and image receipts while having **no Python source
 or runtime service dependency** on one another. `host/mac/mac_bootstrap.py`
 uses the lifecycle owner for interrupted-Setup cleanup, and the existing
-`webapp/codeoss/extension` remains authored browser data while Code-OSS
+`CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Authoring/codeoss_extension` remains authored browser data while Code-OSS
 acquisition/build producers live in `host/codeoss`.
 
 
@@ -81,7 +81,7 @@ acquisition/build producers live in `host/codeoss`.
   imports an installed-app runtime class.
 - **Build producer:** `host/codeoss/{setup,producer,adapters,extension_bundle}.py`
   owns Code-OSS acquisition and extension production; authored extension
-  assets remain under `webapp/codeoss/extension/`. `./Cinter setup all`
+  assets remain under `CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Authoring/codeoss_extension/`. `./Cinter setup all`
   invokes the Host producer directly.
 - **Runtime layout:** Colima profile `t`, Docker container name
   and label, developer VM scratch root, macOS installed-app cache, Steam

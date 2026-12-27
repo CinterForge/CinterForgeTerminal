@@ -2410,10 +2410,18 @@ def test_private_library_cli_does_not_start_vm_or_publish_publicly(tmp_path, mon
 
 @pytest.mark.parametrize('system,arch,folder', [('mac','arm64','macos-arm64'),
     ('win','x64','windows-x64'), ('linux','x64','linux-x64')])
-def test_installed_if_context_selects_standalone_compiler(tmp_path, monkeypatch, system, arch, folder):
+@pytest.mark.parametrize('mode', ['installed', 'developer'])
+def test_installed_if_context_selects_standalone_compiler(tmp_path, monkeypatch, system, arch, folder, mode):
     monkeypatch.syspath_prepend(str(REPO/'webapp'))
     from runtime import CinterForgeDevTools as devtools
-    root = tmp_path/'RuntimeEnv'
+    import sys
+    import shutil
+    storage = tmp_path / ('Builds' if mode == 'developer' else 'Storage')
+    storage.mkdir()
+    monkeypatch.setenv('CINTER_TERMINAL_RUNTIME_MODE', mode)
+    monkeypatch.delenv('CINTERFORGE_LOCAL_DEV', raising=False)
+    monkeypatch.setenv('CINTER_BUILDS_ROOT', str(tmp_path/'Builds'))
+    root = storage/'RuntimeEnv'
     bundle = root/'python/iftoolchain'
     tools = bundle/'Tools'
     suffix = '.exe' if system == 'win' else ''
@@ -2422,7 +2430,16 @@ def test_installed_if_context_selects_standalone_compiler(tmp_path, monkeypatch,
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content); path.chmod(0o755)
         return path
-    put(bundle/'CinterForgeServer/cf/ifserver/maintenance/story_build.py')
+    # Use the real Server path resolver in both closures. The tools are
+    # structural fixtures: the platform-specific native launcher is not run.
+    source = REPO.parent/'CinterForgeServer'
+    for checkout in (bundle/'CinterForgeServer', tmp_path/'CinterForgeServer'):
+        for name in ('cf/io/CinterIO.py', 'cf/ifserver/engine/build_layout.py',
+                     'cf/ifserver/maintenance/story_build.py', 'CinterCore.py'):
+            target=checkout/name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source/name, target)
+    put(tools/'manifest.json', '{}')
     (home/'Internal').mkdir(parents=True)
     for name in ('inform6', 'inform7', 'inblorb'):
         put(home/'Compilers'/(name+suffix), 'bundled 6.41' if name == 'inform6' else 'fixture')
@@ -2437,11 +2454,33 @@ def test_installed_if_context_selects_standalone_compiler(tmp_path, monkeypatch,
     monkeypatch.setattr(devtools, '_verify_server_environment', lambda *args: True)
     compiler_receipt('6.41')
     with pytest.raises(RuntimeError, match='standalone Inform 6.44'):
-        devtools.runtime_if_context(root, tmp_path/'Storage')
+        devtools.runtime_if_context(root, storage)
     compiler_receipt('6.44')
-    _, _, env = devtools.runtime_if_context(root, tmp_path/'Storage')
+    _, server, env = devtools.runtime_if_context(root, storage)
     assert env['CINTERFORGE_INFORM6'] == str(standalone)
     assert env['CINTERFORGE_INFORM_HOME'] == str(home)
+
+    assert server == (tmp_path/'CinterForgeServer' if mode == 'developer' else bundle/'CinterForgeServer')
+    script = ('from cf.ifserver.engine.build_layout import if_intermediates_root; '
+              'from cf.io.CinterIO import cinterforgeSourceRootPath; '
+              'print(cinterforgeSourceRootPath()); print(if_intermediates_root(None))')
+    result = subprocess.run([sys.executable, '-B', '-c', script], cwd=server,
+                            env=env, text=True, capture_output=True, check=True)
+    assert result.stdout.splitlines() == [str(server), str(storage/'InteractiveFiction/Intermediates')]
+    # Installed mode must never bind a sibling developer checkout, even with
+    # a stale producer flag. Developer mode cannot select a different Builds.
+    wrong=dict(env, CINTER_TERMINAL_RUNTIME_MODE='installed', CINTERFORGE_LOCAL_DEV='1',
+               PYTHONPATH=str(tmp_path/'CinterForgeServer'))
+    result=subprocess.run([sys.executable, '-B', '-c', script], cwd=tmp_path/'CinterForgeServer',
+                          env=wrong, text=True, capture_output=True)
+    assert result.returncode and 'Invalid packaged IF toolchain root' in result.stderr
+    if mode == 'developer':
+        wrong=dict(env, CINTER_BUILDS_ROOT=str(tmp_path/'Other/Builds'))
+        result=subprocess.run([sys.executable, '-B', '-c', script], cwd=server,
+                              env=wrong, text=True, capture_output=True)
+        assert result.returncode and 'Invalid packaged IF toolchain root' in result.stderr
+        with pytest.raises(RuntimeError, match='shared Builds directory'):
+            devtools.runtime_if_context(root, tmp_path/'Other/Builds')
 
 
 def test_shared_babylon_setup_and_code_preview(tmp_path):
@@ -5751,24 +5790,24 @@ def test_development_entitlement_navigation():
     const fs = require('fs'), vm = require('vm'), assert = require('assert');
     const source = fs.readFileSync(process.argv[1], 'utf8');
     global.window = global; global.CINTERFORGE_DESKTOP_HOST = true;
-    global.document = {getElementById:()=>null};
+    global.location=new URL('http://localhost:20380');
+    global.document = {documentElement:{dataset:{cinterDesktop:'true'}},getElementById:()=>null};
+    vm.runInThisContext(source,{filename:process.argv[1]});
     const registry = JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
     const controls = new Set(registry.workspaces.filter(e=>e.featureFlag.includes('Desktop')).map(e=>e.name));
     let timer, events=0;
     global.setInterval=(fn,delay)=>{assert.equal(delay,1000);timer=fn;return 1;};
     global.dispatchEvent=event=>{assert.equal(event.type,'cinterforge-entitlements-changed');events++;};
-    global.Cinter = {app_mode:'Desktop', gDesktopDevelopmentAccess:true, gDesktopFullAccess:true,
+    Object.assign(Cinter,{app_mode:'Desktop', gDesktopDevelopmentAccess:true, gDesktopFullAccess:true,
       gDesktopEntitlements:new Set(),gCurrentWorkspaceName:'Code',gWorkspaces:registry,gOriginalWorkspacesJSON:registry,
       gWorkspaceSettings:Object.fromEntries(registry.workspaces.map(e=>[e.name,{workspaces:{}}])),
       gComponents:{WorkspaceSwitcher:{RemoveSession:n=>controls.delete(n)}},
-      EnsureWorkspaceControl(n){controls.add(n)},WorkspaceButtonClicked(n){this.gCurrentWorkspaceName=n;}};
+      EnsureWorkspaceControl(n){controls.add(n)},WorkspaceButtonClicked(n){this.gCurrentWorkspaceName=n;}});
     // Execute the actual lifecycle transition, with workspace-specific init bodies
     // stubbed. This catches the registry-to-instance-map replacement at startup.
     for(const name of ['CollectionWorkspace','VaultWorkspace','IdentifireWorkspace','CinterHelp','MosaicWorkspace','ForgeWorkspace',
       'BreweryWorkspace','CinterWorkspace','LobbyWorkspace','DesignSystemWorkspace','ResearchWorkspace','ViewARWorkspace','PluginWorkspace','TemplateWorkspace','UniverseWorkspace'])
       global[name]=class {init(c,settings,done){done();}};
-    vm.runInThisContext(source.slice(source.indexOf('Cinter.InitializeWorkspaces ='),source.indexOf('Cinter.LoadMasterWorkspaceJSON =')));
-    vm.runInThisContext(source.slice(source.indexOf('Cinter.IsWorkspaceAvailable ='), source.indexOf('Cinter.RenderSharedWorkspace =')));
     Cinter.InitializeWorkspaces(()=>{});
     assert.equal(Cinter.gWorkspaces.workspaces,undefined);
     assert.equal(typeof timer,'function');
@@ -5810,38 +5849,39 @@ def test_development_entitlement_workspace_controls_and_story_menu():
     playwright = pytest.importorskip('playwright.sync_api')
     executable = shutil.which('chromium') or shutil.which('chromium-browser')
     if not executable: pytest.skip('Chromium not installed')
-    source = (WEBAPP/'static/Code/CinterForge.js').read_text()
     registry = json.loads((WEBAPP/'static/Code/Workspaces/Workspaces.json').read_text())
     catalog = json.loads((REPO/'webapp/data/application_menus.json').read_text())
     with playwright.sync_playwright() as engine:
-        browser = engine.chromium.launch(executable_path=executable, args=['--no-sandbox'])
+        browser = engine.chromium.launch(executable_path=executable, args=['--no-sandbox'], timeout=10000)
         try:
             page = browser.new_page()
+            page.set_default_timeout(5000)
             page.set_content('<div data-workspace-switcher data-workspace-switcher-style="label-group"></div><div id="code-menu-zone"></div>')
+            page.add_script_tag(path=WEBAPP/'static/Code/CinterForge.js')
             page.evaluate("""({registry,catalog}) => {
                 window.CINTERFORGE_DESKTOP_HOST=true;
-                window.Cinter={app_mode:'Desktop',gDesktopDevelopmentAccess:true,gDesktopFullAccess:true,
+                Object.assign(window.Cinter,{app_mode:'Desktop',gDesktopDevelopmentAccess:true,gDesktopFullAccess:true,
                     gDesktopEntitlements:new Set(),gOriginalWorkspacesJSON:registry,gWorkspaces:{Collection:{}},
                     gCurrentWorkspaceName:'Code',gComponents:{},
-                    WorkspaceButtonClicked(name){this.gCurrentWorkspaceName=name;this.gComponents.WorkspaceSwitcher.SetActiveWorkspace(name);}};
+                    WorkspaceButtonClicked(name){this.gCurrentWorkspaceName=name;this.gComponents.WorkspaceSwitcher.SetActiveWorkspace(name);}});
                 window.storyRequests=0;window.nativeModels={};
-                window.CinterForgeClientState={
-                    $:id=>document.getElementById(id),platform:'mac',CODE_MENU_NAMES:[],titleMenus:[],
-                    guestReady:new Set(),guestVncReady:new Set(),
-                    nativeEvent:async (type,model)=>{nativeModels[model.name]=model.items;},
-                    api:async ()=>{storyRequests++;if(Cinter.gDesktopEntitlementTest&&!Cinter.gDesktopEntitlements.has('code'))throw Error('Unexpected unauthorized poll');
-                        return {current:'STORY-Dracula',folders_ready:true,can_build:true,recent:[]};}
-                };
-                window.fetch=async()=>({ok:true,json:async()=>catalog});
+                window.cinterNative=async model=>{nativeModels[model.name]=model.items;};
+                window.CinterForgeAPI={create:()=>async ()=>{storyRequests++;if(Cinter.gDesktopEntitlementTest&&!Cinter.gDesktopEntitlements.has('code'))throw Error('Unexpected unauthorized poll');
+                    return {current:'STORY-Dracula',folders_ready:true,can_build:true,recent:[]};}};
+                window.CinterForgeTerminals={createVTOutput:()=>({})};
+                window.fetch=async url=>{if(url!=='http://localhost:20380/data/application_menus.json')throw Error('Unexpected fetch '+url);return {ok:true,json:async()=>catalog};};
             }""", {'registry':registry,'catalog':catalog})
             page.add_script_tag(path=WEBAPP/'static/Code/Components/WorkspaceSwitcher.js')
-            page.add_script_tag(content=source[source.index('Cinter.EnsureWorkspaceControl ='):source.index('Cinter.InitializeWorkspace =')])
-            page.add_script_tag(content=source[source.index('Cinter.IsWorkspaceAvailable ='):source.index('Cinter.RenderSharedWorkspace =')])
+            page.add_script_tag(path=REPO/'webapp/client/CinterForgeClientState.js')
+            # set_content has an opaque origin. Only substitute the fixture
+            # transport origin, not the menu or entitlement implementation.
+            page.evaluate("Object.assign(CinterForgeClientState,{platform:'mac',CODE_MENU_NAMES:[],titleMenus:[],ownerURL:relative=>new URL(relative,'http://localhost:20380/').href})")
             page.add_script_tag(path=REPO/'webapp/client/CinterForgeMenus.js')
             page.evaluate("""async()=>{
                 Cinter.gOriginalWorkspacesJSON.workspaces.forEach((entry,i)=>{
                     if(Cinter.IsWorkspaceAvailable(entry)) Cinter.EnsureWorkspaceControl(entry.name,'workspaceBtn'+i,'');
                 });
+                Cinter.gComponents.WorkspaceSwitcher.SetVisible(true);
                 Cinter.gComponents.WorkspaceSwitcher.EnsureControl('asset-session','assetSession','',{label:'Asset Viewer',close:async()=>{}});
                 await CinterForgeClientState.initializeApplicationMenus();
             }""")

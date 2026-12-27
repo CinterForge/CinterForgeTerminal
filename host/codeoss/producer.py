@@ -1508,22 +1508,12 @@ def _provision_spreadsheet(root: Path) -> None:
 
 def _stage_cinterforge_extension(web: Path, *, dependency_root: Path | None = None) -> None:
     """Refresh the CinterForge-owned extension without rebuilding upstream Code - OSS."""
-    # The actual authored extension and its bundler are copied with this
-    # established producer, so a clean Terminal checkout is self-contained.
-    extension_source = Path(__file__).resolve().parents[2] / "webapp/codeoss/extension"
+    from .extension_bundle import authored_extension, stage_extension
+    extension_source = authored_extension()
     extension_target = web / "extensions" / "cinterforge-if"
-    if not (extension_source / "package.json").is_file() or not (extension_source / "extension.js").is_file():
-        raise RuntimeError(f"CinterForge Code - OSS extension is incomplete: {extension_source}")
-    if extension_target.exists():
-        shutil.rmtree(extension_target)
-    extension_target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(extension_source, extension_target, ignore=shutil.ignore_patterns(".DS_Store", "__MACOSX", "._*"))
-    # One authored CSS source for the wrapper and embedded preview panes.
-    shutil.copy2(extension_source.parents[1] / "css/12-code.css", extension_target / "Preview.css")
-    # Publish one self-contained browser-worker entry. The worker cannot use
-    # vscode.workspace.fs + new Function to load its own split source at startup.
-    from .extension_bundle import build_extension_bundle
-    build_extension_bundle(extension_target)
+    stage_extension(extension_source, extension_target)
+    # Native preview styles are owned by the existing Terminal wrapper.
+    shutil.copy2(_project_root() / "webapp/css/12-code.css", extension_target / "Preview.css")
     if dependency_root is not None:
         _stage_preview_babylon(dependency_root.parents[1], extension_target / "vendor/babylon")
         if not _pdfjs_ready(dependency_root):
@@ -2415,9 +2405,11 @@ def ensure_codeoss(repo_root: Path | None = None, *, refresh: bool = False, forc
     # Include host adapter/extension in the dirty key, not just fork source.
     from host.lifecycle.craftmaster_dependency import _local_source_fingerprint
     adapter = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    extension = _local_source_fingerprint(_project_root() / "webapp/codeoss/extension")
+    from .extension_bundle import authored_extension, extension_fingerprint
+    extension = extension_fingerprint(authored_extension())
+    preview_style = hashlib.sha256((_project_root() / "webapp/css/12-code.css").read_bytes()).hexdigest()
     key = {"schema": CODEOSS_SCHEMA, "repository": CODEOSS_REPOSITORY, "ref": CODEOSS_REF,
-           "commit": commit, "source_fingerprint": fingerprint, "adapter": adapter, "extension": extension}
+           "commit": commit, "source_fingerprint": fingerprint, "adapter": adapter, "extension": extension, "preview_style": preview_style}
     try:
         existing = json.loads(manifest_path.read_text(encoding="utf-8"))
         if not force and all(existing.get(k) == v for k,v in key.items()) and codeoss_is_installed(repo):

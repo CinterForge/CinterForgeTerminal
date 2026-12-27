@@ -25,11 +25,11 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from codeoss import producer
     from codeoss.adapters import codeoss_root
-    from codeoss.extension_bundle import render_extension_bundle
+    from codeoss.extension_bundle import authored_extension, render_extension_bundle
 else:
     from . import producer
     from .adapters import codeoss_root
-    from .extension_bundle import render_extension_bundle
+    from .extension_bundle import authored_extension, render_extension_bundle
 
 
 def _extension_matches_source(web: Path, *, authored: Path | None = None) -> bool:
@@ -39,7 +39,7 @@ def _extension_matches_source(web: Path, *, authored: Path | None = None) -> boo
     changed. Compare its actual staged bytes, not timestamps or a stored receipt.
     Bundling is deterministic and this check does not write to source or Builds.
     """
-    source = Path(authored) if authored is not None else Path(__file__).resolve().parents[2] / 'webapp/codeoss/extension'
+    source = Path(authored) if authored is not None else authored_extension()
     staged = Path(web) / 'extensions/cinterforge-if'
     if not staged.is_dir():
         return False

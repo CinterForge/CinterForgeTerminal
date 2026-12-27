@@ -12,5 +12,5 @@ ENTRY POINTS
     extension_bundle.py: render_extension_bundle() - deterministic browser worker source.
 
 ASSETS
-    The authored extension remains in webapp/codeoss/extension, unchanged.
+    The authored extension remains in CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Authoring/codeoss_extension, unchanged.
 """

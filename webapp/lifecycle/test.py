@@ -1001,7 +1001,7 @@ class RepositoryContractSmoke(unittest.TestCase):
         import struct
         from runtime.CinterForgeCode import CinterForgeCodeWorkspace
         from runtime.CinterForgeHTTPAuthorization import _code_workspace_configuration
-        from host.codeoss.extension_bundle import render_extension_bundle
+        from host.codeoss.extension_bundle import authored_extension, render_extension_bundle
         builds = REPO.parent/'Builds'; builds.mkdir(exist_ok=True)
         old_assets = os.environ.get('CINTERFORGE_ASSETS_ROOT')
         try:
@@ -1054,7 +1054,7 @@ class RepositoryContractSmoke(unittest.TestCase):
                 self.assertEqual(sorted(model['top']),[[0,0,2],[1,0,1]])
                 self.assertEqual(sorted(model['front']),[[0,0,1],[0,1,2],[1,1,1]])
                 self.assertEqual(workspace.operation({'operation':'layout-preview-geometry','paths':['Assets/example.schem']})['geometry']['Assets/example.schem']['size'],[2,2,1])
-                bundle=render_extension_bundle(REPO/'webapp/codeoss/extension')
+                bundle=render_extension_bundle(authored_extension())
                 self.assertIn('cinterforge.layoutPreview.open',bundle)
                 self.assertIn('markdown.api.render',bundle)
                 self.assertIn('inform7-preview',bundle)

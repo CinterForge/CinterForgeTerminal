@@ -224,7 +224,7 @@ service. In particular, `CinterForgeLifecycleVM` and
 Colima and Bash/VNC behavior independently of `CinterForgeVM`; their state
 paths intentionally remain the existing developer `CinterForge/CFTVM/T` location.
 Code-OSS source acquisition/staging lives in `host/codeoss` while its authored
-browser extension remains in `webapp/codeoss/extension`. Future changes to
+browser extension remains in `CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Authoring/codeoss_extension`. Future changes to
 VM locations can be made in either layer without runtime/lifecycle imports.
 
 ## Classic Macintosh 68K companion

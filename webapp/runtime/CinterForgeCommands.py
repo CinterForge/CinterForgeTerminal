@@ -742,7 +742,7 @@ def _games_download() -> int:
 
 def _application_command(args):
     if args == ['story'] or args == ['story','help']:
-        print('story new|open|recent [1–5]|close|attach [world]|build|launch java|stop java|convert|launch bedrock|folders projects|assets [path]')
+        print('story new|open|recent [1–5]|close|attach [world]|build|publish internal|beta|release|unpublish internal|beta|release|launch java|stop java|convert|launch bedrock|folders projects|assets [path]')
         return 0
     if args == ['services'] or args == ['services','help']:
         print('services setup|publish|source|destinations|configure|server|status')

@@ -279,6 +279,50 @@
         "enabled": false
       },
       {
+        "title": "Publish",
+        "action": "story publish",
+        "enabled": false,
+        "children": [
+          {
+            "title": "Internal",
+            "action": "command:story publish internal",
+            "enabled": false
+          },
+          {
+            "title": "Beta",
+            "action": "command:story publish beta",
+            "enabled": false
+          },
+          {
+            "title": "Release",
+            "action": "command:story publish release",
+            "enabled": false
+          }
+        ]
+      },
+      {
+        "title": "Unpublish",
+        "action": "story unpublish",
+        "enabled": false,
+        "children": [
+          {
+            "title": "Internal",
+            "action": "command:story unpublish internal",
+            "enabled": false
+          },
+          {
+            "title": "Beta",
+            "action": "command:story unpublish beta",
+            "enabled": false
+          },
+          {
+            "title": "Release",
+            "action": "command:story unpublish release",
+            "enabled": false
+          }
+        ]
+      },
+      {
         "title": "Launch Java",
         "action": "command:story launch java",
         "enabled": false

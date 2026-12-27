@@ -1104,6 +1104,10 @@ class CinterForgeHTTPRoutes:
                 if route == '/code/command':
                     args = body.get('args')
                     if (body.get('operation') == 'application-command' and isinstance(args, list) and len(args) >= 2
+                            and args[0] == 'story' and args[1] in ('publish', 'unpublish')
+                            and test_entitlement_required(self, 'publisher')):
+                        return
+                    if (body.get('operation') == 'application-command' and isinstance(args, list) and len(args) >= 2
                             and args[0] == 'story' and args[1] in ('bind','attach','launch','stop','convert')
                             and self.client_address[0] not in ('127.0.0.1', '::1')):
                         raise PermissionError('Story world operations require the local CraftMaster owner')

@@ -1,4 +1,4 @@
-"""Native development transport for the existing Server UCReg LocalAPI.
+"""Native development transport for the single Server UCReg account authority.
 
 No account database, auth implementation, HTML or entitlement ledger lives here.
 Production hosted authentication is intentionally not enabled by this adapter.
@@ -7,9 +7,9 @@ from concurrent.futures import Future, TimeoutError
 from http.client import HTTPConnection, HTTPException
 from http.cookies import SimpleCookie, CookieError
 import os
+import json
 from pathlib import Path
 import re
-import secrets
 import subprocess
 import threading
 from urllib.parse import urlsplit
@@ -26,25 +26,24 @@ ROUTES = {
 
 
 class LocalAccountOwner:
+    """The existing managed RuntimeEnv launches or attaches to Server workerd.
+
+    The native host remains the full Terminal application. This child owns only
+    account-service lifetime and the private loopback authorization grant.
+    """
     def __init__(self, builds):
         builds = Path(builds).resolve(strict=True)
-        hosted = builds / 'Applications/UCReg/Hosted'
-        database = hosted / 'Data/ucreg.sqlite3'
-        python = hosted / 'Environment' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+        from runtime.CinterForgeDevTools import _server_environment_root, runtime_python_environment
+        runtime = _server_environment_root(builds)
+        python = runtime / ('python/python.exe' if os.name == 'nt' else 'python/bin/cinter-python')
         source = builds.parent / 'CinterForgeServer'
-        if not database.is_file() or not python.is_file() or not (source / 'cf/hosted/ucreg.py').is_file():
-            raise RuntimeError('Existing local UCReg account service is not set up. Use the existing WebApp local setup; do not create a second database.')
-        self.grant = secrets.token_urlsafe(48)
+        if not python.is_file() or not (source / 'cf/hosted/cloudflare_runtime.py').is_file():
+            raise RuntimeError('Local UCReg runtime is not prepared. Run the ordinary Terminal development build.')
         self.port = PORT
-        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
-        for key in ('PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV'):
-            env.pop(key, None)
-        self.process = subprocess.Popen([str(python), '-B', '-m', 'cf.hosted.ucreg', 'serve-native',
-                                         '--database', str(database), '--port', str(self.port)], cwd=source, env=env,
+        self.process = subprocess.Popen([str(python), '-B', '-E', '-s', '-m', 'cf.hosted.cloudflare_runtime',
+                                         'serve-local', str(builds)], cwd=source, env=runtime_python_environment(),
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         try:
-            self.process.stdin.write((self.grant + '\n').encode())
-            self.process.stdin.flush()
             ready = Future()
             def read():
                 try:
@@ -52,8 +51,13 @@ class LocalAccountOwner:
                 except OSError as exc:
                     ready.set_exception(exc)
             threading.Thread(target=read, daemon=True).start()
-            if ready.result(timeout=10) != b'CINTER_ACCOUNT_READY\n':
-                raise RuntimeError('Local account service could not start; check port 20350 and the managed account environment.')
+            line = ready.result(timeout=180)
+            if not line:
+                raise RuntimeError('Local UCReg account service could not start; see Server diagnostics.')
+            value = json.loads(line)
+            if value.get('port') != self.port or not re.fullmatch('[0-9a-f]{64}', value.get('token', '')):
+                raise RuntimeError('Invalid local UCReg owner readiness response')
+            self.grant = value['token']
         except BaseException:
             self.stop()
             raise
@@ -65,7 +69,7 @@ class LocalAccountOwner:
             except BrokenPipeError:
                 pass
         try:
-            self.process.wait(timeout=4)
+            self.process.wait(timeout=20)
         except subprocess.TimeoutExpired:
             self.process.terminate()
             try:
@@ -77,14 +81,14 @@ class LocalAccountOwner:
             self.process.stdout.close()
 
     def request(self, method, path, body, headers):
-        conn = HTTPConnection('127.0.0.1', self.port, timeout=15)
+        conn = HTTPConnection('127.0.0.1', self.port, timeout=120)
         try:
-            conn.request(method, path, body=body, headers={**headers, 'X-Cinter-Account-Owner': self.grant})
-            response = conn.getresponse()
-            payload = response.read(2 * 1024 * 1024 + 1)
-            if len(payload) > 2 * 1024 * 1024:
-                raise RuntimeError('Account response too large')
-            return response.status, payload, response.getheader('Set-Cookie')
+            conn.request(method, path, body=body, headers={**headers, 'X-Cinter-Probe': self.grant})
+            with conn.getresponse() as response:
+                payload = response.read(2 * 1024 * 1024 + 1)
+                if len(payload) > 2 * 1024 * 1024:
+                    raise RuntimeError('Account response too large')
+                return response.status, payload, response.getheader('Set-Cookie')
         finally:
             conn.close()
 
@@ -119,7 +123,7 @@ def serve_account(handler, method):
                 headers['X-CSRF-Token'] = csrf
         status, payload, cookie = account_request(handler, method, route.path, body, headers)
     except (OSError, ValueError, RuntimeError, TimeoutError, HTTPException, CookieError):
-        handler._json(503, {'error':'Local UCReg account service unavailable. Check the existing local account environment and port 20350.'})
+        handler._json(503, {'error':'Local UCReg account service unavailable. Check the Server UCReg service.'})
         return True
     handler.send_response(status)
     handler.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -129,6 +133,7 @@ def serve_account(handler, method):
     if cookie:
         parsed = SimpleCookie(cookie)
         if COOKIE in parsed and '\r' not in cookie and '\n' not in cookie:
+            parsed[COOKIE]['samesite'] = 'Strict'
             handler.send_header('Set-Cookie', parsed[COOKIE].OutputString())
     handler.end_headers()
     handler.wfile.write(payload)
@@ -149,7 +154,14 @@ def account_request(handler, method, path, body, headers):
             owner.account_service = None
         if owner.account_service is None:
             owner.account_service = LocalAccountOwner(owner.mutable_builds)
-        return owner.account_service.request(method, path, body, headers)
+        try:
+            return owner.account_service.request(method, path, body, headers)
+        except (OSError, HTTPException):
+            # Never replay a possibly committed write. A subsequent user
+            # request can reacquire the same persistent authority.
+            owner.account_service.stop()
+            owner.account_service = None
+            raise
 
 
 def account_rights(handler):

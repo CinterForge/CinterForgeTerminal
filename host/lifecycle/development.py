@@ -878,6 +878,9 @@ def _assemble_stopped(repo, builds, destination):
         state.phase('RuntimeEnv local materialization', [runtime, repo / 'webapp/runtime/CinterForgeDevTools.py'],
                     [runtime_root, builds / 'InteractiveFiction/Blockbench'],
                     lambda: prepare_runtime_environment(builds, 'mac'))
+        # The same account artifact producer used by ordinary WebApp Run.
+        # No UCReg database is created or opened by Build.
+        run(web, sys.executable, '-B', web / 'Cinter', 'prepare', 'local', env=env)
         documentation_pdf = refresh_dev_documentation(state, repo, builds, runtime)
         from host.python.portable_python import provision
         py = builds / 'Python/Environments/mac/arm64/cinterterminalenv'
@@ -1104,6 +1107,14 @@ def command(repo, builds, argv):
         from host.lifecycle.craftmaster_dependency import refresh_craftmaster_java
         refresh_craftmaster_java(builds)
         run(repo, repo / 'Cinter', 'build', 'dev')
+        return 0
+    if argv[:2] == ['run', 'local']:
+        # The WebApp lifecycle owns account/runtime preparation. Use the
+        # current launcher interpreter for dispatch only; no native Build.
+        owner = repo.parent / 'CinterForgeWebApp'
+        if not (owner / 'Cinter').is_file():
+            raise RuntimeError('Current sibling CinterForgeWebApp source required for run local')
+        run(owner, sys.executable, '-B', owner / 'Cinter', *argv)
         return 0
     if platform.system() != 'Darwin':
         raise RuntimeError('Development application Build/Run/Debug requires macOS')

@@ -51,13 +51,14 @@ CinterForgeState.requestCodeServiceMenus = function requestCodeServiceMenus() {
   // Original source lines 2339–2351
 // Use the same projected entitlement state as the workspace switcher.
 // These checks are presentation only; the server still authorizes commands.
-CinterForgeState.codeEntitlementAllowed = () => {
+CinterForgeState.storyEntitlementAllowed = sku => {
     const c = window.Cinter;
     if (!c) return false;
     if (c.gDesktopAccountPolicy || (c.IsHostedBrowser?.() && !c.gWebFullAccess))
-        return c.Accounts?.state?.status === 'authenticated' && c.Accounts.state.account?.entitlements?.includes('code') === true;
-    return !c.gDesktopEntitlementTest || c.gDesktopEntitlements?.has('code') === true;
+        return c.Accounts?.state?.status === 'authenticated' && c.Accounts.state.account?.entitlements?.includes(sku) === true;
+    return !c.gDesktopEntitlementTest || c.gDesktopEntitlements?.has(sku) === true;
 };
+CinterForgeState.codeEntitlementAllowed = () => CinterForgeState.storyEntitlementAllowed('code');
 CinterForgeState.terminalActionEnabled = function terminalActionEnabled(kind) {
     if (CinterForgeState.browserOnly) return kind === 'code' ? CinterForgeState.codeEntitlementAllowed() : ['native','mac'].includes(kind);
     if (kind === 'mac') return CinterForgeState.platform === 'mac';
@@ -115,6 +116,9 @@ CinterForgeState.codeMenuSnapshot = function codeMenuSnapshot(name) {
       if (item.action === 'command:story close' || item.action === 'command:story attach' || item.action === 'command:story build')
         result.enabled = Boolean(CinterForgeState.storyState.current);
       if (item.action === 'command:story build') result.enabled = Boolean(CinterForgeState.storyState.can_build);
+      if (/^(?:command:)?story (?:publish|unpublish)(?: |$)/.test(String(item.action)))
+        result.enabled = !CinterForgeState.browserOnly && CinterForgeState.storyEntitlementAllowed('publisher') &&
+          Boolean(String(item.action).includes('unpublish') ? CinterForgeState.storyState.current : CinterForgeState.storyState.can_publish);
       if (['command:story launch java','command:story stop java','command:story convert','command:story launch bedrock'].includes(item.action))
         result.enabled = Boolean(CinterForgeState.storyState.bound_world);
       if (item.action === 'story recent') {
@@ -532,6 +536,7 @@ CinterForgeState.ensureStoryFolders = async (interactive = true) => {
 CinterForgeState.dispatchApplicationCommand = async command => {
     const args=command.split(' ');
     if (args[0]==='story' && !CinterForgeState.codeEntitlementAllowed()) return;
+    if (args[0]==='story' && ['publish','unpublish'].includes(args[1]) && !CinterForgeState.storyEntitlementAllowed('publisher')) return;
     try {
       if (args[0]==='story' && args[1]==='folders') {
         await CinterForgeState.chooseStoryFolder(args[2]);
@@ -549,7 +554,7 @@ CinterForgeState.dispatchApplicationCommand = async command => {
         if (!value) return;
         args.push(value);
       }
-      if (args[0]==='story' && ['new','open','recent','close','build'].includes(args[1]))
+      if (args[0]==='story' && ['new','open','recent','close','build','publish'].includes(args[1]))
         await CinterForgeState.saveCodeBeforeSwitch();
       let result=await CinterForgeState.api('/code/command',{operation:'application-command',args});
       if (result.admin) {
@@ -567,14 +572,20 @@ CinterForgeState.dispatchApplicationCommand = async command => {
       else if (result.map) CinterForgeState.notice('CraftMaster conversion requested; see Map progress.');
       if (result.not_implemented) return CinterForgeState.applicationDialog(command,result.reason ? 'Not implemented: '+result.reason : 'Not implemented');
       if (result.build) {
-        CinterForgeState.notice('Building '+result.build.story+'…');
-        let cursor=0;
+        const kind=result.build.kind || 'build';
+        const title=kind==='publish'?'Story Publish':kind==='unpublish'?'Story Unpublish':'Story Build';
+        CinterForgeState.notice(title+' — '+result.build.story+'…');
+        let cursor=0, publishedUrl='';
         for (;;) {
           const job=await CinterForgeState.api('/code/command',{operation:'build-story-output',id:result.build.id,cursor});
           cursor=job.cursor;
-          if (job.output) console.log(job.output);
+          if (job.output) {
+            console.log(job.output);
+            const url=job.output.match(/\[story-publish\] URL (https:\/\/[^\s]+)/);
+            if (url) publishedUrl=url[1];
+          }
           if (job.state!=='running') {
-            CinterForgeState.applicationDialog('Story Build',job.state==='passed'?'Build complete':(job.error||'Build failed'));
+            CinterForgeState.applicationDialog(title,job.state==='passed'?(publishedUrl || title+' complete'):(job.error||title+' failed'));
             break;
           }
           await new Promise(resolve=>setTimeout(resolve,500));

@@ -338,6 +338,6 @@ Separate guest app, System 7.1 and Mac OS 7.6 only; not modern host menu.
 
 - `app/src/CinterForgePlatformMenus.cpp`, `app/src/CinterForgeTerminal.cpp`; `app/68k/CinterForgeTerminal.c`.
 
-- `webapp/runtime/CinterForgeCode.py`, `CinterForgeCommands.py`; `webapp/codeoss/extension/package.json`, `extension.js`, `workbench_ui.js`; `host/codeoss/producer.py`.
+- `webapp/runtime/CinterForgeCode.py`, `CinterForgeCommands.py`; `CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Authoring/codeoss_extension/package.json`, `extension.js`, `workbench_ui.js`; `host/codeoss/producer.py`.
 
 - Server production integration drop (source-backed Glulx Story/Play; Terminal consumer work remains).

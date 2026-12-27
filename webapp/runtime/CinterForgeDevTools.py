@@ -637,6 +637,17 @@ def _server_environment_root(builds: Path, target: str | None = None) -> Path:
     return root
 
 
+def runtime_python_environment(env=None):
+    """Match Server's relocated interpreter isolation for application consumers."""
+    clean = dict(os.environ if env is None else env)
+    for key in tuple(clean):
+        if (key.startswith(('PYTHON', 'DYLD_')) or key in
+                ('VIRTUAL_ENV', '__PYVENV_LAUNCHER__', 'LD_LIBRARY_PATH', 'LD_PRELOAD', 'LD_AUDIT')):
+            clean.pop(key, None)
+    clean.update(PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
+    return clean
+
+
 def _server_environment_manifest(target: str | None = None) -> dict:
     system, arch = _server_environment_target(target)
     url = f'{_SERVER_DISTRIBUTION}/{system}/{arch}/manifest.json'
@@ -1004,7 +1015,11 @@ def runtime_if_context(root: Path, storage: Path) -> tuple[Path, Path, dict]:
         builds = os.environ.get('CINTER_BUILDS_ROOT')
         if not builds:
             raise RuntimeError('Development RuntimeEnv requires CINTER_BUILDS_ROOT')
-        server = Path(builds).resolve().parent / 'CinterForgeServer'
+        builds = Path(builds).expanduser()
+        if (not builds.is_absolute() or builds.name != 'Builds' or builds.is_symlink()
+                or builds.resolve() != storage.resolve()):
+            raise RuntimeError('Development RuntimeEnv storage must be the shared Builds directory')
+        server = builds.resolve().parent / 'CinterForgeServer'
     tools = bundle / 'Tools'
     home = tools / 'Inform7'
     launcher = root / ('python/python.exe' if system == 'win' else 'python/bin/cinter-python')

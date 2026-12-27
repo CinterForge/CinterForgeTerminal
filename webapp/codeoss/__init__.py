@@ -1,16 +1,16 @@
-"""Copied CinterForge Code-OSS Web producer; reused verbatim except ownership/path adapters."""
-# CINTERFORGE SOURCE HEADER — webapp/codeoss/__init__.py
-# PURPOSE: Owns Code-OSS   init   setup/staging and host integration, not a second editor or command service.
-# OWNERSHIP: This authored source is part of one canonical Terminal runtime.
-# STARTUP: Called or loaded by the existing lifecycle/entry point; no
-#          hidden dependency provisioning or alternate VM is allowed.
-# SHUTDOWN: Release only resources explicitly owned by this component.
-# CALLERS: Preserve existing APIs, filenames, CLI flags and data formats.
-# INTERFACE: Marks Code-OSS integration as a package without launching editor instances.
-# MAINTENANCE: Keep generated outputs in sibling Builds or the actual
-# Steam library; do not change Lagomorph timings, user assets or guest
-# readiness without tracing their real callers and failure boundaries.
+"""CinterForge Code-OSS producer ownership.
 
-# This directory retains only authored browser runtime/extension assets.
-# Code-OSS acquisition, Setup and extension bundling moved to host/codeoss.
-# The installed application must not run a build-time Code-OSS producer.
+PURPOSE
+    Setup-only pinned Code-OSS acquisition, compilation, staging and authored
+    CinterForge extension bundling. These modules are Host lifecycle code,
+    never imported by the installed app runtime or its HTTP service.
+
+ENTRY POINTS
+    setup.py: setup() / main()  - Setup CLI stage and reuse validation.
+    producer.py: ensure_codeoss() / validate_codeoss_web() / _stage_cinterforge_extension().
+    adapters.py: codeoss_root() / run_process() - paths and real-time process output.
+    extension_bundle.py: render_extension_bundle() - deterministic browser worker source.
+
+ASSETS
+    The authored extension remains in CinterForgeServer/cf/ifserver/resources/Code/IFPlayer/Authoring/codeoss_extension, unchanged.
+"""
