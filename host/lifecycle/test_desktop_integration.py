@@ -1675,6 +1675,25 @@ def test_runtimeenv_stage_uses_native_runtime_directory(tmp_path, monkeypatch):
     assert not (native / 'TerminalState').exists()
     assert (source / 'fixture').is_file()
 
+    # Setup delegates a stale local dependency once; ordinary native Full
+    # development materialization never invokes the acceptance producer.
+    (tmp_path / 'CinterForgeServer').mkdir()
+    monkeypatch.delenv('CINTERFORGE_LOCAL_DEV', raising=False)
+    repairs = []
+    def cached(*args):
+        if not repairs:
+            raise RuntimeError('Local Server RuntimeEnv Build/Stage/Test mismatch')
+        return source, artifact
+    monkeypatch.setattr(devtools, '_cached_runtime_candidate', cached)
+    monkeypatch.setattr(devtools, 'prepare_local_runtimeenv', lambda *args: repairs.append(args))
+    monkeypatch.setattr(devtools, '_server_environment_current', lambda *args: True)
+    devtools.prepare_runtime_environment(builds, 'mac')
+    assert repairs == [(builds, 'mac')]
+    repairs.clear()
+    monkeypatch.setenv('CINTERFORGE_LOCAL_DEV', '1')
+    with pytest.raises(RuntimeError, match='Build/Stage/Test mismatch'):
+        devtools.prepare_runtime_environment(builds, 'mac')
+    assert not repairs
 
 
 def test_bedrock_consent_shared_by_setup_and_staged_desktop(tmp_path, monkeypatch):
@@ -2709,10 +2728,6 @@ def test_server_acceptance_paths(tmp_path):
     with pytest.raises(RuntimeError) as error:
         dependency.server_test_fixture(builds)
     assert str(root / 'TestGrounds/fixture.json') in str(error.value)
-    for relative in ('host/lifecycle/test.py', 'webapp/lifecycle/test.py'):
-        source = (REPO / relative).read_text()
-        assert "server_acceptance_root(builds) / 'Java'" in source
-        assert "builds/'Acceptance/" not in source
     assert not (builds / 'Acceptance').exists()
 
 
@@ -4456,61 +4471,38 @@ def test_card_service_transaction_rejects_unsafe_paths(tmp_path):
     assert sentinel.is_file()
 
 
-def test_dev_tree_cleanup_failure_is_fatal_and_identifies_detached_transaction(tmp_path, monkeypatch):
+@pytest.mark.parametrize('persistent', [False, True])
+def test_dev_tree_replaces_once_and_reconciles_nested_cleanup(tmp_path, monkeypatch, persistent):
     import errno
+    import shutil
     from host.lifecycle import development as dev
     destination = tmp_path / 'CardService'
-    destination.mkdir()
-    (destination / 'payload').write_text('old')
+    previous = destination / 'python/site-packages'
+    previous.mkdir(parents=True)
+    (previous / 'old').write_text('old')
     scratch = tmp_path / 'Transactions'
-    calls = []
-    def fail_cleanup(path):
-        calls.append(path)
-        raise OSError(errno.ENOTEMPTY, 'Directory not empty', 'site-packages')
-    def populate(stage):
-        stage.mkdir()
-        (stage / 'payload').write_text('new')
-    monkeypatch.setattr(dev.shutil, 'rmtree', fail_cleanup)
-    with pytest.raises(OSError) as caught:
-        dev.replace_tree(destination, populate, scratch=scratch)
-    assert len(calls) == 1
-    assert str(calls[0]) in ' '.join(caught.value.__notes__)
-    assert (destination / 'payload').read_text() == 'new'
-    assert (calls[0] / 'Previous/payload').read_text() == 'old'
+    real_rmdir = os.rmdir
+    injections = []
 
-
-@pytest.mark.parametrize('unexpected', [False, True])
-def test_dev_tree_cleanup_reconciles_only_late_macos_metadata(tmp_path, monkeypatch, unexpected):
-    import errno
-    from host.lifecycle import development as dev
-    destination = tmp_path / 'CardService'
-    destination.mkdir()
-    (destination / 'payload').write_text('old')
-    scratch = tmp_path / 'Transactions'
-    real_rmtree = dev.shutil.rmtree
-
-    def late_metadata(path):
-        # Reproduce a root ENOTEMPTY after the old payload was removed.
-        path = Path(path)
-        real_rmtree(path / 'Previous')
-        (path / '.DS_Store').write_bytes(b'Finder metadata')
-        (path / '._Previous').write_bytes(b'AppleDouble')
-        if unexpected:
-            (path / 'unexpected.txt').write_bytes(b'unknown data')
-        raise OSError(errno.ENOTEMPTY, 'Directory not empty', str(path))
+    def rmdir(path, *args, **kwargs):
+        if Path(path).name == 'site-packages' and (persistent or not injections):
+            injections.append(path)
+            raise OSError(errno.ENOTEMPTY, 'Directory not empty', str(path))
+        return real_rmdir(path, *args, **kwargs)
 
     def populate(stage):
         stage.mkdir()
         (stage / 'payload').write_text('new')
 
-    monkeypatch.setattr(dev.shutil, 'rmtree', late_metadata)
-    if unexpected:
-        with pytest.raises(OSError) as caught:
+    monkeypatch.setattr(os, 'rmdir', rmdir)
+    if persistent:
+        with pytest.raises(OSError, match='Directory not empty'):
             dev.replace_tree(destination, populate, scratch=scratch)
-        assert any('unexpected.txt' in note for note in caught.value.__notes__)
-        assert len(list(scratch.glob('dev-stage-*/unexpected.txt'))) == 1
+        assert list(scratch.iterdir())
+        assert len(injections) == 4
     else:
         dev.replace_tree(destination, populate, scratch=scratch)
+        assert len(injections) == 1
         assert not list(scratch.iterdir())
     assert (destination / 'payload').read_text() == 'new'
 

@@ -1588,23 +1588,9 @@ def _is_cinterforge_runtime_extension(name: str, manifest: dict) -> bool:
     return False
 
 
-def _rmtree_generated_strict(path: Path, *, attempts: int = 20, delay: float = 0.1) -> None:
-    """Remove a generated tree, retrying only the macOS ENOTEMPTY race.
-
-    Code - OSS staging is disposable generated output, but macOS can report
-    errno 66 while directory entries are still settling.  Retry that one
-    condition only; every other filesystem error remains fatal.
-    """
-    for attempt in range(attempts):
-        try:
-            shutil.rmtree(path)
-            return
-        except FileNotFoundError:
-            return
-        except OSError as exc:
-            if getattr(exc, "errno", None) != errno.ENOTEMPTY or attempt + 1 >= attempts:
-                raise
-            time.sleep(delay)
+def _rmtree_generated_strict(path: Path) -> None:
+    from host.lifecycle.server_sdk import import_member
+    import_member('Common.Hosting.filesystem').remove_generated_tree(path)
 
 
 def _prune_static_web_runtime(staging: Path) -> dict[str, int]:

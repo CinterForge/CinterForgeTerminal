@@ -6,7 +6,6 @@ foreign-platform build or launch is part of assembly. Receipts are local only.
 from __future__ import annotations
 
 import ast
-import errno
 import hashlib
 import json
 import os
@@ -433,33 +432,21 @@ def plugins_setup_mismatches(report_path):
 
 
 def cleanup_stage_transaction(temporary):
-    """Remove a detached transaction; only reconcile known archive/Finder debris."""
-    temporary = Path(temporary)
-    try:
-        shutil.rmtree(temporary)
-    except OSError as error:
-        error.add_note(f'Development transaction cleanup failed: {temporary}')
-        # Finder/AppleDouble metadata can appear after rmtree enumerates a
-        # directory. Only handle the final transaction-root removal, never a
-        # failed payload deletion or an unexpected surviving file.
-        if (error.errno == errno.ENOTEMPTY and error.filename is not None
-                and Path(error.filename) == temporary and not temporary.is_symlink()
-                and temporary.is_dir()):
-            remaining = sorted(temporary.iterdir())
-            if remaining and all(p.name in ('.DS_Store', '__MACOSX') or p.name.startswith('._')
-                                 for p in remaining):
-                print(f'[DEV] Removing late macOS metadata from detached transaction: {temporary}', flush=True)
-                for member in remaining:
-                    if member.is_dir() and not member.is_symlink():
-                        shutil.rmtree(member)
-                    else:
-                        member.unlink()
-                temporary.rmdir()
-                return
-            error.add_note('Remaining transaction members: ' +
-                           (', '.join(p.name for p in remaining) or '(none observed)'))
-        error.add_note('Check for a process writing into the detached stage; no cleanup retry was attempted.')
-        raise
+    """Remove only a detached, caller-owned development transaction."""
+    from host.lifecycle.server_sdk import import_member
+
+    def validate(path):
+        if path.is_symlink():
+            raise RuntimeError(f'Unsafe development transaction: {path}')
+        if path.is_dir():
+            for member in path.iterdir():
+                if member.name in ('.DS_Store', '__MACOSX') or member.name.startswith('._'):
+                    continue
+                if member.name not in ('Candidate', 'Previous') or not member.is_dir() or member.is_symlink():
+                    raise RuntimeError(f'Unexpected development transaction member: {member}')
+
+    import_member('Common.Hosting.filesystem').remove_generated_tree(
+        temporary, report=report, validate=validate)
 
 
 def replace_tree(destination, populate, *, scratch=None):
@@ -496,8 +483,8 @@ def replace_tree(destination, populate, *, scratch=None):
             error.add_note(f'Previous installation retained at {backup}')
         else:
             try:
-                shutil.rmtree(temporary)
-            except OSError as cleanup_error:
+                cleanup_stage_transaction(temporary)
+            except (OSError, RuntimeError) as cleanup_error:
                 error.add_note(f'Development staging cleanup failed: {cleanup_error}')
         raise
     # Keep cleanup errors fatal; no successful receipt until cleanup completes.
@@ -508,7 +495,8 @@ def copy_current(source, destination):
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.is_file() and sha(source) == sha(destination):
         return
-    with tempfile.TemporaryDirectory(prefix='dev-copy-', dir=destination.parent) as temporary:
+    from host.lifecycle.server_sdk import import_member
+    with import_member('Common.Hosting.filesystem').generated_scratch(prefix='dev-copy-', dir=destination.parent, report=report) as temporary:
         candidate = Path(temporary) / destination.name
         shutil.copy2(source, candidate)
         os.replace(candidate, destination)
@@ -576,7 +564,8 @@ def clear_staged_runtime_bytecode(host):
     for directory in (host / 'webapp/runtime', host / 'webapp', host / 'python'):
         cache = directory / '__pycache__'
         if cache.is_dir() and not cache.is_symlink():
-            shutil.rmtree(cache)
+            from host.lifecycle.server_sdk import import_member
+            import_member('Common.Hosting.filesystem').remove_generated_tree(cache, report=report)
         for member in directory.glob('*.pyc'):
             if member.is_file() and not member.is_symlink():
                 member.unlink()
@@ -838,6 +827,8 @@ def _assemble_stopped(repo, builds, destination):
     runtime_owner = builds / 'Applications/CinterForgeServer/Environments/mac/arm64/RuntimeEnv.zip'
     recipes = [server / 'requirements.txt',
                server / 'cf/build_cinterforge/runtime/developer_runtime_bundle.py',
+               server / 'ServerSDK/Common/Hosting/filesystem.py',
+               server / 'ServerSDK/Common/Hosting/portable_python.py',
                server / 'cf/build_cinterforge/runtime/third_party_web_tools.py',
                server / 'cf/build_cinterforge/interactiveFiction',
                server / 'cf/ifserver/maintenance/install']
@@ -1085,7 +1076,8 @@ def _assemble_stopped(repo, builds, destination):
     # external Builds; retire only that known generated directory.
     embedded = resources / 'Builds'
     if embedded.is_dir() and not embedded.is_symlink():
-        shutil.rmtree(embedded)
+        from host.lifecycle.server_sdk import import_member
+        import_member('Common.Hosting.filesystem').remove_generated_tree(embedded, report=report)
     report(f'Assembly ready: {destination}')
 
 

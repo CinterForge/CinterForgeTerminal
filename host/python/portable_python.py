@@ -31,7 +31,7 @@ def provision(builds: Path, system: str, arch: str, *, name: str = 'cintertermin
     filename = archive_spec(builds, system, arch)['filename']
     cache = acquire_archive(builds, system, arch)
     root.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='cinterterminalenv-', dir=root.parent) as scratch:
+    with generated_scratch(prefix='cinterterminalenv-', dir=root.parent) as scratch:
         candidate = Path(scratch) / name
         _extract_portable(cache, candidate)
         exe = _binary(candidate, system)

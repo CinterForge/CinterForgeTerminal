@@ -1108,9 +1108,33 @@ def _cached_runtime_candidate(builds: Path, target: str | None = None):
     return archive, artifact
 
 
+def prepare_local_runtimeenv(builds: Path, target: str) -> None:
+    """Use Server's existing dependency producer; only invoked by Setup/Run."""
+    owner = builds.parent / 'CinterForgeServer'
+    producer = owner / 'cf/build_cinterforge/runtime/developer_runtime_bundle.py'
+    if not producer.is_file() or any(p.is_symlink() for p in (producer, *producer.parents)):
+        raise RuntimeError('Missing or linked local Server RuntimeEnv producer: ' + str(producer))
+    subprocess.run([sys.executable, '-B', '-c',
+                    'import runpy, sys; runpy.run_path(sys.argv[1])["prepare_runtimeenv"](sys.argv[2])',
+                    str(producer), target], cwd=owner,
+                   env=dict(os.environ, CINTER_BUILDS_ROOT=str(builds), PYTHONPATH=str(owner)), check=True)
+
+
 def prepare_runtime_environment(builds: Path, target: str) -> None:
     """Ordinary Terminal Setup: use owner bytes already in Builds, or acquire them."""
-    cached = _cached_runtime_candidate(builds, target)
+    try:
+        cached = _cached_runtime_candidate(builds, target)
+    except (FileNotFoundError, ValueError, KeyError, TypeError, RuntimeError, zipfile.BadZipFile) as exc:
+        owner = builds.parent / 'CinterForgeServer'
+        # The native Full dev Build already owns Build/Stage preparation and
+        # deliberately does not require release acceptance. Do not run Test
+        # from this Build's materialization step.
+        if not owner.is_dir() or os.environ.get('CINTERFORGE_LOCAL_DEV') == '1':
+            raise
+        _runtime_owner_archive(builds, target)  # reject unsafe paths before preparation
+        print(f'[RuntimeEnv Setup] Reconciling local owner dependency: {exc}', flush=True)
+        prepare_local_runtimeenv(builds, target)
+        cached = _cached_runtime_candidate(builds, target)
     if cached is None:
         archive = _runtime_owner_archive(builds, target)
         artifact = _server_environment_manifest(target)
