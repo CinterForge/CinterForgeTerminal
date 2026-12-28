@@ -59,9 +59,7 @@ def stage_card_catalog(builds: Path, destination: Path, *, local_manifest: Path 
             if stream.read(3) != b'\xff\xd8\xff':
                 raise RuntimeError(f'Generated Card is not JPEG: {source}')
         record = records.get(relative)
-        with source.open('rb') as stream:
-            checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
-        if not record or record['bytes'] != source.stat().st_size or record['sha256'] != checksum:
+        if not record or record['bytes'] != source.stat().st_size:
             raise RuntimeError(f'Generated Card differs from published Plugins manifest: {source}')
         parts = relative.split('/')
         if (len(parts) != 3 or parts[0] != 'Catalog' or parts[1] not in ('Packs', 'Templates')
@@ -72,6 +70,9 @@ def stage_card_catalog(builds: Path, destination: Path, *, local_manifest: Path 
         if target.exists():
             raise RuntimeError(f'Duplicate generated Card: {relative}')
         shutil.copy2(source, target)
+        if not contract.matches(target, record):
+            target.unlink(missing_ok=True)
+            raise RuntimeError(f'Generated Card differs from published Plugins manifest: {source}')
 
     def require_full(relative):
         full = records.get(relative.removeprefix('Catalog/'))
