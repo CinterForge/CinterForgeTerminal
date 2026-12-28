@@ -18,9 +18,10 @@ from urllib.parse import parse_qs, urlsplit
 PORT = 20350
 COOKIE = 'cinterforge_ucreg_session'
 ROUTES = {
-    '/api/me.php': 'GET', '/api/v1/accounts/me': 'GET',
-    '/api/login.php': 'POST', '/api/logout.php': 'POST',
-    '/api/manage_users.php': 'POST', '/api/v1/admin/licenses': 'POST',
+    '/api/v1/accounts/me': 'GET',
+    '/api/v1/accounts/identities/unlink': 'POST',
+    '/api/v1/auth/login': 'POST', '/api/v1/auth/logout': 'POST',
+    '/api/v1/admin/users': 'POST', '/api/v1/admin/licenses': 'POST',
     '/api/v1/auth/providers': 'GET', '/api/v1/auth/password': 'POST',
     '/api/v1/auth/start': 'POST', '/api/v1/auth/native/claim': 'POST',
     '/api/v1/admin/recovery': 'POST',
@@ -135,6 +136,47 @@ def serve_account(handler, method):
                 service.check_running()
             headers['X-Cinter-Native-Federation'] = 'client'
         status, payload, cookie = account_request(handler, method, route.path, body, headers)
+        if status == 200 and route.path == '/api/v1/accounts/me':
+            try:
+                snapshot = json.loads(payload)
+                identities = [identity for identity in snapshot.get('connected_identities', [])
+                              if isinstance(identity, dict) and identity.get('provider') == 'steam'
+                              and not identity.get('name') and isinstance(identity.get('reference'), str)
+                              and re.fullmatch(r'[0-9]{17}', identity['reference'])]
+                subjects = list(dict.fromkeys(identity['reference'] for identity in identities))
+                service = getattr(owner, 'card_service', None)
+                if subjects and service is not None:
+                    # The native host cannot import the isolated Server runtime.
+                    # Reuse the existing authenticated CardService connection.
+                    profiles = {}
+                    for offset in range(0, len(subjects), 32):
+                        requested = subjects[offset:offset+32]
+                        code, _, data = service.request('POST', '/api/v1/native/steam/profiles',
+                            body=json.dumps({'subjects': requested}).encode('utf-8'),
+                            content_type='application/json', accept='application/json')
+                        if code != 200:
+                            raise RuntimeError('Steam profile resolver returned HTTP ' + str(code))
+                        result = json.loads(data)['profiles']
+                        if not isinstance(result, dict):
+                            raise ValueError('Invalid Steam profile response')
+                        for subject in requested:
+                            profile = result.get(subject)
+                            if not isinstance(profile, dict):
+                                continue
+                            if (isinstance(profile.get('name'), str) and profile['name']
+                                    and profile.get('name_source') in ('local_steam_client', 'steam_web_api')):
+                                profiles[subject] = {'name': profile['name'], 'name_source': profile['name_source']}
+                            elif profile.get('name_status') in ('not_configured', 'credentials_rejected', 'not_returned', 'unavailable'):
+                                profiles[subject] = {'name_status': profile['name_status']}
+                    for identity in identities:
+                        profile = profiles.get(identity['reference'])
+                        if profile:
+                            identity.update(profile)
+                    if profiles:
+                        payload = json.dumps(snapshot, ensure_ascii=False).encode('utf-8')
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, HTTPException, TimeoutError) as exc:
+                # Optional presentation metadata must not break the verified session.
+                handler.log_message('WARN: Optional Steam profile lookup unavailable: %s', type(exc).__name__)
         if route.path == '/api/v1/auth/start' and status == 200:
             result = json.loads(payload)
             launch = urlsplit(result['url'])
@@ -199,7 +241,7 @@ def account_rights(handler):
             not native_request(handler)):
         return ()
     try:
-        status, body, _ = account_request(handler, 'GET', '/api/me.php', None, {})
+        status, body, _ = account_request(handler, 'GET', '/api/v1/accounts/me', None, {})
         if status == 200:
             import json
             result = json.loads(body)
