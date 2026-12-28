@@ -819,7 +819,7 @@ html[data-html-menus="hide"] #terminal-overlay > .terminal-titlebar { display:no
    in a persistent sibling of its replaceable workspace content. */
 #cinter-native-workspaces {
    position: absolute;
-   inset: 3.5rem 0 var(--app-workspace-bottom-clearance, 2rem) 0;
+   inset: var(--app-header-height, 3.5rem) 0 var(--app-workspace-bottom-clearance, 2rem) 0;
    display: flex;
    flex-direction: column;
    overflow: hidden;
@@ -839,24 +839,34 @@ html[data-cinter-global-menu][data-html-menus="show"] {
 #cinter-browser-menu {
    position: fixed;
    inset: 0 0 auto;
-   z-index: 6000;
+   z-index: 7002;
    min-height: 28px;
 }
 html[data-html-menus="hide"] #cinter-browser-menu { display: none; }
+/* Move the whole contextual header, not its individual controls. */
+html[data-cinter-global-menu] #appHeader[data-app-header] {
+   top: var(--cinter-browser-menu-offset);
+}
+@media (max-width: 720px) {
+   html[data-cinter-global-menu] #appHeader[data-app-header] .appHeader__workspace-panel {
+      top: calc(72px + var(--cinter-browser-menu-offset));
+      max-height: calc(100vh - 88px - var(--cinter-browser-menu-offset));
+   }
+}
 html[data-cinter-global-menu] [data-workspace-switcher][data-workspace-switcher-style="label-group"] {
    top: calc(4px + var(--cinter-browser-menu-offset));
 }
-html[data-cinter-global-menu] :is(#ProfileButton, #ProfileIdentity, #HelpButton) {
+html[data-cinter-global-menu] :is(#ProfileButton, #ProfileIdentity, #HelpButton):not(#appHeader *) {
    top: calc(1rem + var(--cinter-browser-menu-offset));
 }
-html[data-cinter-global-menu] #CinterButton {
+html[data-cinter-global-menu] #CinterButton:not(#appHeader *) {
    top: calc(.5rem + var(--cinter-browser-menu-offset));
 }
 html[data-cinter-global-menu] #workspace[data-workspace-container] {
    top: var(--cinter-browser-menu-offset);
 }
 html[data-cinter-global-menu] #cinter-native-workspaces {
-   top: calc(3.5rem + var(--cinter-browser-menu-offset));
+   top: calc(var(--app-header-height, 3.5rem) + var(--cinter-browser-menu-offset));
 }
 html[data-cinter-global-menu] :is(#ThreeDContainerMaster, #ZoomifyContainerMaster) {
    top: var(--cinter-browser-menu-offset);

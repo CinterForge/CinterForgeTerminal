@@ -232,6 +232,11 @@ def test_browser_debug_menu_survives_workspace_switch(tmp_path):
     if not executable:
         pytest.skip('Chromium not installed')
     (tmp_path / 'index.html').write_text('''<html><head></head><body id="mainBody">
+        <header id="appHeader" data-app-header>
+          <button class="appHeader__brand">Terminal</button>
+          <section class="appHeader__workspace-panel" hidden></section>
+          <div class="appHeader__global-actions"><button id="ProfileButton">Profile</button></div>
+        </header>
         <div data-workspace-switcher data-workspace-switcher-style="label-group"></div>
         <div id="workspace" data-workspace-container></div></body></html>''')
     terminal = REPO / 'webapp'
@@ -248,13 +253,18 @@ def test_browser_debug_menu_survives_workspace_switch(tmp_path):
                 page.goto('about:blank')
                 page.set_content(html)
                 page.evaluate('catalog => { window.fetch = async () => new Response(JSON.stringify(catalog)); }', catalog)
-                page.add_style_tag(content='[data-workspace-switcher]{position:fixed;top:4px;height:48px} '
-                                           '#workspace{position:absolute;top:0;bottom:2rem}')
+                page.add_style_tag(content=':root{--app-header-height:64px} body{margin:0} '
+                                           '#appHeader[data-app-header]{position:relative;z-index:6000;display:flex;height:var(--app-header-height)} '
+                                           '#appHeader[data-app-header] .appHeader__global-actions{margin-left:auto} '
+                                           '#appHeader[data-app-header] .appHeader__global-actions > #ProfileButton{position:static;inset:auto} '
+                                           '[data-workspace-switcher]{position:fixed;top:4px;height:48px} '
+                                           '#workspace{position:absolute;top:0;bottom:2rem} '
+                                           '@media(max-width:720px){#appHeader[data-app-header] .appHeader__workspace-panel{position:fixed;top:72px;max-height:calc(100vh - 88px)}}')
                 page.add_style_tag(path=css)
                 page.add_script_tag(path=terminal / 'client/CinterForgeDesktopBootstrap.js')
                 page.add_script_tag(path=terminal / 'client/CinterForgeDesktop.js')
-                page.evaluate("""() => { window.CinterForgeClientState = {
-                    $: id => document.getElementById(id), platform: 'mac',
+                page.evaluate("""() => { window.Cinter = {gDesktopEntitlementTest: false}; window.CinterForgeClientState = {
+                    $: id => document.getElementById(id), platform: 'mac', ownerURL: path => path,
                     CODE_MENU_NAMES: [], titleMenus: [], nativeEvent: async () => {},
                     api: async () => ({folders_ready: true})
                 }; }""")
@@ -272,6 +282,19 @@ def test_browser_debug_menu_survives_workspace_switch(tmp_path):
                     page.set_viewport_size({'width': width, 'height': 800})
                     page.wait_for_function("""() => document.querySelector('[data-workspace-switcher]').getBoundingClientRect().top >=
                         document.querySelector('#cinter-browser-menu').getBoundingClientRect().bottom""")
+                    page.evaluate('CinterForgeDesktop.setVisible(true)')
+                    # The contextual app header is a separate mount from the legacy switcher.
+                    # Verify the entire row and native session clear the actual menu height.
+                    page.wait_for_function("""() => {
+                        const menu = document.getElementById('cinter-browser-menu').getBoundingClientRect();
+                        const header = document.getElementById('appHeader').getBoundingClientRect();
+                        const session = document.getElementById('cinter-native-workspaces').getBoundingClientRect();
+                        const workspace = document.getElementById('workspace').getBoundingClientRect();
+                        return Math.abs(header.top - menu.bottom) < 1 &&
+                            Math.abs(session.top - header.bottom) < 1 &&
+                            Math.abs(workspace.top - menu.bottom) < 1 &&
+                            (innerWidth > 720 || Math.abs(parseFloat(getComputedStyle(document.querySelector('.appHeader__workspace-panel')).top) - menu.bottom - 72) < 1);
+                    }""", timeout=2000)
                     page.evaluate('CinterForgeDesktop.setVisible(false)')
                     assert menu.is_visible()
                     menu.locator(':scope > details > summary').first.click()
@@ -309,9 +332,18 @@ def test_browser_debug_menu_survives_workspace_switch(tmp_path):
                 assert page.locator('#codeoss-frame').is_visible()
                 page.evaluate("document.documentElement.dataset.htmlMenus = 'hide'")
                 assert not menu.is_visible()
-                page.wait_for_function("document.querySelector('[data-workspace-switcher]').getBoundingClientRect().top === 4")
+                page.wait_for_function("""() => {
+                    const header = document.getElementById('appHeader').getBoundingClientRect();
+                    const session = document.getElementById('cinter-native-workspaces').getBoundingClientRect();
+                    return document.querySelector('[data-workspace-switcher]').getBoundingClientRect().top === 4 &&
+                        header.top === 0 && Math.abs(session.top - header.bottom) < 1;
+                }""")
                 page.evaluate("document.documentElement.dataset.htmlMenus = 'show'")
                 assert menu.is_visible()
+                page.wait_for_function("""() => {
+                    const menu = document.getElementById('cinter-browser-menu').getBoundingClientRect();
+                    return Math.abs(document.getElementById('appHeader').getBoundingClientRect().top - menu.bottom) < 1;
+                }""")
         finally:
             browser.close()
 
@@ -2173,6 +2205,8 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
         path.write_bytes(store[key])
         return hashlib.sha256(store[key]).hexdigest()
 
+    checks = []
+    monkeypatch.setattr(library, 'require_publish_service', lambda: checks.append('publish'))
     monkeypatch.setattr(library.r2, '_load_config', configure)
     monkeypatch.setattr(library.r2, '_request', request)
     monkeypatch.setattr(library.r2, '_put_file', put)
@@ -2187,7 +2221,10 @@ def test_terminal_private_library_commands(tmp_path, monkeypatch, kind, folder,
         monkeypatch.setenv('CINTERFORGE_ROOT', str(root))
         monkeypatch.setenv('CINTER_BUILDS_ROOT', str(builds))
         driver = runpy.run_path(str(REPO / 'Cinter'))
-        return driver['main']([action, kind, 'internal', *options])
+        before = len(checks)
+        result = driver['main']([action, kind, 'internal', *options])
+        assert len(checks) == before + (action == 'publish')
+        return result
 
     content_files = ('Templates/SVG/Current.svg', 'Templates/RAG/cinter/records.jsonl',
                      'RAG/corpus/records.jsonl',

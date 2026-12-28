@@ -231,9 +231,9 @@ def _run_with_persistent_lifecycle_log(arguments: list[str]) -> int:
     return exit_code
 
 
-def invoke(*args: str) -> None:
+def invoke(*args: str, cwd: Path = REPO) -> None:
     print('[CinterForgeTerminal] ' + ' '.join(args), flush=True)
-    subprocess.run(args, cwd=REPO, check=True,
+    subprocess.run(args, cwd=cwd, check=True,
                    env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))
 
 
@@ -417,6 +417,13 @@ def main(argv: list[str]) -> int:
     its application/channel rather than inferring targets or publishing in
     response to a general Setup/Build/Stage action.
     """
+    private_library = len(argv) >= 2 and argv[1] in ('assets', 'stories', 'content')
+    if argv and not private_library and (argv[0] in ('publish', 'all') or argv[:2] == ['host', 'publish']):
+        # all dev and ordinary all do not publish. Do not require a live
+        # service even to enter those local lifecycles.
+        if argv[0] != 'all' or 'publish' in argv[2:3]:
+            invoke(sys.executable, '-B', '-m', 'cf.hosted.federation_publish', 'terminal', *argv,
+                   cwd=REPO.parent / 'CinterForgeServer')
     if argv[:2] == ['run', 'local']:
         from host.lifecycle.development import command
         return command(REPO, BUILDS, argv)

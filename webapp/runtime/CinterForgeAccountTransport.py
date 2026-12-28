@@ -12,7 +12,8 @@ from pathlib import Path
 import re
 import subprocess
 import threading
-from urllib.parse import urlsplit
+import webbrowser
+from urllib.parse import parse_qs, urlsplit
 
 PORT = 20350
 COOKIE = 'cinterforge_ucreg_session'
@@ -21,6 +22,7 @@ ROUTES = {
     '/api/login.php': 'POST', '/api/logout.php': 'POST',
     '/api/manage_users.php': 'POST', '/api/v1/admin/licenses': 'POST',
     '/api/v1/auth/providers': 'GET', '/api/v1/auth/password': 'POST',
+    '/api/v1/auth/start': 'POST', '/api/v1/auth/native/claim': 'POST',
     '/api/v1/admin/recovery': 'POST',
 }
 
@@ -121,8 +123,34 @@ def serve_account(handler, method):
             csrf = handler.headers.get('X-CSRF-Token', '')
             if csrf:
                 headers['X-CSRF-Token'] = csrf
+        federation = route.path in ('/api/v1/auth/providers','/api/v1/auth/start','/api/v1/auth/native/claim')
+        if federation:
+            # CardService already owns the registered localhost:20380 browser
+            # callback. Never open a new service or navigate the native WebView.
+            if route.path == '/api/v1/auth/start':
+                service = getattr(owner,'card_service',None)
+                if service is None:
+                    handler._json(503, {'error':'Local Card service is not ready for browser sign-in'})
+                    return True
+                service.check_running()
+            headers['X-Cinter-Native-Federation'] = 'client'
         status, payload, cookie = account_request(handler, method, route.path, body, headers)
-    except (OSError, ValueError, RuntimeError, TimeoutError, HTTPException, CookieError):
+        if route.path == '/api/v1/auth/start' and status == 200:
+            result = json.loads(payload)
+            launch = urlsplit(result['url'])
+            ticket = parse_qs(launch.query)
+            if (launch.scheme != 'http' or launch.netloc != 'localhost:20380'
+                    or launch.path != '/api/v1/auth/native/launch' or launch.fragment
+                    or set(ticket) != {'ticket'} or len(ticket['ticket']) != 1
+                    or not re.fullmatch('[A-Za-z0-9_-]{64}',ticket['ticket'][0])
+                    or not re.fullmatch('[A-Za-z0-9_-]{64}',result.get('claim',''))):
+                raise RuntimeError('Invalid native browser authorization response')
+            if not webbrowser.open(result['url'], new=2):
+                handler._json(503, {'error':'Could not open the external browser for sign-in'})
+                return True
+            # Only the native WebView receives the claim, not the browser URL.
+            payload = json.dumps({'success':True,'claim':result['claim']}).encode()
+    except (OSError, ValueError, RuntimeError, TimeoutError, HTTPException, CookieError, KeyError, TypeError, webbrowser.Error):
         handler._json(503, {'error':'Local UCReg account service unavailable. Check the Server UCReg service.'})
         return True
     handler.send_response(status)

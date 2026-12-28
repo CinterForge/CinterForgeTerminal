@@ -3,7 +3,8 @@
 Port of CraftMaster lifecycle/library_sync.py (Drop 37), restricted to R2.
 Keep its manifest schemas, object keys, automatic internal revision policy
 and receipt paths compatible with CraftMaster. SSH deployment remains exclusively in CraftMaster.
-Reuse Terminal's authenticated R2 transport; no sibling checkout is required.
+Reuse Terminal's authenticated R2 transport. Publish uses the Server-owned
+service preflight; report and Setup remain standalone.
 """
 from __future__ import annotations
 
@@ -16,6 +17,8 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 
 from host.publishing import cloudflare_r2_sync as r2
@@ -846,6 +849,11 @@ def synchronize(root, builds, kind, identity, transport, action, scratch, *, sel
     return status
 
 
+def require_publish_service():
+    server = Path(__file__).resolve().parents[3] / 'CinterForgeServer'
+    subprocess.run([sys.executable, '-B', '-m', 'cf.hosted.federation_publish'], cwd=server, check=True)
+
+
 def command(builds, argv):
     """Report, download or publish explicitly selected private authored content."""
     action, kind = argv[:2]
@@ -857,6 +865,8 @@ def command(builds, argv):
     options = parser.parse_args(argv[2:])
     if action == 'publish' and os.environ.get('CINTERFORGE_SETUP_DISABLE_UPLOADS') == '1':
         raise RuntimeError('Publishing disabled on this machine')
+    if action == 'publish':
+        require_publish_service()
 
     config_path = Path(os.environ.get('CINTERFORGE_CLOUDFLARE_CONFIG') or
                        os.environ.get('CINTER_CLOUDFLARE_CONFIG') or
