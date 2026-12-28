@@ -358,6 +358,18 @@ def _reboot_running_terminal(component: str) -> int:
 
 
 
+def _prepare_published_card_catalog() -> None:
+    """Release Setup consumes the Plugins owner publication, not local dev Cards."""
+    plugins = REPO.parent / 'CinterForgePlugins'
+    if not (plugins / 'pipeline/publish.py').is_file():
+        raise RuntimeError(f'Missing Plugins owner source: {plugins}')
+    # Keep the owner imports isolated from Terminal and leave the parent cwd intact.
+    script = ('from pathlib import Path; import sys; '
+              'from pipeline.publish import prepare_release_catalog; '
+              'prepare_release_catalog(Path.cwd(), Path(sys.argv[1]))')
+    subprocess.run([sys.executable, '-B', '-c', script, str(BUILDS)], cwd=plugins, check=True)
+
+
 def _runtime_environment_for_apps(phase: str, targets: tuple[str, ...]) -> None:
     """Install the independent Server RuntimeEnv only for this native host.
 
@@ -508,6 +520,7 @@ def main(argv: list[str]) -> int:
         ensure_terminal_sources(BUILDS, targets=('win',))
         from host.lifecycle.craftmaster_dependency import refresh_craftmaster_java
         refresh_craftmaster_java(BUILDS)
+        _prepare_published_card_catalog()
         _runtime_environment_for_apps('setup', ('win',))
         from host.lifecycle.craftmaster_dependency import prepare_server_test_fixture
         prepare_server_test_fixture(BUILDS)
@@ -577,6 +590,7 @@ def main(argv: list[str]) -> int:
         ensure_terminal_sources(BUILDS, targets=craft_targets)
         from host.lifecycle.craftmaster_dependency import refresh_craftmaster_java
         refresh_craftmaster_java(BUILDS)
+        _prepare_published_card_catalog()
         _runtime_environment_for_apps('setup', craft_targets)
         from host.lifecycle.craftmaster_dependency import prepare_server_test_fixture
         prepare_server_test_fixture(BUILDS)
