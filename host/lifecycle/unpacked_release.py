@@ -248,11 +248,6 @@ def build_four(builds: Path, *, release: str | None = None,
             # or Publish; Stage uses the verified seal verbatim.
             signed_root = builds / 'Applications/CinterForgeTerminal/Prepared/MacSigned'
             signed_root.mkdir(parents=True, exist_ok=True)
-            old_signed = signed_root / 'MacSignedRelease' / up.APP_ROOTS[target]
-            if old_signed.exists():
-                if old_signed.is_symlink() or not old_signed.is_dir():
-                    raise RuntimeError('Unsafe old signed Mac Build copy')
-                shutil.rmtree(old_signed)
             assets = up._signed_mac_zip_assets(assets, signed_root, notarize=False)
         entries: dict[str, dict] = {}
         for name, value in sorted(assets.items()):

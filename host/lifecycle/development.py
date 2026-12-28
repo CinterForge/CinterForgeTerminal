@@ -449,7 +449,7 @@ def cleanup_stage_transaction(temporary):
         temporary, report=report, validate=validate)
 
 
-def replace_tree(destination, populate, *, scratch=None):
+def replace_tree(destination, populate, *, scratch=None, preserve_name=False):
     """Verify a candidate before replacing a tree; retain a failed rollback.
 
     Installed apps must use private Builds scratch, not a directory visible
@@ -465,6 +465,9 @@ def replace_tree(destination, populate, *, scratch=None):
         raise RuntimeError(f'Development stage requires same-volume scratch: {scratch} and {destination.parent}')
     temporary = Path(tempfile.mkdtemp(prefix='dev-stage-', dir=scratch))
     candidate, backup = temporary / 'Candidate', temporary / 'Previous'
+    if preserve_name:
+        candidate.mkdir()
+        candidate = candidate / destination.name
     committed = False
     try:
         populate(candidate)
@@ -512,7 +515,9 @@ def staged_source_mismatches(pairs):
 def build_integrated_webapp(web, builds, site, hugo, env):
     """Require the WebApp producer to consume the same catalog we verify."""
     producer = web / 'tools/build_integrated_webapps.py'
-    catalog = builds / 'Intermediates/Packs/manifest.json'
+    from host.lifecycle.webapp_dependency import BUNDLE
+    catalog = builds / ('Packs/Manifest/plugins_distribution.json' if site == builds / BUNDLE
+                        else 'Intermediates/Packs/manifest.json')
     if not catalog.is_file() or catalog.is_symlink():
         raise RuntimeError(f'Canonical Pack catalog missing or invalid: {catalog}')
     expected = sha(catalog)
@@ -521,6 +526,57 @@ def build_integrated_webapp(web, builds, site, hugo, env):
     run(web, sys.executable, '-B', producer, '--builds', builds,
         '--local-dev', site, '--hugo', hugo,
         '--collection-catalog-sha256', expected, env=env)
+
+
+def integrated_hugo(native_root, env):
+    hugo = shutil.which(env.get('CINTER_HUGO') or 'hugo', path=env.get('PATH'))
+    if not hugo:
+        for possible in (native_root / 'Tools/Hugo/bin/hugo', native_root / 'Tools/Hugo/hugo'):
+            if possible.is_file() and os.access(possible, os.X_OK):
+                hugo = str(possible)
+                break
+    if not hugo:
+        raise RuntimeError('Hugo is missing from the prepared developer tools')
+    return str(Path(hugo).resolve())
+
+
+def integrated_webapp_inputs(web, builds, hugo, catalog):
+    workspace = web.parent
+    terminal = workspace / 'CinterForgeTerminal/webapp'
+    plugins = workspace / 'CinterForgePlugins/Assistants'
+    return [web / name for name in ('config', 'content', 'layouts', 'static', 'Assets',
+                                    'data', 'themes', 'archetypes', 'tools', 'runtime')] + [
+        builds / 'CreativeSuite/Built/cfconverter/web/2026',
+        workspace / 'cinterforge-craftmaster/terrain/studio',
+        builds / 'Intermediates/Plugins/FAQ/Approved', catalog,
+        builds / 'InteractiveFiction/CodeOSS/Web',
+        builds / 'Applications/CinterForgeTerminal/Dependencies/Voxel/Web',
+        builds / 'InteractiveFiction/CodeDemo',
+        builds / 'InteractiveFiction/Dialogue/Runtime/2.2.1/StandardBrain',
+        plugins / 'Cinter Assistant/PluginCode/SOURCE-Timestamp.js',
+        plugins / 'Identifire/PluginCode', Path(hugo),
+        Path(__file__), Path(__file__).with_name('webapp_dependency.py'),
+        *[terminal / name for name in ('index.html', 'CinterForgeTerminal.js', 'client',
+            'css', 'data', 'ocr', 'joshua', 'codeoss/CinterForgeCodeOSS.js')]]
+
+
+def build_release_webapp(repo, builds):
+    from host.lifecycle.webapp_dependency import BUNDLE, workspace_site_files
+    from webapp.runtime.CinterForgePaths import application_root
+    web = repo.parent / 'CinterForgeWebApp'
+    env = dict(os.environ)
+    hugo = integrated_hugo(application_root(), env)
+    catalog = builds / 'Packs/Manifest/plugins_distribution.json'
+    site = builds / BUNDLE
+    state = Receipts(builds / 'Intermediates/WebApps')
+    inputs = integrated_webapp_inputs(web, builds, hugo, catalog)
+    def assemble():
+        before = state.fingerprint(inputs)
+        build_integrated_webapp(web, builds, site, hugo, env)
+        if state.fingerprint(inputs) != before:
+            raise RuntimeError('Native WebApp inputs changed during Build; no current Build receipt issued')
+    state.phase('Native release WebApp', inputs, [site], assemble)
+    workspace_site_files(builds)
 
 
 def refresh_dev_documentation(state, repo, builds, runtime):
@@ -970,19 +1026,9 @@ def _assemble_stopped(repo, builds, destination):
                 lambda: (owner(converter, 'build', 'web', '--local-dev', entry='CC'),
                          owner(converter, 'stage', 'web', entry='CC')))
     # Same integrated Hugo builder, explicit local output. No corporate site or ZIP.
-    hugo = os.environ.get('CINTER_HUGO') or shutil.which('hugo', path=env['PATH'])
-    if not hugo:
-        for possible in (native_root / 'Tools/Hugo/bin/hugo', native_root / 'Tools/Hugo/hugo'):
-            if possible.is_file():
-                hugo = str(possible)
-                break
-    if not hugo:
-        raise RuntimeError('Hugo is missing; install the existing Hugo tool or set CINTER_HUGO')
+    hugo = integrated_hugo(native_root, env)
     site = dev / 'WebApp'
-    web_inputs = [web / name for name in ('config', 'content', 'layouts', 'static', 'Assets', 'data', 'themes', 'tools', 'runtime')]
-    web_inputs += [converter_web, cm / 'terrain/studio', approved, pack_catalog,
-                   builds / 'InteractiveFiction/CodeOSS/Web',
-                   assets.voxel_root(builds) / 'Web', Path(hugo)]
+    web_inputs = integrated_webapp_inputs(web, builds, hugo, pack_catalog)
     web_source_pairs = [(web / 'static' / name, site / 'websites/dev' / name)
                         for name in ('Code/CinterForge.js', 'Code/Workspaces/Workspaces.json',
                                      'Code/Workspaces/Universe/Universe.js',

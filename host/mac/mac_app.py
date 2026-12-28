@@ -902,6 +902,15 @@ def stage(builds: Path) -> Path:
     if not python.is_file():
         raise RuntimeError('Mac portable Python missing; run ./Cinter stage mac')
     app = application(builds)
+    from host.lifecycle.development import replace_tree
+    replace_tree(app, lambda candidate: _populate_app(builds, candidate, source),
+                 scratch=builds / 'Intermediates/CinterForgeTerminal/MacAppTransactions',
+                 preserve_name=True)
+    print('[MAC APP] staged ' + str(app), flush=True)
+    return app
+
+
+def _populate_app(builds: Path, app: Path, source: Path) -> None:
     macos = app / 'Contents/MacOS'
     macos.mkdir(parents=True, exist_ok=True)
     launcher = macos / 'CinterForgeTerminal'
@@ -943,8 +952,6 @@ def stage(builds: Path) -> Path:
         _environment_manifest(archive, 'mac', 'arm64')
         environment_manifest = json.loads(archive.read('manifest.json'))
     _sign_and_verify(app, environment_manifest=environment_manifest)
-    print('[MAC APP] staged ' + str(app), flush=True)
-    return app
 
 
 def launch(builds: Path, *, verify: bool = False) -> Path:

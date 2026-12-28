@@ -33,6 +33,8 @@ CinterForge Terminal brings games, historical computers, Minecraft server manage
 
 Development uses the existing `./Cinter all dev` lifecycle. Detached stage cleanup uses the ServerSDK generated-filesystem owner; bounded recovery stays within the ordinary invocation. `host/codeoss` and `host/lifecycle` are the authored owners, not duplicated under `webapp`. The December 28 recovery change requires real Mac acceptance; a successful rerun of the previous build is not acceptance.
 
+Native release Build also consumes the current authored WebApp through its existing integrated producer, not a previously self-verified site. The release catalog uses the Plugins publication. Complete candidate WebApp and macOS application trees are verified before promotion; Mac Test compares the installed WebApp with the owner product. Startup logs identify the exact site in use. The existing `./Cinter all all publish beta` command is unchanged; real native/UI release acceptance is still required.
+
 ## What can you do with it?
 
 ### Play 68 games

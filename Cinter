@@ -690,8 +690,6 @@ def main(argv: list[str]) -> int:
         if platform.system() != 'Darwin':
             raise RuntimeError('The application release orchestrator currently requires macOS/Xcode; '
                                'run target-native acceptance separately before production publish')
-        from host.lifecycle.webapp_dependency import workspace_site_files
-        workspace_site_files(BUILDS)
         _runtime_environment_for_apps('build', ('mac', 'linux', 'win'))
         # Read the Release Team / Developer ID choice set once in Xcode's UI.
         # This only selects signing references from Keychain: no provisioning,
@@ -715,6 +713,8 @@ def main(argv: list[str]) -> int:
         ensure_codeoss(REPO)
         from host.lifecycle.assets_dependency import build_voxel_browser
         build_voxel_browser(BUILDS)
+        from host.lifecycle.development import build_release_webapp
+        build_release_webapp(REPO, BUILDS)
         invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'host', 'build', '--application-shell')
         invoke(sys.executable, '-B', str(REPO / 'host/linux/lifecycle.py'), 'verify')
         invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'host', 'stage')
@@ -829,6 +829,8 @@ def main(argv: list[str]) -> int:
                 app = _installed_release_path(application_root_path(), 'mac', HOST_RELEASE) / APP_ROOTS['mac']
                 verify_embedded_craftmaster(app, 'mac')
                 verify_current_embedded_dependencies(BUILDS, app, 'mac')
+                from host.lifecycle.webapp_dependency import verify_workspace_site
+                verify_workspace_site(BUILDS, app / 'Contents/Resources/Builds')
                 _run_automated_regression_tests()
             else:
                 invoke(sys.executable, '-B', '-m', 'host.mac.mac_app', action,
@@ -836,8 +838,6 @@ def main(argv: list[str]) -> int:
         return 0
     if len(argv) == 2 and argv[0] == 'build' and argv[1] in ('mac', 'linux', 'win'):
         target = argv[1]
-        from host.lifecycle.webapp_dependency import workspace_site_files
-        workspace_site_files(BUILDS)
         _runtime_environment_for_apps('build', (target,))
         native = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}.get(platform.system())
         if target == 'mac' and native == 'mac':
@@ -851,6 +851,8 @@ def main(argv: list[str]) -> int:
             ensure_codeoss(REPO)
             from host.lifecycle.assets_dependency import build_voxel_browser
             build_voxel_browser(BUILDS)
+            from host.lifecycle.development import build_release_webapp
+            build_release_webapp(REPO, BUILDS)
             invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'host', 'build', '--application-shell')
             invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'host', 'stage')
             invoke(sys.executable, '-B', '-m', 'host.mac.mac_app', 'stage', '--builds', str(BUILDS))
@@ -892,6 +894,9 @@ def main(argv: list[str]) -> int:
             invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'host', 'build', '--application-shell')
         else:
             raise RuntimeError(f'Target {target} requires its native/cross runner')
+        if target != 'mac':
+            from host.lifecycle.development import build_release_webapp
+            build_release_webapp(REPO, BUILDS)
         from host.lifecycle.unpacked_release import build_four
         build_four(BUILDS, targets=(target,))
         return 0

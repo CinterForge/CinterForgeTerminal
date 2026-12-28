@@ -237,11 +237,17 @@ class CinterForgeHTTPServer(NumericHTTPServer):
         self.log_event('external capabilities: assets=' + str(self.capabilities['assets'])
                        + ' discord=' + str(self.capabilities['discord']))
         self.log_event('backend ready; platform=' + self.system + ' port=' + str(self.server_port))
+        from runtime.CinterForgeDesktop import desktop_site
+        site = desktop_site(self.builds)
+        index = site / 'index.html'
+        try:
+            fingerprint = hashlib.sha256(index.read_bytes()).hexdigest()
+        except FileNotFoundError:
+            fingerprint = 'missing'
+        except OSError as error:
+            fingerprint = f'unreadable ({error})'
+        self.log_event(f'WebApp root={site} index_sha256={fingerprint}')
         if self.browser_debug or os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') == 'developer':
-            from runtime.CinterForgeDesktop import desktop_site
-            site = desktop_site(self.builds)
-            index = site / 'index.html'
-            fingerprint = hashlib.sha256(index.read_bytes()).hexdigest() if index.is_file() else 'missing'
             self.log_event(f'developer host=Terminal policy=Full pid={os.getpid()} builds={self.builds} '
                            f'web_root={site} host_root={_CinterForgeSettings.ASSETS} '
                            f'index_sha256={fingerprint} server_log={self.log.path}')

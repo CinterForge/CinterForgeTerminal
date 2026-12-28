@@ -1017,26 +1017,30 @@ def _signed_mac_zip_assets(source: dict[str, Path | bytes], staging: Path,
     Python caches or modify its existing signature to prepare a distribution.
     """
     app_name = APP_ROOTS['mac']
-    app = staging / 'MacSignedRelease' / app_name
-    for name, value in sorted(source.items()):
-        relative = Path(name)
-        if (not relative.parts or relative.parts[0] != app_name or
-                '..' in relative.parts or _python_cache_member(relative)):
-            raise RuntimeError('Unsafe macOS packaging input: ' + name)
-        output = app.joinpath(*relative.parts[1:])
-        output.parent.mkdir(parents=True, exist_ok=True)
-        if isinstance(value, bytes):
-            output.write_bytes(value)
-        else:
-            # _files_under already resolves internal aliases; copy regular
-            # bytes so the ZIP and the signed app have identical structure.
-            shutil.copy2(value, output)
-        output.chmod(_release_file_mode(name, value))
-    from host.mac.mac_app import _sign_and_verify
-    _sign_and_verify(app)
-    if notarize and os.environ.get('CINTER_MAC_SIGN_IDENTITY', '').strip():
-        _notarize_mac_app(app, staging)
-    return _files_under(app, app_name)
+    from host.lifecycle.development import replace_tree
+    destination = staging / 'MacSignedRelease'
+    def populate(candidate):
+        app = candidate / app_name
+        for name, value in sorted(source.items()):
+            relative = Path(name)
+            if (not relative.parts or relative.parts[0] != app_name or
+                    '..' in relative.parts or _python_cache_member(relative)):
+                raise RuntimeError('Unsafe macOS packaging input: ' + name)
+            output = app.joinpath(*relative.parts[1:])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(value, bytes):
+                output.write_bytes(value)
+            else:
+                # _files_under already resolves internal aliases; copy regular
+                # bytes so the ZIP and the signed app have identical structure.
+                shutil.copy2(value, output)
+            output.chmod(_release_file_mode(name, value))
+        from host.mac.mac_app import _sign_and_verify
+        _sign_and_verify(app)
+        if notarize and os.environ.get('CINTER_MAC_SIGN_IDENTITY', '').strip():
+            _notarize_mac_app(app, staging)
+    replace_tree(destination, populate)
+    return _files_under(destination / app_name, app_name)
 
 
 def _notarize_mac_app(app: Path, staging: Path) -> None:

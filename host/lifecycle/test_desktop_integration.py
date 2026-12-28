@@ -3592,9 +3592,10 @@ def test_dev_application_stage_reuses_healthy_install_and_repairs_damage(tmp_pat
 
 
 @pytest.mark.parametrize('failure', ['populate', 'rename', 'restore'])
-def test_dev_tree_stage_preserves_previous_on_failure(tmp_path, monkeypatch, failure):
+@pytest.mark.parametrize('preserve_name', [False, True])
+def test_dev_tree_stage_preserves_previous_on_failure(tmp_path, monkeypatch, failure, preserve_name):
     from host.lifecycle import development as dev
-    destination = tmp_path / 'Installed/App'
+    destination = tmp_path / 'Installed/App.app'
     destination.mkdir(parents=True)
     (destination / 'payload').write_text('previous')
     scratch = tmp_path / 'Builds/Intermediates/Transactions'
@@ -3607,13 +3608,13 @@ def test_dev_tree_stage_preserves_previous_on_failure(tmp_path, monkeypatch, fai
             raise OSError('candidate verification failed')
 
     def rename(path, target):
-        if path.name == 'Candidate' or (failure == 'restore' and path.name == 'Previous'):
+        if path.name == 'Candidate' or (preserve_name and path.parent.name == 'Candidate') or (failure == 'restore' and path.name == 'Previous'):
             raise OSError('simulated rename failure')
         return original_rename(path, target)
 
     monkeypatch.setattr(Path, 'rename', rename)
     with pytest.raises(OSError) as caught:
-        dev.replace_tree(destination, populate, scratch=scratch)
+        dev.replace_tree(destination, populate, scratch=scratch, preserve_name=preserve_name)
     if failure == 'restore':
         retained = list(scratch.glob('dev-stage-*/Previous/payload'))
         assert len(retained) == 1 and retained[0].read_text() == 'previous'
@@ -3622,6 +3623,45 @@ def test_dev_tree_stage_preserves_previous_on_failure(tmp_path, monkeypatch, fai
         assert (destination / 'payload').read_text() == 'previous'
         assert not list(scratch.iterdir())
     assert not list(destination.parent.glob('dev-stage-*'))
+
+
+def test_mac_release_candidates_preserve_previous_bundle_on_failure(tmp_path, monkeypatch):
+    from host.mac import mac_app
+    from host.python import manager
+    from host.lifecycle import universal_package as package
+    builds = tmp_path / 'Builds'
+    host = builds / 'Python/Host/mac/arm64' / mac_app.HOST_RELEASE
+    binary = host / 'bin/CinterForgeTerminal'
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b'\xcf\xfa\xed\xfe')
+    python = builds / 'Python/Environments/mac/arm64/cinterterminalenv/bin/python'
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b'fixture')
+    app = mac_app.application(builds)
+    app.mkdir(parents=True)
+    (app / 'previous').write_text('previous app')
+    monkeypatch.setattr(manager, '_verify_host_stage', lambda *a, **k: {'features': {'application_shell': True}})
+    monkeypatch.setattr(mac_app, 'build_icns', lambda icon, destination, builds: destination.write_bytes(b'fixture icon'))
+    def fail_resources(builds, candidate):
+        assert candidate.name == app.name and candidate != app
+        (candidate / 'Contents/Resources/new-site').write_text('candidate')
+        raise RuntimeError('CardService staging failed')
+    monkeypatch.setattr(mac_app, '_stage_complete_resources', fail_resources)
+    with pytest.raises(RuntimeError, match='CardService staging failed'):
+        mac_app.stage(builds)
+    assert (app / 'previous').read_text() == 'previous app'
+    assert not (app / 'Contents').exists()
+    signed = builds / 'Prepared/MacSigned'
+    previous = signed / 'MacSignedRelease' / app.name
+    previous.mkdir(parents=True)
+    (previous / 'previous').write_text('signed app')
+    def fail_sign(candidate):
+        assert candidate.name == app.name and candidate != previous
+        raise RuntimeError('signing failed')
+    monkeypatch.setattr(mac_app, '_sign_and_verify', fail_sign)
+    with pytest.raises(RuntimeError, match='signing failed'):
+        package._signed_mac_zip_assets({app.name + '/Contents/Info.plist': b'fixture'}, signed, notarize=False)
+    assert (previous / 'previous').read_text() == 'signed app'
 
 
 @pytest.mark.parametrize('connect_result', [0, 61])
@@ -4621,6 +4661,77 @@ def test_dev_webapp_requires_canonical_catalog_contract(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match='Canonical Pack catalog missing'):
         dev.build_integrated_webapp(web, builds, site, '/fixture/hugo', {})
     assert len(calls) == 1
+
+
+def test_release_webapp_replaces_stale_bundle_and_preserves_verified_site(tmp_path, monkeypatch):
+    """Run the actual native release owner subprocess; substitute only absent compiler/owner outputs."""
+    import sys
+    from host.lifecycle import development as dev
+    from host.lifecycle.webapp_dependency import BUNDLE, SITE, workspace_site_files
+    from host.lifecycle.webapp_dependency import _REQUIRED
+    builds = tmp_path / 'Builds'
+    def write(relative, text):
+        path = builds / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+    # An obsolete site can have a completely valid self-manifest.
+    for name in _REQUIRED:
+        write(SITE / name, 'old site')
+    old_manifest = {'schema': 'cinterforge.webapp.bundle.v1', 'version': '2026',
+                    'launchable_webapps': ['CinterForgeWebApp'],
+                    'files': {f'websites/dev/{name}': dev.sha(builds / SITE / name) for name in _REQUIRED}}
+    write(BUNDLE / 'manifest.json', json.dumps(old_manifest))
+    assert workspace_site_files(builds)['index.html'].read_text() == 'old site'
+    published = {'schema': 'cinterforge.plugins.distribution.v2', 'family': 'Native',
+                 'channel': 'beta', 'catalog': {'collection': [{'content_id': 'PACK-Published'}]}}
+    publication = write('Packs/Manifest/plugins_distribution.json', json.dumps(published))
+    write('Intermediates/Packs/manifest.json', '{"count":1,"packs":[{"content_id":"PACK-Private"}]}')
+    write('Intermediates/Plugins/FAQ/Approved/catalog.json',
+          '{"schema":"cinterforge.plugins.browser-packs.v1","packs":[]}')
+    for name in ('out/vs/code/browser/workbench/workbench.html',
+                 'out/vs/code/browser/workbench/workbench.css',
+                 'out/vs/code/browser/workbench/workbench.js', 'out/nls.messages.js'):
+        write('InteractiveFiction/CodeOSS/Web/' + name, 'owner Code fixture')
+    for name in ('index.html', 'dist/bundle.js'):
+        write('Applications/CinterForgeTerminal/Dependencies/Voxel/Web/' + name, 'owner Voxel fixture')
+    # Use a verified small Converter artifact, not a fabricated production fallback.
+    converter = builds / 'CreativeSuite/Built/cfconverter/web/2026'
+    sys.path.insert(0, str(WEBAPP / 'tools'))
+    try:
+        from web_lifecycle.creative_tools import CONVERTER_REQUIRED
+    finally:
+        sys.path.pop(0)
+    files = {name: dev.sha(write(converter.relative_to(builds) / name, 'converter fixture'))
+             for name in CONVERTER_REQUIRED}
+    write(converter.relative_to(builds) / 'manifest.json', json.dumps({
+        'schema': 'cinterforge.cfconverter.v1', 'key': 'cfconverter', 'version': '2026',
+        'frontend': 'frontend', 'source_files': files}))
+    hugo = tmp_path / 'hugo'
+    script = '#!/usr/bin/env python3\nfrom pathlib import Path\nimport sys, shutil, re\nargs = sys.argv\nsource = Path(args[args.index(\'--source\') + 1])\nsite = Path(args[args.index(\'--destination\') + 1])\nsite.mkdir(parents=True, exist_ok=True)\nif source.name == \'studio\':\n    for name in (\'index.html\', \'css/app.css\', \'js/app.js\'):\n        p = site / name\n        p.parent.mkdir(parents=True, exist_ok=True)\n        p.write_text(\'terrain fixture\')\nelse:\n    for name in (\'Code/CinterForge.js\', \'Code/Workspaces/Workspaces.json\',\n                 \'Code/Libs/Babylon/9.26.1/babylon.js\', \'Code/Libs/Babylon/9.26.1/babylonjs.loaders.min.js\'):\n        p = site / name\n        p.parent.mkdir(parents=True, exist_ok=True)\n        shutil.copy2(source / \'static\' / name, p)\n    symbols = \'\'.join(\'<symbol id="icon-\' + re.sub(r\'[^A-Za-z0-9_-]+\', \'-\', p.stem).lower() + \'"></symbol>\'\n                      for p in (source / \'Assets/svg\').glob(\'*.svg\'))\n    (site / \'index.html\').write_text(\'<html><svg>\' + symbols + \'</svg></html>\')\n'
+    hugo.write_text(script)
+    hugo.chmod(0o755)
+    monkeypatch.setenv('CINTER_HUGO', str(hugo))
+    monkeypatch.delenv('CINTERFORGE_IF_PUBLIC_GAMES_CATALOG', raising=False)
+    monkeypatch.delenv('CINTERFORGE_IF_PUBLIC_GAMES_CATALOG_URL', raising=False)
+    dev.build_release_webapp(REPO, builds)
+    site = builds / SITE
+    assert (site / 'Code/CinterForge.js').read_bytes() == (WEBAPP / 'static/Code/CinterForge.js').read_bytes()
+    catalog = site / 'data/cinterforge_packs.json'
+    assert json.loads(catalog.read_text())['packs'] == published['catalog']['collection']
+    stamp = (site / 'index.html').stat().st_mtime_ns
+    dev.build_release_webapp(REPO, builds)
+    assert (site / 'index.html').stat().st_mtime_ns == stamp
+    published['catalog']['collection'][0]['content_id'] = 'PACK-Updated'
+    publication.write_text(json.dumps(published))
+    dev.build_release_webapp(REPO, builds)
+    assert json.loads(catalog.read_text())['packs'] == published['catalog']['collection']
+    before = dev.sha(site / 'index.html')
+    hugo.write_text(script.replace("+ symbols +", "+ '' +"))
+    with pytest.raises(subprocess.CalledProcessError):
+        dev.build_release_webapp(REPO, builds)
+    assert dev.sha(site / 'index.html') == before
+    workspace_site_files(builds)
 
 
 def test_dev_documentation_receipt_rebuilds_only_when_needed(tmp_path, monkeypatch, capsys):

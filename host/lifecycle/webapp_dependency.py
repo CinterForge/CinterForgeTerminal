@@ -72,12 +72,14 @@ def _inventory(site: Path) -> dict[str, Path]:
 
 def workspace_site_files(builds: Path) -> dict[str, Path]:
     """Verify the complete site against the existing owner manifest at Build."""
-    bundle = Path(builds) / BUNDLE
+    return workspace_bundle_files(Path(builds) / BUNDLE)
+
+
+def workspace_bundle_files(bundle: Path) -> dict[str, Path]:
     manifest = bundle / 'manifest.json'
     if not manifest.is_file() or manifest.is_symlink():
         raise FileNotFoundError(
-            f'WebApp owner Build manifest missing: {manifest}; '
-            'run ./Cinter build web in cinterforge_website after Plugins Build/Stage'
+            f'WebApp owner Build manifest missing: {manifest}'
         )
     _require_directory(bundle)
     doc = json.loads(manifest.read_text(encoding='utf-8'))
@@ -101,7 +103,7 @@ def workspace_site_files(builds: Path) -> dict[str, Path]:
         expected[relative] = digest
     if not _REQUIRED <= expected.keys():
         raise RuntimeError(f'Incomplete WebApp owner site: {sorted(_REQUIRED - expected.keys())}')
-    actual = _inventory(Path(builds) / SITE)
+    actual = _inventory(bundle / 'websites/dev')
     if actual.keys() != expected.keys():
         raise RuntimeError('WebApp site inventory mismatch: '
                            f'missing={sorted(expected.keys() - actual.keys())}; '
