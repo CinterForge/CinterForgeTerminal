@@ -2458,7 +2458,10 @@ def _public_http_attempt(label: str, url: str, expected_size: int,
         else:
             raise RuntimeError(f'Public artifact HTTP {status} ({label}): {url}')
         first = response.read(2)
-        if not first or (label != 'mac' and first[0:1] != b'P'):
+        # Full Publish labels the DMG by target; scoped Publish uses its filename.
+        # Both identify the same non-ZIP artifact, with no required initial ZIP byte.
+        is_mac_dmg = label in ('mac', artifact_filename('mac'))
+        if not first or (not is_mac_dmg and first[0:1] != b'P'):
             raise RuntimeError(f'Public artifact returned unexpected content ({label}): {url}')
 
 

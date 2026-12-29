@@ -2063,6 +2063,49 @@ def sealed_devtools(tmp_path, monkeypatch):
     return builds, native, entries
 
 
+@pytest.mark.parametrize('status', [206, 200])
+@pytest.mark.parametrize('label, prefix, length_matches, passes', [
+    ('mac', b'\x00', True, True),
+    ('CinterForgeTerminal-mac.dmg', b'\x00', True, True),
+    ('CinterForgeTerminal-mac.dmg', b'', True, False),
+    ('CinterForgeTerminal-mac.dmg', b'\x00', False, False),
+    ('linux', b'P', True, True),
+    ('CinterForgeTerminal-linux.zip', b'P', True, True),
+    ('CinterForgeTerminal-linux.zip', b'\x00', True, False),
+])
+def test_public_release_artifact_format(status, label, prefix, length_matches, passes, monkeypatch):
+    """Both full and scoped Publish use the same unsigned CDN GET verifier."""
+    import urllib.request
+    from host.lifecycle import universal_package as up
+
+    size = 2719864887
+    actual = size if length_matches else size + 1
+    requests = []
+
+    class Response(io.BytesIO):
+        def getcode(self):
+            return self.status
+
+    def open_public(request, *, timeout):
+        requests.append(request)
+        response = Response(prefix)
+        response.status = status
+        response.headers = ({'Content-Range': f'bytes 0-0/{actual}'} if status == 206
+                            else {'Content-Length': str(actual)})
+        return response
+
+    monkeypatch.setattr(urllib.request, 'urlopen', open_public)
+    url = 'https://cinterforge.ucreg.io/CinterForgeTerminal/Distribution/beta/' + label
+    if passes:
+        up._public_http_attempt(label, url, size)
+    else:
+        with pytest.raises(RuntimeError, match='Public artifact'):
+            up._public_http_attempt(label, url, size)
+    assert len(requests) == 1
+    assert requests[0].get_header('Range') == 'bytes=0-0'
+    assert requests[0].get_header('Authorization') is None
+
+
 def test_devtools_publish_splits_existing_tested_inventory(sealed_devtools, monkeypatch):
     from host.lifecycle import target_publish as publisher
     from webapp.runtime.CinterForgePaths import DEVTOOLS_COMPONENTS, devtools_component
