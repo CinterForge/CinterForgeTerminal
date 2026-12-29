@@ -410,6 +410,22 @@ def _runtime_environment_for_apps(phase: str, targets: tuple[str, ...]) -> None:
         build_documentation(REPO, BUILDS)
 
 
+def _prepare_mac_release_signing(*, required: bool = False) -> None:
+    """Apply the existing Xcode-selected signing references to this lifecycle.
+
+    All child phases inherit the same references. Local Builds without a
+    configured signing team retain ad-hoc signing; public Publish must not.
+    """
+    from host.mac.xcode_signing import release_signing_environment
+    for name, value in release_signing_environment().items():
+        if value and not os.environ.get(name):
+            os.environ[name] = value
+    if required and not os.environ.get('CINTER_MAC_SIGN_IDENTITY', '').strip():
+        raise RuntimeError('Public macOS Publish requires a usable Developer ID Application '
+                           'identity/private key. Select the signing team and certificate in Xcode '
+                           'before Build.')
+
+
 def main(argv: list[str]) -> int:
     """Dispatch the supported developer/user commands; returns a process exit code.
 
@@ -697,15 +713,8 @@ def main(argv: list[str]) -> int:
         if platform.system() != 'Darwin':
             raise RuntimeError('The application release orchestrator currently requires macOS/Xcode; '
                                'run target-native acceptance separately before production publish')
+        _prepare_mac_release_signing()
         _runtime_environment_for_apps('build', ('mac', 'linux', 'win'))
-        # Read the Release Team / Developer ID choice set once in Xcode's UI.
-        # This only selects signing references from Keychain: no provisioning,
-        # notarization or dependency acquisition is performed by this resolver.
-        # Explicit CLI environment overrides remain supported for builders.
-        from host.mac.xcode_signing import release_signing_environment
-        for name, value in release_signing_environment().items():
-            if value and not os.environ.get(name):
-                os.environ[name] = value
         from host.lifecycle.amd64_backend import managed_amd64_backend
         # `all all` invokes Setup and Build in separate processes. Restore the
         # Setup-provisioned, Build-owned environment explicitly; do not depend
@@ -793,12 +802,7 @@ def main(argv: list[str]) -> int:
                 platform.system() == 'Darwin'):
             # The BUILDER's missing Apple signing private key must stop a
             # Release *before* hours of Setup/Build/Stage, not at DMG stapling.
-            from host.mac.xcode_signing import release_signing_environment
-            signing = release_signing_environment()
-            if not (os.environ.get('CINTER_MAC_SIGN_IDENTITY') or
-                    signing.get('CINTER_MAC_SIGN_IDENTITY')):
-                raise RuntimeError('BUILDER has no usable Developer ID Application private key in Keychain. '
-                                   'Import the signing identity with its .p12 private key before public Mac Publish.')
+            _prepare_mac_release_signing(required=True)
             from host.mac.xcode_signing import require_installer_signing_access
             require_installer_signing_access(BUILDS)
         invoke(sys.executable, '-B', str(REPO / 'Cinter'), 'setup', 'all' if selected == 'all' else selected)
@@ -845,8 +849,10 @@ def main(argv: list[str]) -> int:
         return 0
     if len(argv) == 2 and argv[0] == 'build' and argv[1] in ('mac', 'linux', 'win'):
         target = argv[1]
-        _runtime_environment_for_apps('build', (target,))
         native = {'Darwin': 'mac', 'Linux': 'linux', 'Windows': 'win'}.get(platform.system())
+        if target == 'mac' and native == 'mac':
+            _prepare_mac_release_signing()
+        _runtime_environment_for_apps('build', (target,))
         if target == 'mac' and native == 'mac':
             from host.mac.mac_bootstrap import managed_environment
             os.environ.pop('DOCKER_CONTEXT', None)
@@ -1024,10 +1030,7 @@ def main(argv: list[str]) -> int:
         # No beta-specific signing override: both public channels package the
         # already-built Developer ID signed Mac app with identical entitlements.
         if selected in ('release', 'beta') and target in ('all', 'mac') and platform.system() == 'Darwin':
-            from host.mac.xcode_signing import release_signing_environment
-            for name, value in release_signing_environment().items():
-                if value and not os.environ.get(name):
-                    os.environ[name] = value
+            _prepare_mac_release_signing(required=True)
             # Check/establish the *separate* Apple notarization credential
             # before Windows MSI packaging (or any public R2 mutation). This
             # works from the real Mac Bash PTY in the installed Terminal app.

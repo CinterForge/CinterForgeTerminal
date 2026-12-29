@@ -249,9 +249,10 @@ def run_staged_java_smoke(builds: Path, app: Path, target: str, release: str) ->
     report = {'status':'PASS','target':target,'world':str(world),
               'source':provenance['source'], 'fixture_mcworld_sha256':provenance['mcworld_sha256'],
               'binary_sha256':_sha256(binary), 'checks':['server-ready','console-list','clean-shutdown']}
+    from host.lifecycle.server_sdk import import_member
+    import_member('Common.Hosting.filesystem').remove_generated_tree(scratch)
     (logs/'JavaSmoke.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
     print('[JAVA SMOKE] PASS '+target+' '+str(logs/'JavaSmoke.json'),flush=True)
-    shutil.rmtree(scratch)
     return report
 
 
@@ -294,7 +295,10 @@ def test_linuxkit(repo: Path, *, offline: bool = False) -> None:
                 'world': {'name': provenance['name'], 'source': provenance['source'],
                           'mcworld_sha256': provenance['mcworld_sha256']}}
     try:
-        with tempfile.TemporaryDirectory(prefix='TestGrounds-', dir=receipt.parent) as temp:
+        from host.lifecycle.server_sdk import import_member
+        scratch_root = root / 'Intermediates/CinterForgeTerminal/Acceptance'
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        with import_member('Common.Hosting.filesystem').generated_scratch(prefix='TestGrounds-', dir=scratch_root) as temp:
             result = Path(temp) / 'InstalledWorld.json'
             helper = ('import sys; from pathlib import Path; '
                       'sys.path.append(sys.argv[1]); '
@@ -311,6 +315,28 @@ def test_linuxkit(repo: Path, *, offline: bool = False) -> None:
         receipt.write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     print(f'[CFOS LinuxKit Test] Evidence: {receipt}', flush=True)
     print('[BEDROCK TEST] PASS disposable TestGrounds; native Rosetta, NetherNet, list, stop, exit verified', flush=True)
+
+
+def _cleanup_acceptance_run(manager) -> None:
+    """Dispose only of this invocation's stopped native acceptance Run tree."""
+    import re
+    from host.lifecycle.server_sdk import import_member
+    if not manager.user_install or not re.fullmatch(r'CinterForgeAcceptance-[0-9a-f]{20}', manager.app):
+        raise RuntimeError('Refusing cleanup of non-acceptance Bedrock Run')
+    expected = manager.install_root / 'Servers/Bedrock/Run' / manager.app
+
+    def validate(path):
+        if path != expected or path.is_symlink() or any(
+                parent.is_symlink() for parent in (expected.parent, expected.parent.parent, expected.parent.parent.parent)):
+            raise RuntimeError('Unsafe Bedrock acceptance Run: ' + str(path))
+        if manager._live_session_locked()[0] is not None:
+            raise RuntimeError('Refusing cleanup of live Bedrock acceptance Run: ' + str(path))
+
+    # The VM can have shut down cleanly while the shared filesystem still
+    # reports a transient nested ENOTEMPTY. Use the same owner as other
+    # generated lifecycle trees; recheck ownership and quiescence on retry.
+    import_member('Common.Hosting.filesystem').remove_generated_tree(
+        manager.run_root, validate=validate, report=lambda message: print(message, flush=True))
 
 
 def _test_disposable_testgrounds(embedded: Path, builds: Path, fixture_receipt: Path, result: Path) -> None:
@@ -332,9 +358,13 @@ def _test_disposable_testgrounds(embedded: Path, builds: Path, fixture_receipt: 
         raise RuntimeError('Stop the installed Bedrock server before native Bedrock acceptance')
     previous = os.environ.get('CPH_APP_ID')
     os.environ['CPH_APP_ID'] = 'CinterForgeAcceptance-' + uuid.uuid4().hex[:20]
-    manager = CinterForgeBedrockManager(embedded, 'mac', user_install=True)
+    manager = None
     try:
-        with tempfile.TemporaryDirectory(prefix='Bedrock-', dir=fixture.parent) as temp:
+        manager = CinterForgeBedrockManager(embedded, 'mac', user_install=True)
+        from host.lifecycle.server_sdk import import_member
+        scratch_root = builds / 'Intermediates/CinterForgeTerminal/Acceptance'
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        with import_member('Common.Hosting.filesystem').generated_scratch(prefix='Bedrock-', dir=scratch_root) as temp:
             scratch = Path(temp)
             saves = scratch / 'Saves'
             source = saves / folder
@@ -391,13 +421,21 @@ def _test_disposable_testgrounds(embedded: Path, builds: Path, fixture_receipt: 
                 if manager._live_session_locked()[0] is not None:
                     manager.stop()
     finally:
-        # Never remove a Run directory if its native VM has not stopped.
-        if manager._live_session_locked()[0] is None and manager.run_root.is_dir():
-            shutil.rmtree(manager.run_root)
-        if previous is None:
-            os.environ.pop('CPH_APP_ID', None)
-        else:
-            os.environ['CPH_APP_ID'] = previous
+        # Cleanup is part of acceptance, but must not hide the original
+        # failure or leave the process using the temporary application ID.
+        primary = sys.exc_info()[1]
+        try:
+            if manager is not None:
+                _cleanup_acceptance_run(manager)
+        except Exception as cleanup_error:
+            if primary is None:
+                raise
+            primary.add_note('Bedrock acceptance cleanup also failed: ' + str(cleanup_error))
+        finally:
+            if previous is None:
+                os.environ.pop('CPH_APP_ID', None)
+            else:
+                os.environ['CPH_APP_ID'] = previous
 
 
 GUEST_SCHEMA = 'cinterforge.terminal.guest-test-acceptance.v1'
