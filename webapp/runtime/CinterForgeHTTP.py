@@ -97,6 +97,7 @@ class CinterForgeHTTPServer(NumericHTTPServer):
         self.account_service_lock = threading.Lock()
         self.java_profile_lock = threading.Lock()
         self.java_profile_observation = None
+        self.java_profile_offer = None
         self.card_service_lock = threading.Lock()
         self.converter_service_lock = threading.Lock()
         self.converter_service = None
