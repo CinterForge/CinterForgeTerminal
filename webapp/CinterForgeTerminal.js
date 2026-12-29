@@ -57,11 +57,13 @@
   (async () => {
     try {
       const browser = CinterForgeState.browserOnly;
+      let playOnly = false;
       if (browser) {
         CinterForgeState.platform = 'web';
       } else {
         const status = await CinterForgeState.api('/api/status');
         CinterForgeState.platform = status.platform;
+        playOnly = status.terminal_play_only === true;
         CinterForgeState.updateGuestCapabilities(status);
       }
       document.documentElement?.setAttribute?.('data-cinter-platform', CinterForgeState.platform);
@@ -103,7 +105,7 @@
       const initialId = byId.has(initial) ? initial : data.defaults[CinterForgeState.platform];
       if (browser) {
         await CinterForgeState.openSession('modern');
-      } else if (!CinterForgeState.acceptUI) {
+      } else if (!CinterForgeState.acceptUI && !playOnly) {
         if (CinterForgeState.platform === 'mac') {
           // Mac Bash and classic Macintosh emulators do NOT depend on Colima.
           // Always open the native shell first; the VM and its log run behind it.
@@ -160,7 +162,7 @@
       }
       // The JOSHUA welcome is spoken once per Terminal WebView startup,
       // not once per Bash tab, and does not run during native UI acceptance.
-      if (!CinterForgeState.acceptUI) playJoshuaWelcome();
+      if (!CinterForgeState.acceptUI && !playOnly) playJoshuaWelcome();
       if (window.CINTERFORGE_DESKTOP_HOST === true) {
         const startup = window.CinterForgeDesktopStartup;
         if (!startup) throw new Error('Missing integrated Desktop startup contract');
@@ -173,7 +175,40 @@
       if (!CinterForgeState.acceptUI && CinterForgeState.platform === 'mac' && CinterForgeState.retainingPriorLayout)
         void CinterForgeState.restoreConnectedGuestTabs();
       if (!browser && !CinterForgeState.acceptUI) void CinterForgeState.refreshLAN().catch(() => { });
-      if (CinterForgeState.acceptUI) {
+      if (CinterForgeState.acceptUI && playOnly) {
+        // Installed Terminal exercises its actual game-only workspace. The
+        // real game client is already staged and mounted by the shared shell.
+        const until = async (predicate, label) => {
+          const deadline = Date.now() + 15000;
+          while (Date.now() < deadline) {
+            const value = predicate();
+            if (value) return value;
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+          throw new Error(label);
+        };
+        const frame = document.querySelector('#workspace iframe[data-play-only-terminal]');
+        if (!frame) throw new Error('Play-only Terminal frame missing');
+        const gameClient = await until(() => {
+          const child = frame.contentWindow?.CinterForgeClientState;
+          return child?.browserOnly && child.activeTab?.session?.id?.startsWith('browser-') && child;
+        }, 'Play-only game prompt did not initialize');
+        const prompt = gameClient.activeTab;
+        gameClient.browserCommandInput(prompt, 'games\r');
+        await prompt.browserCommands;
+        if (!gameClient.$('terminal-output').textContent.includes('JOSHUA')) throw new Error('Game catalog not displayed');
+        gameClient.browserCommandInput(prompt, 'system\r');
+        await prompt.browserCommands;
+        if (!gameClient.$('terminal-output').textContent.includes('unavailable browser command')) throw new Error('Non-game command was not rejected');
+        gameClient.browserCommandInput(prompt, 'play joshua\r');
+        await prompt.browserCommands;
+        const game = gameClient.activeTab;
+        if (game?.profileId !== 'joshua' || !gameClient.emulatorFrames.get(game.key)) throw new Error('JOSHUA game did not open');
+        await gameClient.closeTab(game);
+        if (gameClient.activeTab !== prompt) throw new Error('Game prompt did not resume');
+        if (window.Cinter.gActiveWorkspaces.some(name => name !== 'Terminal') && window.Cinter.Accounts.state.status !== 'authenticated') throw new Error('Anonymous workspaces were exposed');
+        await CinterForgeState.nativeEvent('play-only', { catalog: true, commandRejected: true, game: 'joshua', returned: true });
+      } else if (CinterForgeState.acceptUI) {
         // Exercise two real Sessions sequentially, using a public museum Mac
         // rather than the private Lagomorph Quadra.  No background default
         // PTY competes with the native VT100 callback.

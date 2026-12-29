@@ -240,11 +240,16 @@ class CinterForgeHTTPAuthorization:
             script_eval = " 'unsafe-eval'" if native_eval else ""
             search_preview = urlsplit(self.path).path == '/creative-suite/media-encoder/DataSources/index.html'
             search_https = ' https:' if search_preview else ''
+            # The authenticated shell accepts registry-validated literal IPv4
+            # destinations on CraftMaster's public HTTP port; the navigation
+            # handler checks the exact selected address and public path.
+            world_frames = (' http://*:20330'
+                            if urlsplit(self.path).path in ('/', '/index.html') else '')
             self.send_header('Content-Security-Policy',
                 "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'" + script_eval + "; "
                 "worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
                 "img-src 'self' data: blob: https://ucreg.io https://cards.scryfall.io https://c1.scryfall.com https://images.pokemontcg.io https://images.ygoprodeck.com" + search_https + "; font-src 'self' data: https://fonts.gstatic.com; media-src 'self' blob: data:" + search_https + "; "
-                "connect-src 'self' data: blob: ws://*:20303 https://regzips.ucreg.io https://ucreg.io https://cards.scryfall.io https://c1.scryfall.com https://images.pokemontcg.io https://images.ygoprodeck.com; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330 https://candlewood.ucreg.io https://cinterforge.ucreg.io https://ucreg.io; "
+                "connect-src 'self' data: blob: ws://*:20303 https://regzips.ucreg.io https://ucreg.io https://cards.scryfall.io https://c1.scryfall.com https://images.pokemontcg.io https://images.ygoprodeck.com; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330 https://candlewood.ucreg.io https://cinterforge.ucreg.io https://ucreg.io" + world_frames + "; "
                 "object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))
         else:
             self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; " + images + "connect-src 'self' ws://*:20303; frame-src 'self' https://infinitemac.org http://127.0.0.1:20330; object-src 'none'; base-uri 'none'; frame-ancestors " + ("'self'" if same_origin_frame else "'none'"))

@@ -300,6 +300,8 @@ def _launch_management(server):
         raise RuntimeError('Unsafe management log: ' + str(path))
     env = {key: value for key, value in os.environ.items() if not key.startswith('PYTHON')}
     env['HOME'] = str(manager._login_home())
+    env['CINTER_CRAFTMASTER_OWNER_PORT'] = str(server.server_port)
+    env['CINTER_CRAFTMASTER_OWNER_GRANT'] = server.native_grant
     # A direct Java/Bedrock Terminal session must not be displaced by management.
     from runtime import CinterForgeSessions as sessions
     with server.sessions_lock:
@@ -335,6 +337,11 @@ def ensure_management(server):
         if getattr(server, '_stopping', False):
             raise RuntimeError('Terminal is shutting down.')
         if _admin_ready():
+            # An independently launched authoring controller has no Terminal
+            # entitlement boundary. Do not embed it as a restricted product.
+            process = server.craftmaster_admin_process
+            if process is None or process.poll() is not None:
+                raise RuntimeError('Close the independently started CraftMaster Admin before opening the Terminal-owned workspace.')
             return
         process = server.craftmaster_admin_process
         if process is None or process.poll() is not None:

@@ -34,11 +34,11 @@ def test_registry():
     registry = json.loads((WEBAPP / 'static/Code/Workspaces/Workspaces.json').read_text())['workspaces']
     desktop = [item for item in registry if 'Desktop' in item.get('featureFlag', [])]
     assert [item['name'] for item in desktop if not item.get('entitlement')] == [
-        'Terminal', 'Collection', 'Cinter', 'Forge', 'Universe']
+        'Terminal', 'Collection', 'Cinter', 'Forge', 'Universe', 'Publish']
     assert [item['name'] for item in desktop] == [
         'Terminal', 'Collection', 'Cinter', 'Forge', 'Universe', 'Code', 'Publish', 'Media', 'Voxel', 'Identifire', 'Vault']
     assert {item['name'] for item in desktop if item.get('entitlement')} == {
-        'Code', 'Publish', 'Media', 'Voxel', 'Identifire', 'Vault'}
+        'Code', 'Media', 'Voxel', 'Identifire', 'Vault'}
     assert desktop[0]['nativeWorkspace'] is True
     media = next(item for item in desktop if item['name'] == 'Media')
     assert media['entitlement'] == 'converter' and media['defaultTool'] == 'convert'
@@ -915,6 +915,69 @@ def test_card_service_real_child_error_is_not_hidden(tmp_path):
     assert logs and 'missing dependency for startup [redacted]' in logs[0]
 
 
+def test_hosted_admin_opens_full_secure_console(tmp_path):
+    """Real shell navigation, with a substitute for the macOS native view only."""
+    import shutil
+    playwright = pytest.importorskip('playwright.sync_api')
+    executable = shutil.which('chromium') or shutil.which('chromium-browser')
+    if not executable: pytest.skip('Chromium unavailable')
+    with playwright.sync_playwright() as engine:
+        browser = engine.chromium.launch(executable_path=executable, args=['--no-sandbox'], timeout=10000)
+        try:
+            page=browser.new_page(viewport={'width':1200,'height':800})
+            page.set_default_timeout(5000)
+            page.set_content('<style>iframe{display:block;width:900px;height:600px;border:0}</style><div id="workspace"></div>')
+            page.add_script_tag(path=WEBAPP/'static/Code/CinterForge.js')
+            page.evaluate("""()=>{
+                window.CINTERFORGE_DESKTOP_HOST=true;
+                window.hostedAdminCalls=[]; window.externalCalls=[];
+                window.cinterConnect=async request=>{externalCalls.push(request);return 'window-opened';};
+                window.open=(...args)=>externalCalls.push(args);
+                window.cinterHostedAdmin=async request=>{hostedAdminCalls.push(request);return 'ok';};
+                Cinter.Web={enabled:false}; Cinter._workspaceNavigation=1;
+                window.fetch=async()=>({ok:true,json:async()=>({kind:'craftmaster-admin',url:'http://127.0.0.1:20330/admin/',request_id:'fixture'})});
+            }""")
+            page.route('http://127.0.0.1:20330/**',lambda route:route.fulfill(content_type='text/html',body='<html><body>Existing local world inventory</body></html>'))
+            page.evaluate("Cinter.RenderSharedWorkspace({name:'Publish'},1)")
+            frame=page.locator('iframe');frame.wait_for()
+            page.evaluate("""()=>{
+                window.worldMessage=(data,origin='http://127.0.0.1:20330')=>dispatchEvent(new MessageEvent('message',{source:document.querySelector('iframe').contentWindow,origin,data:{type:'cinterforge-admin-world',...data}}));
+                worldMessage({online_selected:true,online_host:'93.184.216.34',admin:'https://93.184.216.34/admin/',website:'http://93.184.216.34:20330/',game:'http://93.184.216.34:20330/',map:'http://93.184.216.34:20330/atlas/'+'a'.repeat(24)+'/Worlds/Candlewood/Candlewood.htm'},'https://untrusted.example');
+            }""")
+            admin=page.get_by_role('button',name='Admin',exact=True)
+            assert admin.get_attribute('title')=='Local CraftMaster Admin'
+            page.evaluate("""()=>worldMessage({online_selected:true,online_host:'93.184.216.34',admin:'https://wrong.example/admin/'})""")
+            assert admin.is_disabled()
+            page.evaluate("""()=>worldMessage({online_selected:true,online_host:'93.184.216.34',admin:'https://93.184.216.34/admin/',website:'http://93.184.216.34:20330/',game:'http://93.184.216.34:20330/',map:'http://93.184.216.34:20330/atlas/'+'a'.repeat(24)+'/Worlds/Candlewood/Candlewood.htm'})""")
+            assert admin.is_enabled()
+            assert page.get_by_role('button',name='Map',exact=True).is_enabled()
+            assert page.get_by_role('button',name='Site',exact=True).is_disabled()
+            assert page.get_by_role('button',name='Game',exact=True).is_disabled()
+            admin.click()
+            page.wait_for_function("hostedAdminCalls.some(c=>c.action==='show')")
+            calls=page.evaluate('window.hostedAdminCalls')
+            show=next(c for c in calls if c['action']=='show')
+            assert show['url']=='https://93.184.216.34/admin/'
+            assert show['width']>0 and show['height']>0
+            assert admin.get_attribute('aria-pressed')=='true'
+            assert frame.get_attribute('src').startswith('http://127.0.0.1:20330/admin/')
+            assert page.evaluate('window.externalCalls')==[]
+            assert len(browser.contexts[0].pages)==1
+            page.evaluate("document.body.setAttribute('data-settings-panel-open','true')")
+            page.wait_for_function("hostedAdminCalls.at(-1).action==='hide'")
+            page.evaluate("document.body.removeAttribute('data-settings-panel-open')")
+            page.wait_for_function("hostedAdminCalls.at(-1).action==='show'")
+            page.get_by_title('CraftMaster Back').click()
+            page.wait_for_function("hostedAdminCalls.some(c=>c.action==='inventory')")
+            assert frame.evaluate('el=>el.style.opacity')==''
+            assert page.evaluate('window.externalCalls')==[]
+            page.get_by_title('CraftMaster Forward').click()
+            page.wait_for_function("hostedAdminCalls.at(-1).action==='show'")
+            page.evaluate('Cinter._craftmasterPaneCleanup()')
+            assert page.evaluate('hostedAdminCalls.at(-1).action')=='close'
+        finally: browser.close()
+
+
 def test_native_eval_and_manifest_are_scoped(tmp_path, monkeypatch):
     import sys
     monkeypatch.syspath_prepend(str(REPO / 'webapp'))
@@ -937,6 +1000,25 @@ def test_native_eval_and_manifest_are_scoped(tmp_path, monkeypatch):
     assert "'unsafe-eval'" not in policy('/blockbench/index.html', True)
     assert "connect-src 'self' data: blob:" in policy('/', True)
     assert "connect-src 'self' data: blob:" not in policy('/', False)
+    # The registered world routing accepts both transport contracts. The
+    # actual desktop document must permit both, without expanding LAN frames,
+    # unrelated native documents, network fetches, or executable origins.
+    def directives(path, native):
+        return dict((part.split()[0], part.split()[1:])
+                    for part in policy(path, native).split(';') if part.strip())
+    for path in ('/', '/index.html'):
+        rules = directives(path, True)
+        for origin in ('http://*:20330',):
+            assert origin in rules['frame-src']
+            assert all(origin not in rules[key] for key in ('script-src', 'connect-src'))
+            assert origin not in directives(path, False)['frame-src']
+    assert 'http://*:20330' not in directives('/blockbench/index.html', True)['frame-src']
+    assert 'https://*.ucreg.io' not in directives('/blockbench/index.html', True)['frame-src']
+    import plistlib
+    ats=plistlib.loads((REPO / 'app/build/xcode/Info.plist').read_bytes())['NSAppTransportSecurity']
+    assert ats['NSAllowsLocalNetworking'] is True
+    assert ats['NSExceptionDomains']['0.0.0.0/0']['NSExceptionAllowsInsecureHTTPLoads'] is True
+    assert 'NSAllowsArbitraryLoads' not in ats and 'NSAllowsArbitraryLoadsInWebContent' not in ats
     card = WEBAPP / 'static/Assets/3D/Card'
     for name in ('Card.gltf', 'card.bin', 'hdr_silver_and_gold_nebulae.env'):
         assert _webapp_static_file(WEBAPP / 'static', '/Assets/3D/Card/' + name) == card / name
@@ -4245,8 +4327,8 @@ def test_publish_and_craftmaster_command_share_management_owner(monkeypatch):
     from runtime import CinterForgeCraftMasterMap as cm
     owner = SimpleNamespace(craftmaster_admin_lock=threading.RLock(),
         asset_actions_lock=threading.RLock(), asset_actions=deque(),
-        craftmaster_admin_process=None)
-    # An existing owner on 20330 is reused, not replaced by Publish.
+        craftmaster_admin_process=SimpleNamespace(poll=lambda:None))
+    # The same Terminal-owned controller is reused by the command and workspace.
     monkeypatch.setattr(cm, '_admin_ready', lambda: True)
     def unexpected_launch(*args):
         raise AssertionError('Existing management service must be reused')
@@ -4260,6 +4342,9 @@ def test_publish_and_craftmaster_command_share_management_owner(monkeypatch):
     assert list(owner.asset_actions) == [command]
     cm.open_world_report(owner, enqueue=False)
     assert list(owner.asset_actions) == [command]
+    owner.craftmaster_admin_process=None
+    with pytest.raises(RuntimeError,match='independently started'):
+        cm.open_world_report(owner, enqueue=False)
 
 
 def test_craftmaster_startup_failure_reports_child_error(tmp_path, monkeypatch):
@@ -5854,6 +5939,12 @@ def test_development_entitlement_grants(monkeypatch):
     from runtime.CinterForgeCapabilities import DevelopmentEntitlements, test_entitlement_required
     state = DevelopmentEntitlements(True)
     assert state.permits('code') and not state.snapshot()['test_mode']
+    assert not state.terminal_play_only()
+    assert DevelopmentEntitlements(False).terminal_play_only()
+    state.apply('account')
+    assert state.terminal_play_only()
+    state.apply('full')
+    assert not state.terminal_play_only()
     with pytest.raises(ValueError): state.apply('grant', ['code'])
     assert state.apply('reset')['entitlements'] == []
     assert not state.permits('code')
@@ -5925,10 +6016,10 @@ def test_development_entitlement_real_listener(tmp_path, monkeypatch, capsys, in
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
-        def request(method='GET', body=None, headers=None):
+        def request(method='GET', body=None, headers=None, route='/api/dev/entitlements'):
             conn = HTTPConnection('127.0.0.1', server.server_port, timeout=10)
             try:
-                conn.request(method, '/api/dev/entitlements',
+                conn.request(method, route,
                              body=json.dumps(body) if body is not None else None,
                              headers=headers or {})
                 response = conn.getresponse()
@@ -5944,6 +6035,8 @@ def test_development_entitlement_real_listener(tmp_path, monkeypatch, capsys, in
             assert not server.development_entitlements.enabled
             assert request(headers=native_headers)[0] == 403
             assert request('POST', {'action': 'reset'}, cli_headers)[0] == 403
+            assert request(headers={**native_headers, **cli_headers}, route='/api/status')[1]['terminal_play_only'] is True
+            assert request('POST', {}, {**native_headers, **cli_headers}, '/api/terminal/open') == (403, {'error': 'Terminal is in play-only mode'})
             return
         assert server.mutable_builds == builds
         assert server.development_entitlements.enabled
@@ -5960,7 +6053,20 @@ def test_development_entitlement_real_listener(tmp_path, monkeypatch, capsys, in
             output = '\n'.join(line for line in capsys.readouterr().out.splitlines()
                                if ' [Terminal] ' not in line)
             return json.loads(output)
+        def publisher_rights(grant=None):
+            conn=HTTPConnection('127.0.0.1',server.server_port,timeout=5)
+            try:
+                conn.request('GET','/_craftmaster_publisher',headers={'X-Cinter-Owner':grant} if grant else {})
+                response=conn.getresponse(); return response.status,json.loads(response.read())
+            finally: conn.close()
+        assert publisher_rights()[0] == 403
+        assert publisher_rights(server.native_grant) == (200,{'allowed':True})
         assert run_cli('reset')['test_mode'] is True
+        assert publisher_rights(server.native_grant) == (200,{'allowed':False})
+        assert run_cli('grant','publisher')['entitlements'] == ['publisher']
+        assert publisher_rights(server.native_grant) == (200,{'allowed':True})
+        assert run_cli('revoke','publisher')['entitlements'] == []
+        assert publisher_rights(server.native_grant) == (200,{'allowed':False})
         status, snapshot = request(headers=native_headers)
         assert status == 200 and snapshot['test_mode'] and snapshot['entitlements'] == []
         assert len(run_cli('grant', 'studio')['entitlements']) == 6
@@ -5978,6 +6084,14 @@ def test_development_entitlement_real_listener(tmp_path, monkeypatch, capsys, in
         assert status == 200 and snapshot['entitlements'] == ['media', 'voxel']
         assert run_cli('full')['workspace_access'] == 'Full'
         assert request(headers=native_headers)[1]['test_mode'] is False
+        headers={**native_headers, **cli_headers}
+        assert request(headers=headers, route='/api/status')[1]['terminal_play_only'] is False
+        assert run_cli('account')['account_mode'] is True
+        assert request(headers=headers, route='/api/status')[1]['terminal_play_only'] is True
+        for route in ('/api/terminal/open','/api/terminal/input','/api/terminal/poll','/api/terminal/resize'):
+            assert request('POST',{},headers,route)==(403,{'error':'Terminal is in play-only mode'})
+        assert run_cli('full')['workspace_access']=='Full'
+        assert request(headers=headers, route='/api/status')[1]['terminal_play_only'] is False
     finally:
         server.shutdown()
         worker.join(timeout=5)
@@ -6063,7 +6177,7 @@ def test_development_entitlement_navigation():
       assert.notEqual(Cinter._entitlementRevision,1);
       Cinter.gComponents.WorkspaceSwitcher.RemoveSession=remove;
       await timer();
-      assert.deepEqual(Cinter.gActiveWorkspaces,['Terminal','Collection','Cinter','Forge','Universe']);
+      assert.deepEqual(Cinter.gActiveWorkspaces,['Terminal','Collection','Cinter','Forge','Universe','Publish']);
       assert.equal(Cinter.gCurrentWorkspaceName,'Terminal');
       assert(!controls.has('Identifire') && !controls.has('Vault'));
       assert.equal(Cinter._entitlementRefreshError,false);
@@ -6131,14 +6245,14 @@ def test_development_entitlement_workspace_controls_and_story_menu():
                 return page.locator('[data-workspace-switcher] [data-workspace]').evaluate_all('nodes=>nodes.map(n=>n.dataset.workspace)')
             assert len(names()) == 12
             page.evaluate('Cinter.ApplyDevelopmentEntitlements({revision:1,test_mode:true,entitlements:[]})')
-            assert names() == ['Terminal','Collection','Cinter','Forge','Universe','asset-session']
+            assert names() == ['Terminal','Collection','Cinter','Forge','Universe','Publish','asset-session']
             assert page.evaluate('Cinter.gCurrentWorkspaceName') == 'Terminal'
             assert page.evaluate('nativeModels.Story.filter(x=>!x.separator).every(x=>x.enabled===false)')
             assert page.evaluate("nativeModels.Terminal.find(x=>x.action==='terminal:code').enabled") is False
             page.evaluate('CinterForgeClientState.refreshStoryMenu()')
             assert page.evaluate('storyRequests') == 1
             page.evaluate('Cinter.ApplyDevelopmentEntitlements({revision:2,test_mode:true,entitlements:["code","media"]})')
-            assert names() == ['Terminal','Collection','Cinter','Forge','Universe','Code','Media','asset-session']
+            assert names() == ['Terminal','Collection','Cinter','Forge','Universe','Code','Publish','Media','asset-session']
             assert page.evaluate("nativeModels.Story.find(x=>x.action==='command:story build').enabled") is True
             assert page.evaluate('storyRequests') == 2
             page.evaluate('Cinter.ApplyDevelopmentEntitlements({revision:3,test_mode:false,entitlements:[]})')

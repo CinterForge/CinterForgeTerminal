@@ -114,6 +114,10 @@ class DevelopmentEntitlements:
             self._revision += 1
             return self.snapshot()
 
+    def terminal_play_only(self):
+        with self._lock:
+            return not self.enabled or self._account
+
     def permits(self, *capabilities):
         with self._lock:
             return not self._account and (not self._testing or bool(set(capabilities).intersection(self.snapshot()['entitlements'])))
@@ -124,7 +128,7 @@ def test_entitlement_required(handler, *capabilities):
     state = getattr(handler.server, 'development_entitlements', None)
     if state is None:
         return False
-    if state.snapshot().get('account_mode'):
+    if not state.enabled or state.snapshot().get('account_mode'):
         from runtime.CinterForgeAccountTransport import account_rights
         if set(capabilities).intersection(account_rights(handler)):
             return False
@@ -134,3 +138,12 @@ def test_entitlement_required(handler, *capabilities):
         return False
     handler._json(403, {'error': 'Test entitlement required: ' + ' or '.join(capabilities)})
     return True
+
+
+def craftmaster_publisher_allowed(handler):
+    """Private controller peer only; resolve the existing grant on each request."""
+    state = handler.server.development_entitlements
+    if state.enabled and not state.snapshot()['account_mode']:
+        return state.permits('publisher')
+    from runtime.CinterForgeAccountTransport import verified_account_rights
+    return 'publisher' in verified_account_rights(handler)

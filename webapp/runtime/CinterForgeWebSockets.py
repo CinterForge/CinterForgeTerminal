@@ -276,6 +276,9 @@ class _SocketHandler(socketserver.BaseRequestHandler):
                 return
             with owner.sessions_lock:
                 item = owner.sessions.get(session_id)
+            if owner.development_entitlements.terminal_play_only():
+                send({'error': 'Terminal is in play-only mode'})
+                return
             if item is None:
                 send({'error': 'Unknown terminal session'})
                 return
@@ -283,7 +286,7 @@ class _SocketHandler(socketserver.BaseRequestHandler):
 
             def output_pump():
                 try:
-                    while not stopped.is_set() and not owner._stopping:
+                    while not stopped.is_set() and not owner._stopping and not owner.development_entitlements.terminal_play_only():
                         # Existing PTY reader is the sole output owner for
                         # this WebSocket, just as the previous polling tab was.
                         data, closed = item.poll(100)
@@ -315,6 +318,8 @@ class _SocketHandler(socketserver.BaseRequestHandler):
                     with send_lock:
                         sock.sendall(_frame(payload, opcode=10))
                     continue
+                if owner.development_entitlements.terminal_play_only():
+                    break
                 if opcode != 1:
                     raise ValueError('Unsupported terminal frame type')
                 command = json.loads(payload)

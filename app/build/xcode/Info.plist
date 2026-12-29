@@ -10,6 +10,12 @@
  <key>CFBundleShortVersionString</key><string>$(CURRENT_PROJECT_VERSION)</string>
  <key>LSMinimumSystemVersion</key><string>12.0</string>
  <key>NSLocalNetworkUsageDescription</key><string>Discover and connect to CinterForge web services on your local network.</string>
+ <key>NSAppTransportSecurity</key><dict>
+  <key>NSAllowsLocalNetworking</key><true/>
+  <key>NSExceptionDomains</key><dict>
+   <key>0.0.0.0/0</key><dict><key>NSExceptionAllowsInsecureHTTPLoads</key><true/></dict>
+  </dict>
+ </dict>
  <key>NSBonjourServices</key><array><string>_http._tcp</string></array>
  <key>CFBundleIconFile</key><string>AppIcon.icns</string>
  <key>NSHighResolutionCapable</key><true/>

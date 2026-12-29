@@ -64,13 +64,15 @@
     const lookup = name => state()?.tabs?.find(tab => !tab.closed && sessionName(tab) === name);
     const entitled = name => window.Cinter?.gActiveWorkspaces?.includes(name) === true;
     const isVisible = () => Boolean(host() && !host().hidden);
-    const allowedSession = tab => tab.profileId !== "codeoss" || entitled("Code");
+    const playOnly = () => window.Cinter?.IsTerminalPlayOnly?.() === true;
+    const allowedSession = tab => tab.profileId === "codeoss" ? entitled("Code") : !playOnly();
 
     function synchronize(forceSelection = false) {
         const owner = state();
         const bar = switcher();
         if (!owner || !bar || !entitled("Terminal")) return;
-        if (bar.track && !document.getElementById("native-session-add")) {
+        if (playOnly()) document.getElementById("native-session-add")?.remove();
+        if (!playOnly() && bar.track && !document.getElementById("native-session-add")) {
             const add = document.createElement("button");
             add.id = "native-session-add";
             add.type = "button";
@@ -131,7 +133,7 @@
                 if (!home) {
                     // Startup already opens the native shell. Do not race it
                     // with a second startup PTY. Its renderTabs will bind home.
-                    if (!owner.tabs.length) return;
+                    if (!owner.tabs.length && !window.CinterForgeDesktopStartup?.isReady) return;
                     await owner.openSession("modern");
                     synchronize();
                 }

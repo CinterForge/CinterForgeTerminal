@@ -375,8 +375,14 @@ def account_request(handler, method, path, body, headers):
 def account_rights(handler):
     """Resolve the current native account on each protected request; fail closed."""
     from runtime.CinterForgeDesktop import native_request
-    if (os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'developer' or
-            not native_request(handler)):
+    if not native_request(handler):
+        return ()
+    return verified_account_rights(handler)
+
+
+def verified_account_rights(handler):
+    """Call only after authenticating the native owner or its private controller peer."""
+    if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'developer':
         return ()
     try:
         status, body, _ = account_request(handler, 'GET', '/api/v1/accounts/me', None, {})

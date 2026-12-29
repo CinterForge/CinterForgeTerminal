@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cerrno>
 #include <cstdlib>
 #include <functional>
@@ -71,8 +72,148 @@ extern char **environ;
 #include <thread>
 #include "CinterForgePlatformMenus.h"
 
+#ifdef __APPLE__
+// The hosted Admin document runs as a top-level page in an isolated native
+// content view, not as a cross-site iframe. Only the selected TLS origin may
+// navigate this view; WebKit retains its default certificate validation.
+@interface CFHostedAdminNavigation : NSObject <WKNavigationDelegate>
+@property(nonatomic, copy) NSString *host;
+@property(nonatomic, copy) void (^failure)(NSError *);
+@end
+@implementation CFHostedAdminNavigation
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
+    decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    NSURL *url = action.request.URL;
+    BOOL allowed = action.targetFrame != nil && (!action.targetFrame.mainFrame ||
+        ([url.scheme isEqualToString:@"https"] && [url.host isEqualToString:self.host] &&
+         (!url.port || url.port.integerValue == 443) && !url.user && !url.password));
+    // The hosted page retains its existing subframe policy. Top-level
+    // navigation stays on the explicitly selected HTTPS origin.
+    decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (error.code != NSURLErrorCancelled && self.failure) self.failure(error);
+}
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (error.code != NSURLErrorCancelled && self.failure) self.failure(error);
+}
+#if !__has_feature(objc_arc)
+- (void)dealloc { [_failure release]; [_host release]; [super dealloc]; }
+#endif
+@end
+#endif
+
 namespace cinterforge {
     namespace fs = std::filesystem;
+#ifdef __APPLE__
+    // Reuse the existing main window and its WebView content rectangle. The
+    // hosted view has a separate in-memory website data store and no native
+    // message handlers. Only the local shell can place, hide or dispose it.
+    class HostedAdminPane final : public std::enable_shared_from_this<HostedAdminPane> {
+    public:
+        explicit HostedAdminPane(webview::webview &window) : window_(window) {}
+        ~HostedAdminPane() { close(); }
+        void close() {
+            ++generation_;
+            if (view_) {
+                view_.navigationDelegate = nil;
+                [view_ stopLoading];
+                [view_ removeFromSuperview];
+#if !__has_feature(objc_arc)
+                [view_ release];
+                [delegate_ release];
+#endif
+                view_ = nil; delegate_ = nil;
+            }
+            url_.clear();
+        }
+        void hide() { if (view_) view_.hidden = YES; }
+        bool show(const std::string &url, double x, double y, double width, double height,
+                  double viewportWidth, double viewportHeight) {
+            if (!CinterForgeApplicationPaths::validHostedAdminUrl(url)) return false;
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !std::isfinite(height) ||
+                !std::isfinite(viewportWidth) || !std::isfinite(viewportHeight) ||
+                viewportWidth <= 0 || viewportHeight <= 0 || width <= 0 || height <= 0 ||
+                x < 0 || y < 0 || x + width > viewportWidth + 1 || y + height > viewportHeight + 1) return false;
+            auto *browser = (WKWebView *)webview_get_native_handle(static_cast<webview_t>(&window_),
+                                      WEBVIEW_NATIVE_HANDLE_KIND_BROWSER_CONTROLLER);
+            NSView *parent = browser.superview;
+            if (!browser || !parent) return false;
+            NSRect bounds = browser.bounds;
+            const double sx = NSWidth(bounds) / viewportWidth, sy = NSHeight(bounds) / viewportHeight;
+            NSRect slot = NSMakeRect(NSMinX(bounds) + x*sx,
+                browser.isFlipped ? NSMinY(bounds) + y*sy : NSMaxY(bounds) - (y+height)*sy,
+                width*sx, height*sy);
+            slot = [browser convertRect:slot toView:parent];
+            if (!view_ || url != url_) {
+                close();
+                NSURL *destination = [NSURL URLWithString:[NSString stringWithUTF8String:url.c_str()]];
+                WKWebViewConfiguration *configuration = [[WKWebViewConfiguration alloc] init];
+                configuration.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+                view_ = [[WKWebView alloc] initWithFrame:slot configuration:configuration];
+                delegate_ = [[CFHostedAdminNavigation alloc] init];
+                delegate_.host = destination.host;
+                const auto weak = weak_from_this();
+                const auto generation = generation_;
+                delegate_.failure = ^(NSError *error) {
+                    if (auto pane = weak.lock(); pane && pane->generation_ == generation) {
+                        // Report a real navigation failure without logging a
+                        // redirect URL, form, cookies or authentication data.
+                        std::string message = "Hosted Admin navigation failed (" +
+                            std::string([error.domain UTF8String]) + " " + std::to_string(error.code) + ").";
+                        pane->window_.eval("window.dispatchEvent(new CustomEvent('cinterforge-hosted-pane-error',{detail:\"" +
+                            CinterForgeApplicationPaths::jsonEscape(message) + "\"}))");
+                    }
+                };
+                view_.navigationDelegate = delegate_;
+#if !__has_feature(objc_arc)
+                [configuration release];
+#endif
+                url_ = url;
+                [parent addSubview:view_ positioned:NSWindowAbove relativeTo:browser];
+                [view_ loadRequest:[NSURLRequest requestWithURL:destination]];
+            }
+            view_.frame = slot;
+            view_.hidden = NO;
+            return true;
+        }
+        void inventory(const std::string &url) {
+            // Reuse the authenticated origin's actual inventory endpoint. No
+            // cookies, password, tokens, private paths or arbitrary response
+            // fields cross into the local shell. The host must match the view.
+            if (!view_ || url != url_ || ![view_.URL.scheme isEqualToString:@"https"] ||
+                ![view_.URL.host isEqualToString:delegate_.host]) { publishInventory(url, nil); return; }
+            const auto generation = generation_;
+            const auto weak = weak_from_this();
+            const std::string requested = url;
+            [view_ callAsyncJavaScript:@"const r=await fetch('/api/bedrock/report',{credentials:'same-origin',cache:'no-store',redirect:'error'});"
+                @"if(!r.ok)return null;const d=await r.json();if(d.authorized!==true)return null;"
+                @"const rows=[...(Array.isArray(d.java_worlds)?d.java_worlds:[]),...(Array.isArray(d.worlds)?d.worlds:[])];"
+                @"return rows.slice(0,512).filter(w=>w&&typeof w.id==='string'&&/^[a-f0-9]{24}$/.test(w.id)&&typeof w.name==='string'&&w.name.length>0&&w.name.length<=255).map(w=>({id:w.id,name:w.name,edition:w.edition==='bedrock'?'bedrock':'java',current:w.id===d.selected,java:d.java_status==='running'&&d.java_world_id===w.id,bedrock:d.bedrock_status==='running'&&d.bedrock_world_id===w.id}));"
+                arguments:@{} inFrame:nil inContentWorld:[WKContentWorld defaultClientWorld]
+                completionHandler:^(id result, NSError *error) {
+                    if (auto pane = weak.lock(); pane && pane->generation_ == generation && pane->url_ == requested)
+                        pane->publishInventory(requested, error ? nil : result);
+                }];
+        }
+        void publishInventory(const std::string &url, id result) {
+            NSArray *rows = [result isKindOfClass:[NSArray class]] ? (NSArray *)result : nil;
+            NSString *origin = [NSString stringWithUTF8String:url.c_str()];
+            NSDictionary *data = @{@"url":origin, @"authorized":@(rows != nil), @"worlds":rows ?: @[]};
+            NSData *encoded = [NSJSONSerialization dataWithJSONObject:data options:0 error:nullptr];
+            if (!encoded || encoded.length > 1024*1024) return;
+            std::string json(static_cast<const char *>(encoded.bytes), encoded.length);
+            window_.eval("window.dispatchEvent(new CustomEvent('cinterforge-hosted-inventory',{detail:JSON.parse(\"" +
+                         CinterForgeApplicationPaths::jsonEscape(json) + "\")}))");
+        }
+    private:
+        webview::webview &window_;
+        WKWebView *view_ = nil;
+        CFHostedAdminNavigation *delegate_ = nil;
+        std::string url_;
+        unsigned long generation_ = 0;
+    };
+#endif
     // A local Terminal owns the HTTP service for its entire native lifetime.
     // Use OS-local, crash-released IPC, independent of which app bundle or
     // version is launched. No runtime data, port, or build cache is created.
@@ -774,18 +915,58 @@ namespace cinterforge {
             if (iconError)
                 g_error_free(iconError);
 #endif
+#ifdef __APPLE__
+            auto hostedPane = std::make_shared<HostedAdminPane>(window);
+            if (local) window.bind("cinterHostedAdmin", [&, hostedPane](const std::string &args) -> std::string {
+                NSData *data = [NSData dataWithBytes:args.data() length:args.size()];
+                id decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr];
+                if (![decoded isKindOfClass:[NSArray class]] || [(NSArray *)decoded count] != 1 ||
+                    ![[(NSArray *)decoded objectAtIndex:0] isKindOfClass:[NSDictionary class]]) return R"("invalid request")";
+                NSDictionary *request = [(NSArray *)decoded objectAtIndex:0];
+                NSString *action = request[@"action"];
+                if (![action isKindOfClass:[NSString class]]) return R"("invalid action")";
+                if ([action isEqualToString:@"hide"] || [action isEqualToString:@"close"]) {
+                    const bool close = [action isEqualToString:@"close"];
+                    window.dispatch([hostedPane, close] { if (close) hostedPane->close(); else hostedPane->hide(); });
+                    return R"("ok")";
+                }
+                NSString *value = request[@"url"];
+                if (![value isKindOfClass:[NSString class]]) return R"("invalid hosted URL")";
+                const std::string url([value UTF8String]);
+                if (!CinterForgeApplicationPaths::validHostedAdminUrl(url)) return R"("invalid hosted URL")";
+                if ([action isEqualToString:@"inventory"]) {
+                    window.dispatch([hostedPane, url] { hostedPane->inventory(url); });
+                    return R"("ok")";
+                }
+                if (![action isEqualToString:@"show"]) return R"("invalid action")";
+                std::vector<double> rect;
+                for (NSString *key in @[@"x",@"y",@"width",@"height",@"viewportWidth",@"viewportHeight"]) {
+                    id number = request[key];
+                    if (![number isKindOfClass:[NSNumber class]]) return R"("invalid rectangle")";
+                    rect.push_back([number doubleValue]);
+                }
+                window.dispatch([hostedPane, url, rect, &window] {
+                    if (!hostedPane->show(url, rect[0], rect[1], rect[2], rect[3], rect[4], rect[5])) {
+                        hostedPane->hide();
+                        window.eval("window.dispatchEvent(new Event('cinterforge-hosted-pane-error'))");
+                    }
+                });
+                return R"("ok")";
+            });
+#endif
             // Bonjour-discovered CinterForge services open a new native window
             // at the advertised IP and HTTP port, without replacing the current one.
             window.bind("cinterConnect", [&](const std::string &args) -> std::string
                         {
                 std::smatch match;
-                if (!std::regex_search(args, match, std::regex(R"re("url"\s*:\s*"(http://[^"\\]+)")re")))
+                if (!std::regex_search(args, match, std::regex(R"re("url"\s*:\s*"(https?://[^"\\]+)")re")))
                     return R"("invalid LAN URL")";
                 const std::string remoteUrl = match[1].str();
                 if (!CinterForgeApplicationPaths::validLanUrl(remoteUrl)) return R"("invalid LAN URL")";
                 auto remote = config;
                 remote.connect_url = remoteUrl;
                 remote.title = "CinterForge Terminal — " + remoteUrl;
+                remote.accept_ui = false;
                 CinterForgePlatformMenus::spawnNewTerminal(remote);
                 return R"("window-opened")";
             });
@@ -816,7 +997,7 @@ namespace cinterforge {
             window.bind("cinterClipboard", [&](const std::string &args) -> std::string
                         {
                 NSData *bytes = [NSData dataWithBytes:args.data() length:args.size()];
-                id parsed = [NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil];
+                id parsed = [NSJSONSerialization JSONObjectWithData:bytes options:0 error:nullptr];
                 NSDictionary *request = [parsed isKindOfClass:[NSArray class]] && [parsed count]
                     ? [parsed firstObject] : parsed;
                 if (![request isKindOfClass:[NSDictionary class]]) return "null";
@@ -850,6 +1031,7 @@ namespace cinterforge {
             std::atomic<bool> ready{false};
             std::atomic<bool> museum{false};
             std::atomic<bool> returned{false};
+            std::atomic<bool> playOnlyVerified{false};
             std::atomic<bool> failed{false};
             std::atomic<bool> finished{false};
             // Log native menu transitions, never identical browser heartbeat events.
@@ -902,7 +1084,7 @@ namespace cinterforge {
                 const std::string payload = args;
                 window.dispatch([payload] {
                     NSData *data = [NSData dataWithBytes:payload.data() length:payload.size()];
-                    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nullptr];
                     NSDictionary *object = [json isKindOfClass:[NSArray class]] && [json count]
                         ? [json firstObject] : json;
                     NSString *name = [object isKindOfClass:[NSDictionary class]] ? object[@"name"] : nil;
@@ -995,10 +1177,16 @@ namespace cinterforge {
                 args.find("\"kind\":\"emulator\"") != std::string::npos;
             const bool isTerminal = args.find("\"event\":\"terminal\"") != std::string::npos &&
                 args.find("\"id\":\"vt100-terminal\"") != std::string::npos;
+            const bool isPlayOnly = args.find("\"event\":\"play-only\"") != std::string::npos &&
+                args.find("\"catalog\":true") != std::string::npos &&
+                args.find("\"commandRejected\":true") != std::string::npos &&
+                args.find("\"game\":\"joshua\"") != std::string::npos &&
+                args.find("\"returned\":true") != std::string::npos;
             const bool isError = args.find("\"event\":\"error\"") != std::string::npos;
             if (isReady) ready.store(true);
             if (isMuseum) museum.store(true);
             if (isTerminal) returned.store(true);
+            if (isPlayOnly) playOnlyVerified.store(true);
             if (isError) failed.store(true);
             if (isReady || isError) window.dispatch([&splash] { splash.dismiss(); });
             const bool codeMenuMode = args.find("\"event\":\"code-menu-mode\"") != std::string::npos;
@@ -1010,7 +1198,7 @@ namespace cinterforge {
             if (args.find("\"event\":\"code-menu-model\"") == std::string::npos &&
                 (!codeMenuMode || changedCodeMenuMode))
                 std::cerr << "[CinterForgeTerminal] UI event: " << args << '\n';
-            if (config.accept_ui && (isError || (ready.load() && museum.load() && returned.load())))
+            if (config.accept_ui && (isError || (ready.load() && (playOnlyVerified.load() || (museum.load() && returned.load())))))
                 window.dispatch([&window] { window.terminate(); });
             return R"("ok")"; });
             // The acceptance flag is part of the real loopback page navigation.
@@ -1154,6 +1342,9 @@ namespace cinterforge {
                 throw;
             }
             finished.store(true);
+#ifdef __APPLE__
+            hostedPane->close();
+#endif
             splash.dismiss();
             if (watchdog.joinable())
                 watchdog.join();
@@ -1161,15 +1352,19 @@ namespace cinterforge {
             if (inspector.joinable()) inspector.join();
             if (config.accept_ui)
             {
-                if (!ready.load() || !museum.load() || !returned.load() || failed.load())
+                if (!ready.load() || !(playOnlyVerified.load() || (museum.load() && returned.load())) || failed.load())
                 {
                     std::cerr << "TERMINAL_UI_FAIL ready=" << ready.load()
                               << " museum=" << museum.load()
                               << " terminal=" << returned.load()
+                              << " play-only=" << playOnlyVerified.load()
                               << " error=" << failed.load() << '\n';
                     throw std::runtime_error("TERMINAL_UI_FAIL: real WebView menu/terminal callback missing");
                 }
-                std::cout << "TERMINAL_UI_PASS ready=1 museum=mac-plus terminal=vt100-terminal callback=native" << std::endl;
+                if (playOnlyVerified.load())
+                    std::cout << "TERMINAL_UI_PASS ready=1 play-only=1 game=joshua callback=native" << std::endl;
+                else
+                    std::cout << "TERMINAL_UI_PASS ready=1 museum=mac-plus terminal=vt100-terminal callback=native" << std::endl;
             }
             // After every normal Quit, the macOS event loop must return here
             // rather than letting Cocoa terminate the process mid-cleanup.

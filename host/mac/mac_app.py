@@ -933,6 +933,7 @@ def _populate_app(builds: Path, app: Path, source: Path) -> None:
         'LSMinimumSystemVersion': '12.0',
         'NSLocalNetworkUsageDescription': 'Discover and connect to CinterForge web services on your local network.',
         'NSBonjourServices': ['_http._tcp'],
+        'NSAppTransportSecurity': plistlib.loads((Path(__file__).resolve().parents[2] / 'app/build/xcode/Info.plist').read_bytes())['NSAppTransportSecurity'],
     }
     # The app icon derives only from the already-authored Terminal asset.
     icon = _icon_source()
@@ -1071,9 +1072,10 @@ def accept_native_ui(builds: Path, *, launcher: Path | None = None,
             if process.stdout is not None:
                 process.stdout.close()
     output = ''.join(messages)
-    if (code or
-            'TERMINAL_UI_PASS ready=1 museum=mac-plus terminal=vt100-terminal callback=native' not in output or
-            'Native shutdown completed' not in output):
+    play_only = 'TERMINAL_UI_PASS ready=1 play-only=1 game=joshua callback=native'
+    developer = 'TERMINAL_UI_PASS ready=1 museum=mac-plus terminal=vt100-terminal callback=native'
+    ui_verified = play_only in output if install_root is not None else (play_only in output or developer in output)
+    if (code or not ui_verified or 'Native shutdown completed' not in output):
         tail = output.strip().splitlines()[-15:]
         raise RuntimeError('Installed Mac app UI/shutdown acceptance failed (exit ' +
                            str(code) + '):\n' + '\n'.join(tail) +

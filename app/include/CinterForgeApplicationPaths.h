@@ -14,6 +14,7 @@ namespace cinterforge {
 struct CinterForgeApplicationPaths final {
     static std::string jsonEscape(const std::string &value);
     static bool validLanUrl(const std::string &url);
+    static bool validHostedAdminUrl(const std::string &url);
     static void validateStaged(const ApplicationShellConfig &config);
     static std::vector<std::string> terminalArgs(const ApplicationShellConfig &config);
 };

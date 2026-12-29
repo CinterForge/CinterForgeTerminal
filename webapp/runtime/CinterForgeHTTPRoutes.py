@@ -249,6 +249,17 @@ class CinterForgeHTTPRoutes:
         if not self._local():
             self._json(403, {'error': 'invalid host'})
             return
+        if path == '/_craftmaster_publisher':
+            # The installed local controller asks the existing Terminal authority
+            # for each protected request. No browser-supplied grant is trusted.
+            if (self.client_address[0] not in ('127.0.0.1', '::1') or
+                    self.headers.get('Host') != f'127.0.0.1:{self.server.server_port}' or
+                    not secrets.compare_digest(self.headers.get('X-Cinter-Owner', ''), self.server.native_grant)):
+                self._json(403, {'error': 'Private CraftMaster owner required'})
+                return
+            from runtime.CinterForgeCapabilities import craftmaster_publisher_allowed
+            self._json(200, {'allowed': craftmaster_publisher_allowed(self)})
+            return
         if (getattr(self.server, 'browser_debug', False) and path not in ('/healthz', '/_native_open')
                 and not self._lan_logged_in()):
             self._json(403, {'error': 'Development browser authentication required; use ./Cinter debug dev'})
@@ -589,7 +600,8 @@ class CinterForgeHTTPRoutes:
                              _CinterForgeSessions._devtools_menu_ready(self.server.system),
                              'devtools_state': guests['state'], 'devtools_guests': guests['guests'],
                              'devtools_vnc': guests['vnc'],
-                             'capabilities': dict(self.server.capabilities)})
+                             'capabilities': dict(self.server.capabilities),
+                             'terminal_play_only': self.server.development_entitlements.terminal_play_only()})
             return
         if path.startswith('/zmachine/'):
             # Exact scoped staged runtime, no arbitrary Builds path access.
@@ -1044,12 +1056,12 @@ class CinterForgeHTTPRoutes:
         if route == '/api/dev/entitlements':
             self._entitlement_test('POST')
             return
+        if route in ('/api/terminal/open', '/api/terminal/input', '/api/terminal/poll', '/api/terminal/resize') and self.server.development_entitlements.terminal_play_only():
+            self._json(403, {'error': 'Terminal is in play-only mode'})
+            return
         from runtime.CinterForgeCapabilities import test_entitlement_required
         if (route in ('/code/command', '/host/code-shell-open', '/host/code-shell-write',
                       '/api/code/story/open', '/api/code/open') and test_entitlement_required(self, 'code')):
-            return
-        if (route in ('/api/craftmaster/map/open', '/api/craftmaster/map/run',
-                      '/api/bedrock/report/open') and test_entitlement_required(self, 'publisher')):
             return
         from runtime.CinterForgeDesktop import proxy_card_service, proxy_development_converter
         if proxy_development_converter(self, 'POST'):

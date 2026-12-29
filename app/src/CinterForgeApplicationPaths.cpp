@@ -72,6 +72,25 @@ bool CinterForgeApplicationPaths::validLanUrl(const std::string &url)
         (octets[0] == 169 && octets[1] == 254);
 }
 
+// The hosted console uses a public IPv4 TLS origin and the fixed Admin
+// entrypoint. It must never receive the local Terminal's native bindings.
+bool CinterForgeApplicationPaths::validHostedAdminUrl(const std::string &url)
+{
+    std::smatch match;
+    if (!std::regex_match(url, match, std::regex(R"(^https://(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})/admin/$)")))
+        return false;
+    const int a = std::stoi(match[1]), b = std::stoi(match[2]), c = std::stoi(match[3]), d = std::stoi(match[4]);
+    if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+    // Reject private, loopback, link-local, shared, multicast, and reserved addresses.
+    if (a == 0 || a == 10 || a == 127 || a >= 224 ||
+        (a == 100 && b >= 64 && b <= 127) || (a == 169 && b == 254) ||
+        (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) ||
+        (a == 192 && b == 0 && (c == 0 || c == 2)) ||
+        (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100))) ||
+        (a == 203 && b == 0 && c == 113)) return false;
+    return true;
+}
+
 void CinterForgeApplicationPaths::validateStaged(const ApplicationShellConfig &config)
 {
     if (config.builds.empty())

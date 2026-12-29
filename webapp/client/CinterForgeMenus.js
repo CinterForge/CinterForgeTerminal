@@ -61,6 +61,7 @@ CinterForgeState.storyEntitlementAllowed = sku => {
 CinterForgeState.codeEntitlementAllowed = () => CinterForgeState.storyEntitlementAllowed('code');
 CinterForgeState.terminalActionEnabled = function terminalActionEnabled(kind) {
     if (CinterForgeState.browserOnly) return kind === 'code' ? CinterForgeState.codeEntitlementAllowed() : ['native','mac'].includes(kind);
+    if (window.Cinter?.IsTerminalPlayOnly?.()) return kind === 'code' && CinterForgeState.codeEntitlementAllowed();
     if (kind === 'mac') return CinterForgeState.platform === 'mac';
     // Code-OSS is a staged native web application, not a guest terminal.
     if (kind === 'code') return CinterForgeState.codeEntitlementAllowed();
@@ -86,7 +87,7 @@ CinterForgeState.codeTerminalKinds = Object.freeze({
   });
 
   // Original source lines 2360–2367
-  CinterForgeState.devToolsRequestable = kind => CinterForgeState.platform === 'mac' &&
+  CinterForgeState.devToolsRequestable = kind => !window.Cinter?.IsTerminalPlayOnly?.() && CinterForgeState.platform === 'mac' &&
     (kind === 'win' || kind === 'linux' ||
      kind === 'launcher:win' || kind === 'launcher:linux');
 
@@ -133,6 +134,11 @@ CinterForgeState.codeMenuSnapshot = function codeMenuSnapshot(name) {
       if (CinterForgeState.browserOnly && /^(app:|command:|discord:|lan:)/.test(String(item.action))) result.enabled = false;
       if (!CinterForgeState.codeEntitlementAllowed() &&
           (name === 'Story' || String(item.action).startsWith('code:'))) result.enabled = false;
+      if (window.Cinter?.IsTerminalPlayOnly?.()) {
+        const action=String(item.action);
+        if (name === 'Machines' || name === 'Services' || /^(discord:|lan:|machine:)/.test(action)) result.enabled=false;
+        if (action.startsWith('command:') && !CinterForgeState.codeEntitlementAllowed()) result.enabled=false;
+      }
       return result;
     }
     return (CinterForgeState.applicationMenus.get(name) || []).map(clone);
@@ -355,6 +361,8 @@ window.CinterMenuDispatch = async function(action) {
       else CinterForgeState.notice('Relaunch is available in the native application');
       return;
     }
+    if (window.Cinter?.IsTerminalPlayOnly?.() && /^(machine:|lan:|discord:|services |deploy$)/.test(action)) return;
+    if (window.Cinter?.IsTerminalPlayOnly?.() && action.startsWith('command:') && !CinterForgeState.codeEntitlementAllowed()) return;
     if (action === 'edit:copy') return CinterForgeState.copyTranscript();
     if (action === 'edit:paste') return CinterForgeState.pasteClipboard();
     if (action.startsWith('terminal:')) {
