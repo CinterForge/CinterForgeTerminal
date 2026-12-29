@@ -1050,7 +1050,8 @@ def _assemble_stopped(repo, builds, destination):
     service = dev / 'CardService'
     service_builder = repo / 'host/lifecycle/card_service_dependency.py'
     from host.lifecycle.card_service_dependency import MODEL_ACQUISITION_FILES
-    service_source = [server / 'CinterCore.py', server / 'cf', server / 'ServerSDK', service_builder]
+    service_source = [server / 'CinterCore.py', server / 'cf', server / 'ServerSDK', service_builder,
+                      repo / 'webapp/runtime/CinterForgeOfflineCatalog.py']
     service_source += [server.parent / 'CinterForgePlugins' / name for name in MODEL_ACQUISITION_FILES]
     service_source += sorted((plugins / 'Assistants').glob('*/PluginCode/*.js'))
     def full_service():

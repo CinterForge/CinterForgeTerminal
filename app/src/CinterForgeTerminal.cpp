@@ -655,9 +655,9 @@ namespace cinterforge {
                         throw std::runtime_error("Python HTTP service readiness failed (budget=" +
                             std::to_string(httpBudget.count()) + "s): " + e.what());
                     }
-                    std::cerr << "[TERMINAL STARTUP] PASS Python HTTP service replied\n";
                     url = CinterForgePythonServiceHandshake::readyUrl(reply);
                     navigationUrl = CinterForgePythonServiceHandshake::nativeBootstrapUrl(reply, url);
+                    std::cerr << "[TERMINAL STARTUP] PASS Python HTTP service ready\n";
                     runtimeOwner = reply.find("\"attached\": true") == std::string::npos &&
                                    reply.find("\"attached\":true") == std::string::npos;
                     started = true;

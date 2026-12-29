@@ -198,6 +198,10 @@ def stage_card_application(source: Path, destination: Path) -> None:
     for directory in ('cf', 'ServerSDK'):
         shutil.copytree(source / directory, destination / directory, ignore=shutil.ignore_patterns(
             '.git', '.DS_Store', '._*', '__pycache__', '*.pyc', '.env', '.env.*', 'tests', '*.pem', '*.key'))
+    # Both processes consume the same Terminal-owned offline distribution contract.
+    # It is staged as code, never loaded from the external Catalog data directory.
+    offline_contract = Path(__file__).resolve().parents[2] / 'webapp/runtime/CinterForgeOfflineCatalog.py'
+    shutil.copy2(offline_contract, destination / offline_contract.name)
     # Stage executable host scripts from the trusted authored source, never
     # from JPEGs or a user's installed Card. Use a unique flat name contract.
     scripts = destination / 'PluginCode'

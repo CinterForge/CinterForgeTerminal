@@ -1377,12 +1377,8 @@ def test_catalog_ownership_and_alias_projection(tmp_path):
         STAGE.stage_card_catalog(builds, tmp_path / 'Invalid', ownership_path=policy)
 
 
-def test_current_catalog_and_checkout_free_initialization(tmp_path, monkeypatch):
-    """Exercise staged catalog discovery, real FileIO init and authenticated GET.
-
-    Only the image/payload parser and dispatcher outside the initialization
-    operation are substituted. This does not claim to launch full CinterEnv.
-    """
+def _stage_current_catalog_fixture(tmp_path, monkeypatch, catalog_layout="bundled"):
+    """Stage the existing native catalog fixture with either distribution layout."""
     import shutil
     import sys
 
@@ -1458,10 +1454,21 @@ def test_current_catalog_and_checkout_free_initialization(tmp_path, monkeypatch)
     for name in ('CinterHTTP.py', 'CinterLocalHTTP.py', 'CinterLog.py', 'CinterIO.py',
                  'CinterFileIO.py', 'CinterSession.py', 'CinterSteam.py', 'CinterPluginCatalog.py', 'CinterPluginScripts.py'):
         shutil.copy2(server / name, io_root / name)
+    offline_contract = REPO / 'webapp/runtime/CinterForgeOfflineCatalog.py'
+    shutil.copy2(offline_contract, application / offline_contract.name)
     plugin_root = application / 'PluginCode'
     plugin_root.mkdir()
     shutil.copy2(REPO.parent / 'CinterForgePlugins/Assistants/Creative Suite/PluginCode/EXPERIENCE-TCG.js',
                  plugin_root / 'EXPERIENCE-TCG.js')
+    if catalog_layout == 'offline':
+        from webapp.runtime import CinterForgeOfflineCatalog as offline
+        raw = offline.inventory(catalog)
+        external = offline.install_local(catalog, raw, storage)
+        shutil.rmtree(catalog)
+        (application.parent / offline.MANIFEST).write_bytes(raw)
+        catalog = offline.select(application.parent, storage)
+        assert catalog == external == storage / "Catalog" and not catalog.is_relative_to(app_builds)
+        assert not list(storage.rglob("OfflineCatalogs"))
     monkeypatch.setenv('CINTERFORGE_DESKTOP_APP_ROOT', str(app_builds))
     monkeypatch.setenv('CINTERFORGE_DESKTOP_SITE_ROOT', str(site))
     monkeypatch.setenv('CINTERFORGE_DESKTOP_CATALOG_ROOT', str(catalog))
@@ -1470,7 +1477,10 @@ def test_current_catalog_and_checkout_free_initialization(tmp_path, monkeypatch)
     monkeypatch.setenv('CINTERFORGE_BUILD_MODE', 'Release')
     monkeypatch.setenv('CINTER_TERMINAL_RUNTIME_MODE', 'installed')
     monkeypatch.delenv('CINTERFORGE_IF_TOOLCHAIN_ROOT', raising=False)
-    script = '''
+    return application, storage
+
+
+_CATALOG_INITIALIZATION_PREAMBLE = '''
 import asyncio
 import sys
 import os
@@ -1497,6 +1507,14 @@ files._cinterforgeSourceCheckoutRootPath = forbidden
 files.peek_next_control_card_uci = forbidden
 files.save_cinter = forbidden
 
+'''
+
+
+def test_current_catalog_and_checkout_free_initialization(tmp_path, monkeypatch):
+    """Exercise real FileIO initialization and authenticated HTTP GET."""
+    import sys
+    application, storage = _stage_current_catalog_fixture(tmp_path, monkeypatch)
+    script = _CATALOG_INITIALIZATION_PREAMBLE + '''
 async def dispatch(cinter):
     if cinter.commandString.startswith("chat?"):
         raise ValueError("Text model did not return usable artwork text")
@@ -1554,38 +1572,6 @@ async def verify():
                 assert result["workspace_access"] == "Full"
                 assert result["cinterforge_id"] == local_id
             os.environ["CINTERFORGE_BUILD_MODE"] = "Release"
-            storage = Path(os.environ["CINTERFORGE_INSTALL_STORAGE_ROOT"])
-            assert (storage / "PlugIns/Templates/CONV-CINTER.jpg").is_file()
-            assert (storage / "PlugIns/Packs/PACK-CINTER-Example.jpg").is_file()
-            assert (storage / "Catalog/Packs/PACK-CINTER-Example.jpg").is_file()
-            assert (storage / "PlugIns/Templates/CONV-CINTER.jpg").read_bytes().endswith(b"GGUF test model")
-            assert (storage / "Models/BuiltIn/pleias-rag-1b-q4_k_m/Pleias-RAG-1b-Q4_K_M.gguf").read_bytes() == b"GGUF test model"
-            assert not (storage / "ServerSettings.json").exists()
-            # A second independent launch repairs missing/corrupt managed bytes
-            # from the sealed local source, even if the installed receipt is lost.
-            import urllib.request
-            urllib.request.urlopen = forbidden
-            user_data = storage / "Cards/personal.jpg"
-            user_data.parent.mkdir(parents=True, exist_ok=True)
-            user_data.write_bytes(b"personal Card")
-            template = storage / "PlugIns/Templates/CONV-CINTER.jpg"
-            pack = storage / "PlugIns/Packs/PACK-CINTER-Example.jpg"
-            model = storage / "Models/BuiltIn/pleias-rag-1b-q4_k_m/Pleias-RAG-1b-Q4_K_M.gguf"
-            catalog_template = storage / "Catalog/Templates/CONV-CINTER.jpg"
-            template.unlink()
-            pack.write_bytes(b"corrupt")
-            model.write_bytes(b"corrupt")
-            catalog_template.unlink()
-            (storage / "PlugIns/cinterforge_installed_plugins.json").write_text("broken json")
-            files.cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=True)
-            assert template.read_bytes().endswith(b"GGUF test model")
-            assert catalog_template.read_bytes() == template.read_bytes()
-            assert pack.read_bytes() == (Path(os.environ["CINTERFORGE_DESKTOP_CATALOG_ROOT"]) / "Packs/PACK-CINTER-Example.jpg").read_bytes()
-            assert model.read_bytes() == b"GGUF test model"
-            assert user_data.read_bytes() == b"personal Card"
-            times = [path.stat().st_mtime_ns for path in (template, pack, model, catalog_template)]
-            files.cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=True)
-            assert times == [path.stat().st_mtime_ns for path in (template, pack, model, catalog_template)]
             # An actual initialization failure must retain its message, not
             # become aiohttp's anonymous 500 page.
             def broken(*args):
@@ -1603,6 +1589,80 @@ asyncio.run(verify())
                             cwd=storage, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'fixture initialization failure' in result.stdout
+
+
+@pytest.mark.parametrize('catalog_layout', ['bundled', 'offline'])
+def test_current_catalog_startup(tmp_path, monkeypatch, catalog_layout):
+    """Run the actual Server startup sync against both packaged catalog layouts."""
+    import sys
+    application, storage = _stage_current_catalog_fixture(tmp_path, monkeypatch, catalog_layout)
+    script = _CATALOG_INITIALIZATION_PREAMBLE + '''
+files.cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=True)
+storage = Path(os.environ["CINTERFORGE_INSTALL_STORAGE_ROOT"])
+assert (storage / "PlugIns/Templates/CONV-CINTER.jpg").is_file()
+assert (storage / "PlugIns/Packs/PACK-CINTER-Example.jpg").is_file()
+assert (storage / "Catalog/Packs/PACK-CINTER-Example.jpg").is_file()
+assert (storage / "PlugIns/Templates/CONV-CINTER.jpg").read_bytes().endswith(b"GGUF test model")
+assert (storage / "Models/BuiltIn/pleias-rag-1b-q4_k_m/Pleias-RAG-1b-Q4_K_M.gguf").read_bytes() == b"GGUF test model"
+assert not (storage / "ServerSettings.json").exists()
+# A second independent launch repairs missing/corrupt managed bytes
+# from the sealed local source, even if the installed receipt is lost.
+import urllib.request
+urllib.request.urlopen = forbidden
+user_data = storage / "Cards/personal.jpg"
+user_data.parent.mkdir(parents=True, exist_ok=True)
+user_data.write_bytes(b"personal Card")
+template = storage / "PlugIns/Templates/CONV-CINTER.jpg"
+pack = storage / "PlugIns/Packs/PACK-CINTER-Example.jpg"
+model = storage / "Models/BuiltIn/pleias-rag-1b-q4_k_m/Pleias-RAG-1b-Q4_K_M.gguf"
+catalog_template = storage / "Catalog/Templates/CONV-CINTER.jpg"
+template.unlink()
+pack.write_bytes(b"corrupt")
+model.write_bytes(b"corrupt")
+if Path(os.environ["CINTERFORGE_DESKTOP_CATALOG_ROOT"]) != storage / "Catalog":
+    catalog_template.unlink()
+(storage / "PlugIns/cinterforge_installed_plugins.json").write_text("broken json")
+files.cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=True)
+assert template.read_bytes().endswith(b"GGUF test model")
+assert catalog_template.read_bytes() == template.read_bytes()
+assert pack.read_bytes() == (Path(os.environ["CINTERFORGE_DESKTOP_CATALOG_ROOT"]) / "Packs/PACK-CINTER-Example.jpg").read_bytes()
+assert model.read_bytes() == b"GGUF test model"
+assert user_data.read_bytes() == b"personal Card"
+times = [path.stat().st_mtime_ns for path in (template, pack, model, catalog_template)]
+files.cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=True)
+assert times == [path.stat().st_mtime_ns for path in (template, pack, model, catalog_template)]
+# An arbitrary external source must never gain authority through the environment.
+from CinterForgeOfflineCatalog import MANIFEST
+source = Path(os.environ["CINTERFORGE_DESKTOP_CATALOG_ROOT"])
+redirect = storage / "UnauthorizedCatalog"
+import shutil
+shutil.copytree(source, redirect)
+os.environ["CINTERFORGE_DESKTOP_CATALOG_ROOT"] = str(redirect)
+try:
+    files.cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=True)
+except RuntimeError as error:
+    assert "differs from authorized source" in str(error), str(error)
+else:
+    raise AssertionError("Unapproved external catalog accepted")
+os.environ["CINTERFORGE_DESKTOP_CATALOG_ROOT"] = str(source)
+if (Path(sys.argv[1]).parent / MANIFEST).is_file():
+    # Content changed after launcher selection: reject it at ingestion.
+    source_card = source / "Templates/CONV-CINTER.jpg"
+    original = source_card.read_bytes()
+    source_card.write_bytes(original + b"tampered")
+    try:
+        files.cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=True)
+    except RuntimeError as error:
+        assert "checksum mismatch" in str(error), str(error)
+    else:
+        raise AssertionError("Tampered external catalog accepted")
+    assert template.read_bytes() == original and user_data.read_bytes() == b"personal Card"
+    source_card.write_bytes(original)
+    files.cinterforgeSyncPluginTemplatesFromInstalledDLCModels(force=True)
+'''
+    result = subprocess.run([sys.executable, '-I', '-B', '-c', script, str(application)],
+                            cwd=storage, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize('system,env_name,suffix', [
@@ -5395,6 +5455,8 @@ def test_staged_host_scripts_use_authored_variants(tmp_path):
         shutil.copyfile(plugins / member, target)
     staged = tmp_path / 'Application'
     STAGE.stage_card_application(source, staged)
+    assert (staged / 'CinterForgeOfflineCatalog.py').read_bytes() == (
+        REPO / 'webapp/runtime/CinterForgeOfflineCatalog.py').read_bytes()
     resolver = load_module('scripts', REPO.parent / 'CinterForgeServer/cf/io/CinterPluginScripts.py')
     root = staged / 'PluginCode'
     silver = resolver.resolve_host_script(root, 'AICTRL-Full-Silver')
@@ -6184,27 +6246,33 @@ def offline_catalog_fixture(tmp_path):
 
 def test_mac_offline_catalog_resolver(tmp_path, offline_catalog_fixture):
     from webapp.runtime import CinterForgeOfflineCatalog as contract
-    import shutil
     source, raw = offline_catalog_fixture
-    service, user, shared = (tmp_path / n for n in ('Service', 'User', 'Shared'))
+    service, user = (tmp_path / n for n in ('Service', 'User'))
     service.mkdir()
-    assert contract.resolve(service, user, shared_root=shared) == service / 'Catalog'
+    assert contract.resolve(service, user) == service / 'Catalog'
     (service / contract.MANIFEST).write_bytes(raw)
-    with pytest.raises(RuntimeError, match='Required offline Catalog missing'):
-        contract.resolve(service, user, shared_root=shared)
+    with pytest.raises(RuntimeError, match='Required installed Catalog member missing'):
+        contract.resolve(service, user)
     local = contract.install_local(source, raw, user)
-    assert contract.resolve(service, user, shared_root=shared) == local
+    assert local == user / 'Catalog'
+    assert contract.resolve(service, user) == local
+    original = local / 'Templates/CONV-CINTER.jpg'
+    time_before = original.stat().st_mtime_ns
     assert contract.install_local(source, raw, user) == local
-    actual = shared / contract.identity(raw)
-    shutil.copytree(source, actual)
-    assert contract.resolve(service, user, shared_root=shared) == actual
-    # A bad primary source must not silently fall back to a local older copy.
-    (actual / 'Templates/CONV-CINTER.jpg').write_bytes(b'\xff\xd8\xffwrong')
+    assert original.stat().st_mtime_ns == time_before
+    user_card = user / 'Cards/Personal.jpg'
+    user_card.parent.mkdir()
+    user_card.write_bytes(b'personal')
+    original.write_bytes(b'\xff\xd8\xffwrong')
     with pytest.raises(RuntimeError, match='checksum mismatch'):
-        contract.resolve(service, user, shared_root=shared)
+        contract.resolve(service, user)
+    assert contract.install_local(source, raw, user) == local
+    assert contract.resolve(service, user) == local
+    assert user_card.read_bytes() == b'personal'
+    assert not list(user.rglob('OfflineCatalogs'))
     (service / 'Catalog').mkdir()
     with pytest.raises(RuntimeError, match='ambiguous'):
-        contract.resolve(service, user, shared_root=shared)
+        contract.resolve(service, user)
 
 
 @pytest.mark.parametrize('problem', ['missing', 'extra', 'tampered', 'symlink', 'code', 'bad-jpeg'])
@@ -6230,45 +6298,49 @@ def test_mac_offline_catalog_rejects_unsafe_data(offline_catalog_fixture, proble
 
 
 def test_mac_offline_catalog_preinstall_checks_real_files(tmp_path, offline_catalog_fixture):
-    # Exercise the actual authored shell script, substituting only the system
-    # destination and macOS stat syntax for this isolated POSIX test.
+    # Exercise the authored shell copy/checksum/promotion implementation.
+    # Only macOS's console-user lookup and sudo boundary are substituted.
     from host.mac import mac_dmg
     from webapp.runtime import CinterForgeOfflineCatalog as contract
-    import sys
     import shutil
-    if sys.platform != 'linux' or os.getuid() != 0:
-        pytest.skip('root-owned isolated Linux fixture for macOS installer script')
     source, raw = offline_catalog_fixture
-    root = tmp_path / 'SystemLibrary'
-    root.mkdir()
+    home = tmp_path / 'DesktopUser'
+    home.mkdir()
     scripts = tmp_path / 'Scripts'
     scripts.mkdir()
-    script = mac_dmg.OFFLINE_SCRIPT.read_text().replace('/Library', str(root))
-    script = script.replace("/usr/bin/stat -f '%u'", "/usr/bin/stat -c '%u'")
-    script = script.replace("/usr/bin/stat -f '%Lp'", "/usr/bin/stat -c '%a'")
+    script = mac_dmg.OFFLINE_SCRIPT.read_text()
+    script = script.replace("user=$(/usr/bin/stat -f '%Su' /dev/console)", 'user=fixture')
+    script = script.replace('uid=$(/usr/bin/id -u "$user")', 'uid=501')
+    script = script.replace('/usr/bin/sudo -n -H -u "$user" -- /bin/sh', '/bin/sh')
     preinstall = scripts / 'preinstall'
     preinstall.write_text(script)
     (scripts / 'catalog-id').write_text(contract.identity(raw) + '\n')
     (scripts / 'catalog-files').write_text(mac_dmg._catalog_checksum_list(contract.records(raw)))
     pkg = source.parent / mac_dmg.OFFLINE_INSTALLER
     pkg.touch()
-    destination = root / 'Application Support/CinterForge/OfflineCatalogs' / contract.identity(raw)
-    env = dict(os.environ)
+    root = home / 'Library/Application Support/CinterForge'
+    destination = root / 'Catalog'
+    user_card = root / 'Cards/Personal.jpg'
+    user_card.parent.mkdir(parents=True)
+    user_card.write_bytes(b'personal')
+    env = dict(os.environ, HOME=str(home))
     env.pop('PACKAGE_PATH', None)
     command = ['/bin/sh', str(preinstall), str(pkg), '/', '/']
     result = subprocess.run(command, env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    contract.verify(destination, raw)
+    contract.verify_installed(destination, raw)
+    assert not list(root.rglob('OfflineCatalogs'))
     old = (destination / 'Templates/CONV-CINTER.jpg').read_bytes()
     (source / 'Templates/CONV-CINTER.jpg').write_bytes(b'\xff\xd8\xffwrong')
     result = subprocess.run(command, env=env, capture_output=True, text=True)
     assert result.returncode != 0 and 'checksum mismatch' in result.stderr
     assert (destination / 'Templates/CONV-CINTER.jpg').read_bytes() == old
-    assert not list(destination.parent.glob('Install-*'))
+    assert user_card.read_bytes() == b'personal'
+    assert not list(root.rglob('CatalogInstall-*'))
     shutil.rmtree(source)
     result = subprocess.run(command, env=env, capture_output=True, text=True)
     assert result.returncode != 0 and 'Catalog missing' in result.stderr
-    contract.verify(destination, raw)
+    contract.verify_installed(destination, raw)
 
 
 def test_mac_offline_dmg_only_notarizes_installer(tmp_path, monkeypatch, offline_catalog_fixture):
@@ -6290,7 +6362,7 @@ def test_mac_offline_dmg_only_notarizes_installer(tmp_path, monkeypatch, offline
     runtime.mkdir(parents=True)
     (runtime / 'CinterForgeOfflineCatalog.py').write_text('# actual packaged runtime marker fixture')
     output = builds / 'CinterForgeTerminal-mac.dmg'
-    calls, submits, validated = [], [], []
+    calls, submits, validated, accepted = [], [], [], []
     volume, archived = {}, {}
     monkeypatch.setattr(mac_dmg, '_require_mac', lambda: None)
     monkeypatch.setattr(mac_dmg, '_validate_app', lambda app: (app / 'Contents/MacOS/CinterForgeTerminal').read_bytes())
@@ -6299,6 +6371,13 @@ def test_mac_offline_dmg_only_notarizes_installer(tmp_path, monkeypatch, offline
     monkeypatch.setattr(mac_dmg, '_seal_offline_app', lambda app, public: calls.append('outer seal'))
     monkeypatch.setattr(mac_dmg, '_verify_installer', lambda pkg, team: validated.append(pkg.name))
     monkeypatch.setattr(mac_dmg, '_notarize_container', lambda pkg, profile: submits.append((pkg.name, profile)))
+    def accept(volume, builds, app, signed_raw):
+        service = app / contract.APP_RELATIVE
+        assert not (service / 'Catalog').exists()
+        assert (service / contract.MANIFEST).read_bytes() == signed_raw == raw
+        contract.verify(volume / 'Catalog', signed_raw)
+        accepted.append(app.name)
+    monkeypatch.setattr(mac_dmg, '_accept_offline_payload', accept)
 
     def run(command, **kwargs):
         if command[0] == '/usr/bin/pkgbuild':
@@ -6340,11 +6419,38 @@ def test_mac_offline_dmg_only_notarizes_installer(tmp_path, monkeypatch, offline
     assert calls == ['outer seal']
     assert submits == [(mac_dmg.OFFLINE_INSTALLER, 'fixture')]
     assert validated == [mac_dmg.OFFLINE_INSTALLER, mac_dmg.OFFLINE_INSTALLER]
+    assert accepted == [app.name]
     assert receipt['notarized'] and not receipt['dmg_notarized']
     assert receipt['notary_upload_bytes'] == len(b'installer-pkg')
     assert receipt['catalog_bytes_excluded'] == sum(r['bytes'] for r in contract.records(raw).values())
     assert output.read_bytes() == b'final-dmg'
     contract.verify(service / 'Catalog', raw)  # original signed Build not touched
+
+
+def test_mac_offline_payload_acceptance_uses_isolated_native_data(tmp_path, monkeypatch, offline_catalog_fixture):
+    from host.mac import mac_dmg, mac_app
+    from webapp.runtime import CinterForgeOfflineCatalog as contract, CinterForgePaths as paths
+    source, raw = offline_catalog_fixture
+    app = tmp_path / 'CinterForge Terminal.app'
+    service = app / contract.APP_RELATIVE
+    service.mkdir(parents=True)
+    (service / contract.MANIFEST).write_bytes(raw)
+    user = tmp_path / 'User'
+    user.mkdir()
+    monkeypatch.setattr(paths, 'application_root', lambda **kwargs: user)
+    monkeypatch.setattr(mac_app, 'require_native_ui_port_free', lambda: None)
+    accepted = []
+    def accept(builds, *, launcher, install_root):
+        assert builds == tmp_path / 'Builds'
+        assert launcher == app / 'Contents/MacOS/CinterForgeTerminal'
+        assert install_root.is_relative_to(user / 'Intermediates')
+        contract.verify_installed(install_root / 'Catalog', raw)
+        assert not list(install_root.rglob('OfflineCatalogs'))
+        assert not (service / 'Catalog').exists()
+        accepted.append(install_root)
+    monkeypatch.setattr(mac_app, 'accept_native_ui', accept)
+    mac_dmg._accept_offline_payload(source.parent, tmp_path / 'Builds', app, raw)
+    assert len(accepted) == 1 and not accepted[0].exists()
 
 
 def test_mac_offline_installer_requires_matching_keychain_identity(monkeypatch):

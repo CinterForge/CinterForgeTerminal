@@ -811,6 +811,12 @@ def prepare_publish_packages(builds: Path, *, release: str | None = None,
                 # without reading/recompressing a multi-GB SDK on every Publish.
                 (target == 'devtools' and old.get('archive_identity') ==
                  up._release_archive_identity(path) or _sha(path) == old.get('sha256'))):
+            # A byte-identical cached DMG still needs real split-app acceptance;
+            # a previous bundled Stage or signature check cannot certify it.
+            if target == 'mac':
+                from host.mac.mac_dmg import verify_dmg
+                verify_dmg(path, builds, app_name=up.APP_ROOTS['mac'],
+                           public=notarize, native_acceptance=True)
             artifacts[target] = old.copy()
             if target == 'devtools':
                 artifacts[target]['archive_identity'] = up._release_archive_identity(path)

@@ -46,7 +46,7 @@ DMG_BACKGROUND_PATH = INSTALLER_ASSETS / 'DMGBackground.png'
 DMG_LAYOUT_SCRIPT_PATH = INSTALLER_ASSETS / 'mac_dmg.applescript'
 INSTALL_README = INSTALL_README_PATH.read_text(encoding='utf-8')
 OFFLINE_INSTALLER = 'Install CinterForge Terminal.pkg'
-OFFLINE_LAYOUT = 'offline-catalog-pkg-v1'
+OFFLINE_LAYOUT = 'native-catalog-pkg-v2'
 OFFLINE_SCRIPT = INSTALLER_ASSETS / 'mac_catalog_preinstall.sh'
 
 
@@ -117,17 +117,21 @@ def mounted_dmg(dmg: Path, builds: Path):
 
 def verify_dmg(dmg: Path, builds: Path, *, app_name: str, public: bool = False,
                expected_readme: bytes | None = None,
-               expected_background: bytes | None = None) -> None:
-    """Verify actual mounted contents; for public DMGs also verify Apple ticket."""
+               expected_background: bytes | None = None,
+               native_acceptance: bool = False) -> None:
+    """Verify actual mounted contents; optionally run the split installer payload."""
     _require_mac()
     _run(['/usr/bin/hdiutil', 'verify', str(dmg)])
     with mounted_dmg(dmg, builds) as volume:
         if (volume / OFFLINE_INSTALLER).exists() or (volume / OFFLINE_INSTALLER).is_symlink():
             if expected_readme is not None and (volume / 'README.md').read_bytes() != expected_readme:
                 raise RuntimeError('Compressed offline DMG has an altered README')
-            with offline_payload(volume, builds, app_name=app_name, public=public):
-                pass
+            with offline_payload(volume, builds, app_name=app_name, public=public) as (app, raw):
+                if native_acceptance:
+                    _accept_offline_payload(volume, builds, app, raw)
             return  # Apple's data-carrier layout does not staple the outer DMG.
+        if native_acceptance:
+            raise RuntimeError('Native release acceptance requires the current offline installer layout')
         app = volume / app_name
         _validate_app(app)
         shortcut = volume / 'Applications'
@@ -389,11 +393,35 @@ def offline_payload(volume: Path, builds: Path, *, app_name: str, public: bool =
         if ((scripts / 'catalog-id').read_text().strip() != catalog.identity(raw) or
                 (scripts / 'catalog-files').read_text() != _catalog_checksum_list(expected)):
             raise RuntimeError('Installer scripts and signed app Catalog inventory disagree')
-        if not (scripts / 'preinstall').is_file():
-            raise RuntimeError('Offline Installer missing its local data install script')
+        if (not (scripts / 'preinstall').is_file() or
+                (scripts / 'preinstall').read_bytes() != OFFLINE_SCRIPT.read_bytes()):
+            raise RuntimeError('Offline Installer missing the current native Catalog install script')
         if public:
             _verify_installer(pkg, _application_team(app))
         yield app, raw
+
+
+def _accept_offline_payload(volume: Path, builds: Path, app: Path, raw: bytes) -> None:
+    """Run the actual signed split app using the existing privilege-free Setup installation.
+
+    This is native application acceptance of the exact installer payload, not
+    an execution of the privileged macOS Installer. Retail installation remains
+    a separate end-user acceptance check.
+    """
+    from host.mac.mac_app import accept_native_ui, require_native_ui_port_free
+    from webapp.runtime.CinterForgePaths import application_root
+    from webapp.runtime.CinterForgeOfflineCatalog import install_local
+    require_native_ui_port_free()
+    root = application_root(create=True) / 'Intermediates/CinterForgeTerminal/ReleaseAcceptance'
+    root.mkdir(parents=True, exist_ok=True)
+    if root.is_symlink() or not root.resolve().is_relative_to(application_root()):
+        raise RuntimeError(f'Unsafe native release acceptance root: {root}')
+    with tempfile.TemporaryDirectory(prefix='User-', dir=root) as directory:
+        user_root = Path(directory)
+        install_local(volume / 'Catalog', raw, user_root)
+        print('[MAC RELEASE] Running actual split installer application with isolated native data', flush=True)
+        accept_native_ui(builds, launcher=app / 'Contents/MacOS/CinterForgeTerminal',
+                         install_root=user_root)
 
 
 def _catalog_checksum_list(records: dict) -> str:
@@ -430,7 +458,7 @@ def create_offline_dmg(app: Path, output: Path, builds: Path, *,
     """One offline installer DMG, notarize the executable package only.
 
     The original Build app is never modified. macOS Installer consumes a signed
-    component pkg, and a read-only Catalog data folder is carried beside it.
+    component pkg, and a read-only Catalog data folder is carried beside it for installation into the native user root.
     This follows Apple's large-upload exception for non-executable data.
     """
     from webapp.runtime import CinterForgeOfflineCatalog as catalog
@@ -505,7 +533,7 @@ def create_offline_dmg(app: Path, output: Path, builds: Path, *,
         _run(['/usr/bin/hdiutil', 'create', '-ov', '-format', 'UDZO', '-fs', 'HFS+',
               '-volname', 'CinterForge Terminal', '-srcfolder', str(content), str(candidate)])
         verify_dmg(candidate, builds, app_name=app.name, public=public,
-                   expected_readme=(content / 'README.md').read_bytes())
+                   expected_readme=(content / 'README.md').read_bytes(), native_acceptance=True)
         candidate.replace(output)
     return {'filename': output.name, 'sha256': _sha(output), 'bytes': output.stat().st_size,
             'target': 'mac', 'format': 'dmg', 'layout': OFFLINE_LAYOUT,

@@ -4,8 +4,10 @@
 
 1. Open **Install CinterForge Terminal.pkg** directly from the mounted disk image.
 2. Follow macOS Installer. Keep the accompanying **Catalog** folder on the disk
-   image; the installer verifies and installs this local data automatically.
-3. Open CinterForge Terminal from Applications. Eject the disk image after
+   image; the installer verifies and installs the data into the signed-in
+   desktop user’s `~/Library/Application Support/CinterForge/Catalog`.
+3. Open CinterForge Terminal from Applications. Each macOS user installs
+   their own Catalog using the same disk image. Eject the disk image after
    installation completes. No additional mandatory runtime download is required.
 4. If macOS requests permission, review the request in the normal macOS interface.
 

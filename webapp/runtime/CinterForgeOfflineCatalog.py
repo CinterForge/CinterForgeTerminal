@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -16,7 +17,6 @@ import tempfile
 MANIFEST = 'OfflineCatalog.json'
 CATALOG_METADATA = 'cinterforge_catalog_metadata.json'
 SCHEMA = 'cinterforge.mac.offline-catalog.v1'
-SHARED_ROOT = Path('/Library/Application Support/CinterForge/OfflineCatalogs')
 APP_RELATIVE = Path('Contents/Resources/Builds/CardService')
 
 
@@ -98,46 +98,76 @@ def verify(catalog: Path, raw: bytes) -> None:
             raise RuntimeError(f'Offline Catalog checksum mismatch: {n}')
 
 
-def local_root(user_root: Path) -> Path:
-    # Setup-only copy of the exact signed release data for a restored developer
-    # distribution. A retail Installer uses the read-only system seed instead.
-    return user_root / 'Intermediates/CinterForgeTerminal/OfflineCatalogs'
+def verify_installed(catalog: Path, raw: bytes) -> None:
+    """Verify the signed release's members in the one native Catalog.
+
+    Catalog is mutable product data, not an immutable release directory.
+    Additional catalog entries are reconciled by the existing Server owner.
+    """
+    for name, row in records(raw).items():
+        path = catalog / name
+        if not _safe_file(path):
+            raise RuntimeError(f'Required installed Catalog member missing or redirected: {path}; reinstall from the intact disk image')
+        if path.stat().st_size != row['bytes'] or _digest(path) != row['sha256']:
+            raise RuntimeError(f'Installed Catalog checksum mismatch: {path}; reinstall from the intact disk image')
 
 
 def install_local(catalog: Path, raw: bytes, user_root: Path) -> Path:
-    """Setup can restore the same offline release without privileges or network."""
+    """Setup installs verified media into the canonical native Catalog.
+
+    Stage and verify all input bytes before changing any managed file. Keep
+    unrelated user data, skip identical bytes, and commit metadata last.
+    """
     verify(catalog, raw)
-    root = local_root(user_root)
-    if any(p.is_symlink() for p in (root, *root.parents)):
-        raise RuntimeError('Unsafe local offline Catalog cache')
-    root.mkdir(parents=True, exist_ok=True)
-    destination = root / identity(raw)
-    if destination.exists() or destination.is_symlink():
-        # Never overwrite a non-owned or corrupt cache silently.
-        verify(destination, raw)
-        return destination
-    with tempfile.TemporaryDirectory(prefix='Install-', dir=root) as directory:
+    destination = user_root / 'Catalog'
+    scratch = user_root / 'Intermediates/CinterForgeTerminal/PluginSync'
+    expected = records(raw)
+    for path in (destination, scratch, destination / 'Packs', destination / 'Templates'):
+        if any(p.is_symlink() or (p.exists() and not p.is_dir()) for p in (path, *path.parents)):
+            raise RuntimeError(f'Unsafe installed Catalog directory: {path}')
+    for name in expected:
+        path = destination / name
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise RuntimeError(f'Unsafe installed Catalog member: {path}')
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='CatalogInstall-', dir=scratch) as directory:
         candidate = Path(directory) / 'Catalog'
         shutil.copytree(catalog, candidate)
         verify(candidate, raw)
-        candidate.replace(destination)
+        for name in sorted(expected, key=lambda n: (n == CATALOG_METADATA, n)):
+            target = destination / name
+            if _safe_file(target) and target.stat().st_size == expected[name]['bytes'] and _digest(target) == expected[name]['sha256']:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(candidate / name, target)
+    verify_installed(destination, raw)
     return destination
 
 
-def resolve(service: Path, user_root: Path, *, shared_root: Path = SHARED_ROOT) -> Path:
-    """Existing full bundles remain valid; split bundles require their exact local seed."""
+def _selection(service: Path, user_root: Path) -> tuple[Path, bytes | None]:
     bundled = service / 'Catalog'
     pointer = service / MANIFEST
     if not pointer.exists() and not pointer.is_symlink():
-        return bundled
+        if bundled.is_symlink() or not bundled.resolve().is_relative_to(service.resolve()):
+            raise RuntimeError(f'Bundled Catalog is redirected: {bundled}')
+        return bundled, None
     if not _safe_file(pointer) or bundled.exists() or bundled.is_symlink():
         raise RuntimeError('Invalid or ambiguous signed offline Catalog reference')
     raw = pointer.read_bytes()
-    key = identity(raw)
-    for base in (shared_root, local_root(user_root)):
-        source = base / key
-        if source.exists() or source.is_symlink():
-            verify(source, raw)
-            return source
-    raise RuntimeError('Required offline Catalog missing. Run Install CinterForge Terminal.pkg '
-                       'from the intact CinterForge disk image; no download is required.')
+    records(raw)
+    # There is no system-wide or hash-addressed runtime seed. The signed
+    # reference authenticates the ordinary native Catalog installed from media.
+    return user_root / 'Catalog', raw
+
+
+def select(service: Path, user_root: Path) -> Path:
+    """Select the existing native Catalog or immutable bundled distribution input."""
+    return _selection(service, user_root)[0]
+
+
+def resolve(service: Path, user_root: Path) -> Path:
+    """Authenticate the selected release data at the consuming service."""
+    source, raw = _selection(service, user_root)
+    if raw is not None:
+        verify_installed(source, raw)
+    return source
