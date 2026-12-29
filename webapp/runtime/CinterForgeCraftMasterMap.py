@@ -213,14 +213,14 @@ def map_progress(server, map_id: str) -> dict:
         return {'phase': state['phase'], 'message': state['message'], 'name': state['name']}
 
 
-def management_request(path, payload=None, *, optional=False):
+def management_request(path, payload=None, *, optional=False, timeout=None):
     """Call the existing local CraftMaster management service, not a second owner.
 
     A refused connection permits legacy direct CLI operations. A responding
     but incompatible service is an error, never a reason to start another host.
     """
     from http.client import HTTPConnection
-    connection = HTTPConnection('127.0.0.1', 20330, timeout=3 if payload is None else 1800)
+    connection = HTTPConnection('127.0.0.1', 20330, timeout=timeout if timeout is not None else (3 if payload is None else 1800))
     try:
         if payload is None:
             connection.request('GET', path)

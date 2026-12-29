@@ -7,6 +7,7 @@ from concurrent.futures import Future, TimeoutError
 from http.client import HTTPConnection, HTTPException
 from http.cookies import SimpleCookie, CookieError
 import os
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -96,6 +97,70 @@ class LocalAccountOwner:
             conn.close()
 
 
+def observe_java_profile(handler, snapshot):
+    """Consume new direct local joins from our already-running managed server.
+
+    No public/browser-supplied player data, no game startup, and no use of
+    an old join after switching CinterForge sessions or removing a profile.
+    This attaches display metadata only; it does not authorize game ownership.
+    """
+    owner=handler.server
+    lock=getattr(owner,'java_profile_lock',None)
+    if lock is None or not lock.acquire(blocking=False): return
+    try:
+        cookies=SimpleCookie(handler.headers.get('Cookie',''))
+        if COOKIE not in cookies or not re.fullmatch(r'[0-9a-f]{64}',cookies[COOKIE].value): return
+        account=hashlib.sha256(cookies[COOKIE].value.encode('ascii')).hexdigest()
+        prior=owner.java_profile_observation
+        process=getattr(owner,'craftmaster_admin_process',None)
+        observation={'session':None,'sequence':0,'player':None}
+        if process is not None and process.poll() is None:
+            from runtime.CinterForgeCraftMasterMap import management_request
+            observation=management_request('/api/craftmaster/manage/java-connection-observation',{},optional=True,timeout=2)
+            if observation is None or observation.get('busy'): return
+        generation,sequence=observation.get('session'),observation.get('sequence')
+        if (generation is not None and (not isinstance(generation,str) or not re.fullmatch(r'[0-9a-f]{32}',generation))) or type(sequence) is not int or sequence<0:
+            raise ValueError('Invalid Java observation receipt')
+        if generation is None and sequence!=0: raise ValueError('Invalid stopped Java observation')
+        current=(account,generation,sequence)
+        # Baseline the first snapshot for each CinterForge session. Only a
+        # subsequent join may be associated. Never import historical players.
+        if prior is None or prior[0]!=account:
+            owner.java_profile_observation=current
+            return
+        previous_sequence=prior[2] if prior[1]==generation else 0
+        if generation is None or sequence!=previous_sequence+1:
+            owner.java_profile_observation=current
+            return
+        player=observation.get('player')
+        if player is None:
+            owner.java_profile_observation=current
+            return
+        if (not isinstance(player,dict) or set(player)!={'name','uuid'} or not isinstance(player['name'],str)
+                or not re.fullmatch(r'[A-Za-z0-9_]{1,16}',player['name']) or not isinstance(player['uuid'],str)
+                or not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',player['uuid'])):
+            raise ValueError('Invalid Java player observation')
+        old=snapshot.get('minecraft_profile',{}).get('java',{})
+        if old.get('name') and (old.get('source')!='local_server' or old.get('uuid')!=player['uuid']):
+            owner.java_profile_observation=current
+            return
+        code,data,_=account_request(handler,'POST','/api/v1/auth/native/java-observation',json.dumps({**player,'expected_profile':snapshot.get('minecraft_profile')}).encode('utf-8'),
+            {'Content-Type':'application/json','X-CSRF-Token':snapshot['csrf_token'],'X-Cinter-Native-Federation':'client'})
+        if code==409:
+            owner.java_profile_observation=current
+            return
+        if code!=200:
+            # The next account snapshot supplies a fresh optimistic precondition.
+            # No blind replay of a possibly committed write.
+            raise RuntimeError('Java profile observation returned HTTP '+str(code))
+        updated=json.loads(data)['minecraft_profile']
+        if not isinstance(updated,dict): raise ValueError('Invalid Java profile response')
+        snapshot['minecraft_profile']=updated
+        owner.java_profile_observation=current
+    finally:
+        lock.release()
+
+
 def serve_account(handler, method):
     route = urlsplit(handler.path)
     if route.path not in ROUTES:
@@ -136,9 +201,20 @@ def serve_account(handler, method):
                 service.check_running()
             headers['X-Cinter-Native-Federation'] = 'client'
         status, payload, cookie = account_request(handler, method, route.path, body, headers)
+        if (status==200 and route.path=='/api/v1/accounts/identities/unlink'
+                and json.loads(body).get('resource')=='minecraft' and getattr(owner,'java_profile_lock',None)):
+            # Removal cancels any observation that has not yet been consumed.
+            # The next account refresh establishes a new join baseline.
+            with owner.java_profile_lock:
+                owner.java_profile_observation=None
         if status == 200 and route.path == '/api/v1/accounts/me':
+            snapshot = json.loads(payload)
             try:
-                snapshot = json.loads(payload)
+                observe_java_profile(handler,snapshot)
+                payload=json.dumps(snapshot,ensure_ascii=False).encode('utf-8')
+            except (OSError,RuntimeError,ValueError,TypeError,KeyError,HTTPException,TimeoutError) as exc:
+                handler.log_message('WARN: Local Java profile observation unavailable: %s',type(exc).__name__)
+            try:
                 identities = [identity for identity in snapshot.get('connected_identities', [])
                               if isinstance(identity, dict) and identity.get('provider') == 'steam'
                               and not identity.get('name') and isinstance(identity.get('reference'), str)
