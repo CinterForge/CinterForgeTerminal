@@ -2061,8 +2061,8 @@ def _distribution_files(builds: Path, release: str, *,
         else:
             _verify_release_zip(path, target=target, release=release, hash_files=False)
         files[name] = path
-    # The MSI is a separate sidecar ZIP, never the bare .msi and never a
-    # replacement for the standard Windows product ZIP.
+    # The installer bundle contains the tiny MSI and the exact canonical
+    # Windows product ZIP. Historical CAB receipts remain readable.
     installers = report.get('installers', {})
     if installers and verify_installers:
         from host.lifecycle.target_publish import MSI_ZIP_NAME, _zip_contains_msi
@@ -2073,12 +2073,15 @@ def _distribution_files(builds: Path, release: str, *,
                 not isinstance(item.get('msi_bytes'), int) or item['msi_bytes'] <= 0 or
                 not isinstance(item.get('msi_sha256'), str)):
             raise RuntimeError('Invalid Windows MSI ZIP release receipt')
+        payload = item.get('payload')
+        if payload is not None and (not isinstance(payload, dict) or any(payload.get(key) != entries['win'].get(key) for key in ('filename', 'sha256', 'bytes', 'files'))):
+            raise RuntimeError('Windows installer payload is not the canonical product ZIP')
         package = root / MSI_ZIP_NAME
         if (not package.is_file() or package.is_symlink() or
                 package.stat().st_size != item['bytes'] or
                 _hash(package) != item.get('sha256') or
                 not _zip_contains_msi(package, sha256=item['msi_sha256'],
-                                      size=item['msi_bytes'], cabinets=item.get('cabinets'))):
+                                      size=item['msi_bytes'], cabinets=item.get('cabinets'), payload=item.get('payload'))):
             raise RuntimeError('Windows MSI ZIP changed since Publish: ' + str(package))
         files[MSI_ZIP_NAME] = package
     return root, report, files
@@ -2118,6 +2121,9 @@ def _download_four_to(builds: Path, release: str, cfg: dict, destination: Path,
                 item.get('filename') != MSI_ZIP_NAME or MSI_ZIP_NAME not in remote or
                 int(remote[MSI_ZIP_NAME]['size']) != item.get('bytes')):
             raise RuntimeError('Cloudflare Windows MSI ZIP missing/invalid')
+        payload = item.get('payload')
+        if payload is not None and (not isinstance(payload, dict) or any(payload.get(key) != entries['win'].get(key) for key in ('filename', 'sha256', 'bytes', 'files'))):
+            raise RuntimeError('Cloudflare installer payload differs from canonical Windows ZIP')
         expected_names.add(MSI_ZIP_NAME)
     for index, target in enumerate(entries, 1):
         entry = entries[target]
@@ -2156,7 +2162,7 @@ def _download_four_to(builds: Path, release: str, cfg: dict, destination: Path,
                          expected_size=item['bytes'])
             if (_hash(result) != item['sha256'] or
                     not _zip_contains_msi(result, sha256=item['msi_sha256'],
-                                          size=item['msi_bytes'], cabinets=item.get('cabinets'))):
+                                          size=item['msi_bytes'], cabinets=item.get('cabinets'), payload=item.get('payload'))):
                 raise RuntimeError('Cloudflare Windows MSI ZIP round-trip mismatch')
             print('[TERMINAL PUBLISH] verified Windows MSI ZIP round-trip SHA-256', flush=True)
     if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
@@ -2679,7 +2685,7 @@ def verify_public_four(builds: Path, *, release: str = HOST_RELEASE,
         if (item.get('filename') != MSI_ZIP_NAME or not path.is_file() or
                 path.is_symlink() or path.stat().st_size != item.get('bytes') or
                 receipt.get('files', {}).get(MSI_ZIP_NAME) != item.get('sha256') or
-                not _zip_contains_msi(path, sha256=item['msi_sha256'], size=item['msi_bytes'], cabinets=item.get('cabinets'))):
+                not _zip_contains_msi(path, sha256=item['msi_sha256'], size=item['msi_bytes'], cabinets=item.get('cabinets'), payload=item.get('payload'))):
             raise RuntimeError('Windows MSI ZIP does not match verified R2 receipt')
         files[MSI_ZIP_NAME] = path
     if channel == 'public':

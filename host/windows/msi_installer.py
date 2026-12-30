@@ -2,9 +2,8 @@
 
 Setup checks pinned compiler dependencies without executing tests.
 Test compiles, inspects and extracts a real x64 MSI using staged tools. Publish
-uses a small wixl seed, msibuild table import and verified external cabinets.
-No WiX 3 executable, PE32 loader, Wine Mono, provisioning, or extraction is
-needed by MSI packaging. Other Windows guest testing still uses patched Wine.
+uses a small MSI with a native rollback-aware action and the existing ZIP64 payload.
+No full application File/Component table, external CAB writer or duplicate compression.
 """
 # CINTERFORGE SOURCE HEADER — host/windows/msi_installer.py
 # PURPOSE: Packages and verifies a real Windows MSI and its installation/uninstall registration tables.
@@ -40,8 +39,6 @@ from contextlib import contextmanager
 from pathlib import Path
 import re
 import shutil
-import struct
-from collections import Counter
 import uuid
 import xml.etree.ElementTree as ET
 
@@ -52,12 +49,19 @@ WIXL_PACKAGE_VERSION = '0.106+repack-1'  # Debian Trixie package provided by msi
 UPGRADE_CODE = '506BDCC3-BB2B-5035-BC0D-FD99F49F3CB3'
 GUID_NAMESPACE = uuid.UUID('e67096da-e7c1-4c25-9a96-68b6eea50ff1')
 NS = 'http://schemas.microsoft.com/wix/2006/wi'
-SCHEMA = 'cinterforge.terminal.windows-msi-preflight.v9'
+SCHEMA = 'cinterforge.terminal.windows-msi-preflight.v10'
 # Increment when authored MSI structure or compiler invocation changes.
-PUBLISH_RECIPE = 'cinterforge.terminal.windows-msi-publish.v9-checksummed-offline-table-media'
+PUBLISH_RECIPE = 'cinterforge.terminal.windows-msi-publish.v10-canonical-zip64'
 
-from host.windows.msi_cabinets import (FEATURE_COMPONENTS, cabinet_name, file_id,
-                                       plan_media, write_cabinet)
+PAYLOAD_NAME = "CinterForgeTerminal-win.zip"
+HELPER_SOURCE = Path(__file__).with_name("installer_payload.cpp")
+PAYLOAD_ACTIONS = {"CFApplyPayload": (3073, "CFApplyPayload"),
+                   "CFRemovePayload": (3073, "CFRemovePayload"),
+                   "CFRollbackInstall": (3329, "CFRollbackPayload"),
+                   "CFRollbackRemove": (3329, "CFRollbackPayload"),
+                   "CFCommitPayload": (3585, "CFCommitPayload")}
+INSTALL_CONDITION = 'NOT (REMOVE="ALL") AND (NOT Installed OR REINSTALL)'
+REMOVE_CONDITION = 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE'
 
 
 def _builds(builds: Path) -> Path:
@@ -92,7 +96,10 @@ def _check_tools(builds: Path) -> None:
     smoke = builds / 'Intermediates/CinterForgeTerminal/WindowsMSI/Smoke/InstallerSmoke.msi'
     if (record.get('schema') != SCHEMA or record.get('status') != 'passed' or
             record.get('wixl_package_version') != WIXL_PACKAGE_VERSION or
-            not record.get('wixl_version') or not record.get('external_media_verified') or
+            not record.get('wixl_version') or not record.get('payload_verified') or
+            not _helper_path(builds).is_file() or _helper_path(builds).is_symlink() or
+            record.get('helper_sha256') != _sha(_helper_path(builds)) or
+            record.get('helper_source_sha256') != _helper_source_fingerprint() or
             not smoke.is_file() or smoke.is_symlink() or
             record.get('smoke_sha256') != _sha(smoke) or
             not (builds / 'Intermediates/CinterForgeTerminal/WindowsMSI/TemplateSmoke/CinterForgeTerminal-win.msi').is_file() or
@@ -113,7 +120,8 @@ def _check_tools(builds: Path) -> None:
             proof_registration.get('arp_action_type') != 51 or
             proof_registration.get('allusers') != '1' or
             not proof_registration.get('uninstall_supported') or
-            not proof_registration.get('start_menu_managed')):
+            not proof_registration.get('start_menu_managed') or
+            not proof_registration.get('payload_transaction_verified')):
         raise RuntimeError('MSI Test compiled registration acceptance missing; rerun Test')
 
 
@@ -171,9 +179,9 @@ def _native_compiler(builds: Path) -> _MacNativeMSITools | None:
     try:
         data = json.loads(path.read_text('utf-8'))
         tools = _MacNativeMSITools(builds)
-        if (data.get('schema') != 'cinterforge.terminal.native-msi.v3' or
+        if (data.get('schema') != 'cinterforge.terminal.native-msi.v4' or
                 data.get('status') != 'passed' or
-                data.get('version') != '0.106' or not data.get('external_media_verified')):
+                data.get('version') != '0.106' or not data.get('payload_verified')):
             return None
         for name in ('wixl', 'msiinfo', 'msiextract', 'msibuild'):
             binary = tools.bin / name
@@ -186,17 +194,17 @@ def _native_compiler(builds: Path) -> _MacNativeMSITools | None:
         return None
 
 
-def _test_mac_native(builds: Path) -> dict | None:
+def _test_mac_native(builds: Path, payload: dict) -> dict | None:
     """Test-only acceptance of the provisioned native ARM64 MSI producer.
 
-    Verify the same smoke, template registration, and cabinet extraction as
+    Verify the same small MSI, registration and ZIP transaction actions as
     the established Debian compiler before enabling it during Publish.
     """
     import platform
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         return None
     tools = _MacNativeMSITools(builds)
-    report = {'schema': 'cinterforge.terminal.native-msi.v3',
+    report = {'schema': 'cinterforge.terminal.native-msi.v4',
               'status': 'failed', 'version': '0.106'}
     proof = _native_receipt(builds)
     try:
@@ -217,20 +225,14 @@ def _test_mac_native(builds: Path) -> dict | None:
         smoke_checks = _verify_msi(tools, smoke, cwd=work, smoke=True, smoke_file='README.txt')
         template_work = builds / 'Intermediates/CinterForgeTerminal/WindowsMSI/NativeTemplateSmoke'
         template_work.mkdir(parents=True, exist_ok=True)
-        cmd = template_work / 'Terminal.cmd'
-        exe = template_work / 'CinterForge Terminal.exe'
-        cmd.write_text('@echo off\r\necho CinterForge MSI template preflight\r\n', encoding='utf-8')
-        exe.write_bytes(b'CinterForge MSI template fixture (not executable)')
-        template_readme = template_work / 'README.md'
-        shutil.copyfile(_authored_readme(), template_readme)
         template = _compile(builds, tools, work=template_work,
-                            sources={'Terminal.cmd': cmd, 'CinterForge Terminal.exe': exe,
-                                     'README.md': template_readme},
-                            release='2026.11.0', smoke=False)
-        template_checks = _verify_msi(tools, template, cwd=template_work)
+                            sources={'README.md': _authored_readme()},
+                            release='2026.11.0', smoke=False, payload=payload,
+                            helper=_helper_path(builds))
+        template_checks = _verify_msi(tools, template, cwd=template_work, payload=payload)
         report.update(status='passed', smoke_sha256=smoke_checks['sha256'],
                       template_sha256=template_checks['sha256'],
-                      template_checks=template_checks, external_media_verified=_test_external_media(builds, tools),
+                      template_checks=template_checks, payload_verified=True,
                       execution='native-macos-arm64-wixl-x64')
         print('[WINDOWS MSI TEST] PASS native macOS ARM64 wixl 0.106: x64 MSI cabinet, '
               'registration, uninstall actions and shortcut verified', flush=True)
@@ -303,10 +305,12 @@ def _msi_version(release: str) -> str:
     return f'{year - 2000}.{minor}.{build}'
 
 
-def _product_code(release: str, *, smoke: bool = False) -> str:
-    # Stable when the same release is built again; different releases use new
-    # ProductCodes while keeping UPGRADE_CODE stable for major upgrades.
-    namespace_key = ('smoke/' if smoke else 'win/') + _msi_version(release)
+def _product_code(release: str, *, smoke: bool = False, payload_sha: str = "") -> str:
+    # Identical release payloads reuse the ProductCode; a changed payload
+    # at the same version is a major upgrade with the same UPGRADE_CODE.
+    namespace_key = ('smoke/' if smoke else 'win-zip/') + _msi_version(release)
+    if not smoke:
+        namespace_key += '/' + payload_sha
     return str(uuid.uuid5(GUID_NAMESPACE, namespace_key)).upper()
 
 
@@ -352,11 +356,13 @@ def _windows_readme() -> str:
 
 def _document(source_files: dict[str, Path], *, release: str, smoke: bool = False,
               artwork: dict[str, Path] | None = None,
-              media: dict[str, int] | None = None) -> bytes:
+              payload: dict | None = None, helper: Path | None = None) -> bytes:
     """Build a wixl-compatible MSI with stable component/upgrade IDs."""
     ET.register_namespace('', NS)
     root = _wix('Wix')
-    product = _child(root, 'Product', Id=_product_code(release, smoke=smoke),
+    if not smoke and (payload is None or helper is None or set(source_files) != {'README.md'}):
+        raise RuntimeError('Windows installer requires the verified ZIP receipt, native helper and only the authored README component')
+    product = _child(root, 'Product', Id=_product_code(release, smoke=smoke, payload_sha=payload['sha256'] if payload else ''),
                      Name=('CinterForge MSI Preflight' if smoke else 'CinterForge Terminal'),
                      Language='1033', Version=('1.0.0' if smoke else _msi_version(release)),
                      Manufacturer='CinterForge', UpgradeCode=(str(uuid.uuid5(GUID_NAMESPACE, 'smoke'))
@@ -367,13 +373,7 @@ def _document(source_files: dict[str, Path], *, release: str, smoke: bool = Fals
     _child(product, 'Package', InstallerVersion='500', Compressed='yes',
            InstallScope='perMachine', Description='CinterForge Terminal installer')
     _child(product, 'MajorUpgrade', DowngradeErrorMessage='A newer version is already installed.')
-    if media is None:
-        _child(product, 'MediaTemplate', EmbedCab='yes')
-    else:
-        if set(media) != set(source_files):
-            raise RuntimeError('Windows MSI media plan does not cover its inputs')
-        for disk in sorted(set(media.values())):
-            _child(product, 'Media', Id=str(disk), Cabinet=cabinet_name(disk), EmbedCab='no')
+    _child(product, 'MediaTemplate', EmbedCab='yes')
     if not smoke:
         # Let Windows Installer create its own Add/Remove Programs registration.
         # ARPNOREMOVE and ARPSYSTEMCOMPONENT must never be authored.
@@ -412,6 +412,13 @@ def _document(source_files: dict[str, Path], *, release: str, smoke: bool = Fals
         sequence = _child(product, 'InstallExecuteSequence')
         _child(sequence, 'Custom', Action='SetARPINSTALLLOCATION',
                After='CostFinalize')
+        # Keep the actual helper inside the MSI's Binary table. No code is
+        # executed from the user-writable source directory or from the ZIP.
+        _child(product, 'Binary', Id='CFPayload', SourceFile=str(helper))
+        condition = _child(product, 'Condition', Message='Windows Installer rollback must be enabled.')
+        condition.text = 'NOT RollbackDisabled'
+        # Wixl's small, normal MSI is compiled first. Set exact transaction
+        # actions and ordering in its existing standard tables below.
     target = _child(product, 'Directory', Id='TARGETDIR', Name='SourceDir')
     if not smoke:
         _child(target, 'Directory', Id='SystemFolder')  # Notepad Finish action
@@ -424,13 +431,7 @@ def _document(source_files: dict[str, Path], *, release: str, smoke: bool = Fals
     install = _child(maker, 'Directory', Id='INSTALLDIR', Name=('MSI Preflight' if smoke else 'CinterForge Terminal'))
     feature = _child(product, 'Feature', Id='MainFeature', Title='CinterForge Terminal', Level='1')
     directories = {(): install}
-    feature_part = feature
-    for index, (rel, source) in enumerate(sorted(source_files.items())):
-        # Keep the existing product and component GUIDs. Large payloads need
-        # multiple features; Windows Installer limits components per feature.
-        if media is not None and index and index % FEATURE_COMPONENTS == 0:
-            feature_part = _child(feature, 'Feature', Id=f'Payload{index // FEATURE_COMPONENTS:03d}',
-                                  Title='CinterForge Terminal payload', Level='1', Display='hidden')
+    for rel, source in sorted(source_files.items()):
         parts = Path(rel).parts
         if (not parts or Path(rel).is_absolute() or '..' in parts or '\\' in rel or
                 any(part in ('', '.') for part in parts)):
@@ -443,12 +444,11 @@ def _document(source_files: dict[str, Path], *, release: str, smoke: bool = Fals
         digest = hashlib.sha1(rel.lower().encode()).hexdigest()[:28]
         identifier = 'C' + digest
         component = _child(directories[parts[:-1]], 'Component', Id=identifier,
-                           Guid=str(uuid.uuid5(GUID_NAMESPACE, ('smoke/' if smoke else 'win/') + rel.lower())),
+                           Guid=str(uuid.uuid5(GUID_NAMESPACE, ('smoke/' if smoke else 'win-zip/') + rel.lower())),
                            Win64='yes')
-        file_attrs = {'DiskId': str(media[rel])} if media is not None else {}
         file_node = _child(component, 'File', Id='F' + digest, Name=parts[-1],
-                           Source=str(source), KeyPath='yes', **file_attrs)
-        if not smoke and rel == 'CinterForge Terminal.exe':
+                           Source=str(source), KeyPath='yes')
+        if not smoke and rel == 'README.md':
             # The shortcut is owned by this MSI component. RemoveShortcuts is
             # automatically scheduled on MSI uninstall: no free-standing .lnk.
             _child(file_node, 'Shortcut', Id='CinterForgeTerminalStartMenu',
@@ -456,27 +456,21 @@ def _document(source_files: dict[str, Path], *, release: str, smoke: bool = Fals
                    Description='CinterForge Terminal', Advertise='yes',
                    Icon='CinterForgeTerminal.ico', IconIndex='0',
                    WorkingDirectory='INSTALLDIR')
-        _child(feature_part, 'ComponentRef', Id=identifier)
+        _child(feature, 'ComponentRef', Id=identifier)
     return ET.tostring(root, encoding='utf-8', xml_declaration=True)
 
 
 def _compile(builds: Path, cross, *, work: Path, sources: dict[str, Path],
              release: str, smoke: bool, native_scratch: bool = False,
-             media: dict[str, int] | None = None, _seed_only: bool = False,
-             expected_hashes: dict[str, str] | None = None) -> Path:
-    if media is not None and not _seed_only:
-        return _compile_external(builds, cross, work=work, sources=sources,
-                                 release=release, smoke=smoke, media=media,
-                                 expected_hashes=expected_hashes)
-    if media is not None and set(media.values()) != {1}:
-        raise RuntimeError("wixl 0.106 accepts only disk 1; use the external-media table producer")
+             payload: dict | None = None, helper: Path | None = None) -> Path:
     work.mkdir(parents=True, exist_ok=True)
     # wixl is a native Linux executable: SourceFile attributes use guest POSIX
     # paths. Wine Z: paths and 32-bit Windows utilities are never involved.
     guest_sources = {name: Path(cross.path(source)) for name, source in sources.items()}
     artwork = None if smoke else {kind: Path(cross.path(path))
                                      for kind, path in _installer_artwork().items()}
-    xml = _document(guest_sources, release=release, smoke=smoke, artwork=artwork, media=media)
+    xml = _document(guest_sources, release=release, smoke=smoke, artwork=artwork,
+                    payload=payload, helper=Path(cross.path(helper)) if helper else None)
     wxs = work / 'Installer.wxs'
     output = work / ('InstallerSmoke.msi' if smoke else 'CinterForgeTerminal-win.msi')
     wxs.write_bytes(xml)
@@ -517,6 +511,8 @@ def _compile(builds: Path, cross, *, work: Path, sources: dict[str, Path],
              cwd=work, timeout=1200)
     if not output.is_file() or output.is_symlink() or output.stat().st_size < 1024:
         raise RuntimeError('wixl completed without writing a nonempty MSI: ' + str(output))
+    if not smoke:
+        _author_payload_actions(cross, output, work, payload)
     return output
 
 
@@ -546,82 +542,6 @@ def _msi_table(cross, msi: Path, *, cwd: Path, name: str) -> list[dict[str, str]
     return _msi_idt(cross, msi, cwd=cwd, name=name)[1]
 
 
-def _payload_metadata(sources: dict[str, Path], *, media: dict[str, int], smoke: bool,
-                      seed: dict[str, list[dict[str, str]]], describe) -> dict[str, list[dict[str, str]]]:
-    """Expand the small wixl seed's actual database rows into the full payload.
-
-    The pinned wixl 0.106 silently skips File.DiskId other than 1. Do not
-    compile the full payload through it. Keep its authored UI, product identity,
-    actions and base rows, and generate the payload tables with msibuild instead.
-    """
-    if set(media) != set(sources) or not sources or set(media.values()) != set(range(1, max(media.values())+1)):
-        raise RuntimeError('Invalid external MSI media plan')
-    ordered = sorted(sources, key=lambda name: (media[name], name))
-    files = []; components = []; ownership = []; file_hashes = []; media_rows = []
-    # Seed Directory rows retain the compiled system-folder and INSTALLDIR
-    # names; add only path-derived directories, reusing the original stable IDs.
-    directories = {row['Directory']: dict(row) for row in seed['Directory']}
-    main = next(row for row in seed['Feature'] if row['Feature'] == 'MainFeature')
-    features = [dict(main)]; feature = 'MainFeature'
-    component_seed = seed['Component'][0]; file_seed = seed['File'][0]
-    hash_seed = seed['MsiFileHash'][0]; media_seed = seed['Media'][0]
-    if len(seed['Media']) != 1 or media_seed['DiskId'] != '1':
-        raise RuntimeError('External MSI seed must have exactly one disk')
-    previous_disk = 0
-    for index, rel in enumerate(ordered, 1):
-        if (index-1) % FEATURE_COMPONENTS == 0 and index != 1:
-            feature = f'Payload{(index-1)//FEATURE_COMPONENTS:03d}'
-            features.append(dict(main, Feature=feature, Feature_Parent='MainFeature',
-                                 Title='CinterForge Terminal payload', Display='0', Level='1',
-                                 Attributes='2'))  # follow parent installation state
-        parts = rel.split('/'); parent = 'INSTALLDIR'
-        for depth in range(1, len(parts)):
-            ident = 'D' + hashlib.sha1('/'.join(parts[:depth]).lower().encode()).hexdigest()[:28]
-            row = {'Directory': ident, 'Directory_Parent': parent, 'DefaultDir': parts[depth-1]}
-            if ident in directories and directories[ident] != row:
-                raise RuntimeError('Conflicting MSI directory identity: ' + rel)
-            directories[ident] = row; parent = ident
-        ident = file_id(rel); component = 'C' + ident[1:]
-        guid = '{' + str(uuid.uuid5(GUID_NAMESPACE, ('smoke/' if smoke else 'win/') + rel.lower())).upper() + '}'
-        components.append(dict(component_seed, Component=component, ComponentId=guid,
-                               Directory_=parent, KeyPath=ident, Condition=''))
-        size, md5_words = describe(rel, sources[rel])
-        files.append(dict(file_seed, File=ident, Component_=component, FileName=parts[-1],
-                          FileSize=str(size), Version='', Language='', Sequence=str(index)))
-        ownership.append({'Feature_': feature, 'Component_': component})
-        # The hash is required for MSI's unversioned-file repair semantics;
-        # SHA-256 is independently checked against the Build by the CAB writer.
-        file_hashes.append(dict(hash_seed, File_=ident, Options='0',
-                                **{f'HashPart{i}': str(v) for i,v in enumerate(md5_words,1)}))
-        disk = media[rel]
-        if disk != previous_disk:
-            media_rows.append(dict(media_seed, DiskId=str(disk), Cabinet=cabinet_name(disk)))
-            previous_disk = disk
-        media_rows[-1]['LastSequence'] = str(index)
-    result = {'Directory': list(directories.values()), 'Component': components,
-              'Feature': features, 'FeatureComponents': ownership,
-              'File': files, 'Media': media_rows, 'MsiFileHash': file_hashes}
-    if not smoke:
-        # The seed has only one feature, but the actual executable can belong
-        # to a later feature. Update its advertised shortcut to that owner.
-        owner = next(row['Feature_'] for row in ownership
-                     if row['Component_'] == 'C' + file_id('CinterForge Terminal.exe')[1:])
-        result['Shortcut'] = [dict(row, Target=owner) for row in seed['Shortcut']]
-    return result
-
-
-def _describe_msi_file(path: Path, expected_sha: str | None = None):
-    if path.is_symlink() or not path.is_file():
-        raise RuntimeError('Invalid MSI input: ' + str(path))
-    digest = hashlib.md5(usedforsecurity=False); integrity = hashlib.sha256(); size = 0
-    with path.open('rb') as inp:
-        for block in iter(lambda: inp.read(4*1024*1024), b''):
-            digest.update(block); integrity.update(block); size += len(block)
-    if expected_sha is not None and integrity.hexdigest() != expected_sha:
-        raise RuntimeError("MSI metadata input changed after Build: " + str(path))
-    return size, struct.unpack('<4i', digest.digest())
-
-
 def _write_idt(path: Path, header, rows):
     fields = header[0].split('\t'); keys = header[2].split('\t')[1:]
     # Sorted primary keys avoid repeated insertion shifts in libmsi.
@@ -636,154 +556,142 @@ def _write_idt(path: Path, header, rows):
             out.write('\t'.join(values) + '\r\n')
 
 
-def _compile_external(builds: Path, cross, *, work: Path, sources: dict[str, Path],
-                      release: str, smoke: bool, media: dict[str, int],
-                      expected_hashes: dict[str, str] | None = None) -> Path:
-    """Compile the branded small database, then import complete external-media tables.
+def _helper_path(builds: Path) -> Path:
+    return builds / 'Intermediates/CinterForgeTerminal/WindowsMSI/Helper/InstallerPayload.dll'
 
-    Never give wixl the release's gigabytes or more than one DiskId. Its
-    external-cabinet path also discards the cabinet stream it builds in RAM.
-    The existing verified Python CAB writer owns all actual payload bytes.
-    """
-    work.mkdir(parents=True, exist_ok=True)
-    if (not sources or set(media) != set(sources) or expected_hashes is None or
-            set(expected_hashes) != set(sources)):
-        raise RuntimeError('External MSI source/media/hash inventory mismatch')
-    seed_names = [sorted(sources)[0]] if smoke else ['CinterForge Terminal.exe', 'README.md', 'Terminal.cmd']
-    if any(name not in sources for name in seed_names):
-        raise RuntimeError('MSI source inventory missing seed launchers/README')
-    placeholder = work / 'SeedPayload.bin'; placeholder.write_bytes(b'CinterForge metadata seed')
-    # Explicit seed source names retain stable shortcut and README File IDs.
-    seed_sources = {name: placeholder for name in seed_names}
-    output = _compile(builds, cross, work=work, sources=seed_sources, release=release,
-                      smoke=smoke, native_scratch=cross.provider != 'host',
-                      media=dict.fromkeys(seed_names, 1), _seed_only=True)
-    names = ['Directory','Component','Feature','FeatureComponents','File','Media','MsiFileHash']
-    if not smoke:
-        names.append('Shortcut')
-    tables = {name: _msi_idt(cross, output, cwd=work, name=name) for name in names}
-    for table, column in [('File','Sequence'), ('Media','LastSequence')]:
-        header = tables[table][0]
-        if header[1].split('\t')[header[0].split('\t').index(column)].lower() != 'i4':
-            raise RuntimeError('MSI compiler does not support wide ' + table + '.' + column)
-    with progress_step(f'plan MSI metadata ({len(sources)} files)', prefix='[WINDOWS MSI]'):
-        rows = _payload_metadata(sources, media=media, smoke=smoke,
-                                 seed={n: t[1] for n,t in tables.items()},
-                                 describe=lambda rel, path: _describe_msi_file(path, expected_hashes[rel]))
-        idts = []
-        for name in names:
-            path = work / (name + '.idt')
-            _write_idt(path, tables[name][0], rows[name]); idts.append(cross.path(path))
+
+def _rapidjson_headers() -> Path:
+    # Reuse CraftMaster's checked-in third-party RapidJSON headers. Test stages
+    # the exact headers in Builds because the existing compiler mounts only
+    # Terminal and Builds; no new downloaded SDK or parallel runtime.
+    path = Path(__file__).resolve().parents[3] / 'cinterforge-craftmaster/app/src/FormatSupport/rapidjson/include'
+    if not (path / 'rapidjson/document.h').is_file():
+        raise RuntimeError('Missing current CraftMaster RapidJSON headers required by the Windows installer')
+    return path
+
+
+def _helper_source_fingerprint() -> str:
+    h = hashlib.sha256(HELPER_SOURCE.read_bytes())
+    for path in sorted(_rapidjson_headers().rglob('*.h')):
+        h.update(path.relative_to(_rapidjson_headers()).as_posix().encode() + b'\0' + path.read_bytes())
+    return h.hexdigest()
+
+
+def _build_helper(builds: Path, cross) -> Path:
+    destination = _helper_path(builds)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    headers = destination.parent / 'Headers'
+    from host.lifecycle.server_sdk import import_member
+    cleanup = import_member('Common.Hosting.filesystem').remove_generated_tree
+    if headers.exists():
+        cleanup(headers)
+    shutil.copytree(_rapidjson_headers(), headers)
+    pending = destination.with_suffix('.pending.dll')
+    pending.unlink(missing_ok=True)
+    try:
+        _run(cross, 'compile native ZIP64 custom action', [
+            'x86_64-w64-mingw32-g++', '-std=c++17', '-O2', '-shared', '-static',
+            '-static-libgcc', '-static-libstdc++', '-DLIBARCHIVE_STATIC', '-D_WIN32_WINNT=0x0601',
+            '-I' + cross.path(headers), cross.path(HELPER_SOURCE), '-o', cross.path(pending),
+            '/usr/x86_64-w64-mingw32/lib/libarchive.a', '/usr/x86_64-w64-mingw32/lib/libz.a',
+            '-lmsi', '-lshell32', '-lole32', '-luuid', '-lws2_32', '-ladvapi32', '-lbcrypt', '-lcrypt32',
+        ], cwd=destination.parent, timeout=600)
+        exports = _run(cross, 'inspect custom action DLL',
+                       ['x86_64-w64-mingw32-objdump', '-p', cross.path(pending)],
+                       cwd=destination.parent, full_output=True)
+        if not all(entry in exports for entry in ('CFApplyPayload','CFRemovePayload','CFRollbackPayload','CFCommitPayload','CFValidateDestination')):
+            raise RuntimeError('Missing native MSI custom action exports')
+        imports = re.findall(r'DLL Name:\s*(\S+)', exports, re.I)
+        if not imports or any(re.match(r'lib(archive|gcc|stdc|winpthread|z)', x, re.I) for x in imports):
+            raise RuntimeError('Installer helper is not a self-contained native DLL: ' + str(imports))
+        pending.replace(destination)
+    finally:
+        pending.unlink(missing_ok=True)
+        # Headers are a disposable staging copy, never another source owner.
+        cleanup(headers)
+    return destination
+
+
+def _action_rows(payload: dict, sequence: dict[str, int]) -> tuple[list[dict], list[dict]]:
+    """Exact MSI actions. Rollback is scheduled before each deferred mutation."""
+    apply_data = '[INSTALLDIR]|[SourceDir]' + PAYLOAD_NAME + '|' + '|'.join(
+        str(payload[k]) for k in ('sha256','release','bytes','files'))
+    install, remove = INSTALL_CONDITION, REMOVE_CONDITION
+    actions, scheduled = [], []
+    def schedule(name, kind, source, value, condition, position):
+        actions.append({'Action': name, 'Type': str(kind), 'Source': source, 'Target': value})
+        scheduled.append({'Action': name, 'Condition': condition, 'Sequence': str(position)})
+    def add(name, condition, pos, value='[INSTALLDIR]'):
+        kind, entry = PAYLOAD_ACTIONS[name]
+        schedule('Set' + name, 51, name, value, condition, pos)
+        schedule(name, kind, 'CFPayload', entry, condition, pos + 1)
+    # Before MSI's own InstallFiles can write, reject a redirected INSTALLDIR.
+    schedule('CFValidateDestination', 1, 'CFPayload', 'CFValidateDestination', '1', sequence['InstallValidate'] + 2)
+    # ResolveSource is needed only for install/repair, never uninstall.
+    scheduled.append({'Action':'ResolveSource','Condition':install,
+                      'Sequence':str(sequence['InstallValidate'] + 1)})
+    # Remove old related products in the transaction before these actions.
+    add('CFRollbackRemove', remove, sequence['RemoveFiles'] - 10)
+    add('CFRemovePayload', remove, sequence['RemoveFiles'] - 8)
+    add('CFRollbackInstall', install, sequence['InstallFiles'] + 10)
+    add('CFApplyPayload', install, sequence['InstallFiles'] + 12, apply_data)
+    add('CFCommitPayload', '(' + install + ') OR (' + remove + ')', sequence['InstallFiles'] + 14)
+    return actions, scheduled
+
+
+def _author_payload_actions(cross, msi: Path, work: Path, payload: dict) -> None:
+    # The pinned wixl implements small standard MSI tables; keep only the
+    # necessary explicit ordering/shortcut/major-upgrade edits. No File,
+    # Component, Feature, Media or CAB table rewriting.
+    tables = {name: _msi_idt(cross, msi, cwd=work, name=name)
+              for name in ('CustomAction','InstallExecuteSequence','Shortcut','Upgrade')}
+    seq = tables['InstallExecuteSequence'][1]
+    order = {r['Action']:int(r['Sequence']) for r in seq}
+    actions, schedule = _action_rows(payload, order)
+    if any(r['Action'] in {x['Action'] for x in actions} for r in tables['CustomAction'][1]):
+        raise RuntimeError('Duplicate installer custom action')
+    # Allow replacement of the previously broken MSI with the same release
+    # version and newer ZIP bytes. Downgrades remain blocked.
+    version = _msi_version(payload['release'])
+    upgrades = tables['Upgrade'][1]
+    upgrade_rows = [r for r in upgrades if r.get('VersionMax') == version and r.get('VersionMin') in ('', None, '0.0.0')]
+    downgrade_rows = [r for r in upgrades if r.get('VersionMin') == version and not r.get('VersionMax')]
+    if len(upgrade_rows) != 1 or len(downgrade_rows) != 1:
+        raise RuntimeError('Unexpected wixl MajorUpgrade table')
+    upgrade_rows[0]['Attributes'] = str(int(upgrade_rows[0]['Attributes']) | 0x200)
+    downgrade_rows[0]['Attributes'] = str(int(downgrade_rows[0]['Attributes']) & ~0x100)
+    existing = next(r for r in seq if r['Action'] == 'RemoveExistingProducts')
+    existing['Sequence'] = str(order['InstallInitialize'] + 1)
+    seq[:] = [r for r in seq if r['Action'] != 'ResolveSource'] + schedule
+    if len({r['Action'] for r in seq}) != len(seq) or len({r['Sequence'] for r in seq if int(r['Sequence']) > 0}) != len([r for r in seq if int(r['Sequence']) > 0]):
+        raise RuntimeError('Installer action sequence collision')
+    shortcut = tables['Shortcut'][1]
+    if len(shortcut) != 1:
+        raise RuntimeError('Expected one MSI-owned shortcut')
+    # The wixl seed authors the shortcut on the README component; convert its
+    # advertised Feature target into the actual extracted executable path.
+    shortcut[0]['Target'] = '[INSTALLDIR]CinterForge Terminal.exe'
+    ca = tables['CustomAction'][1]
+    columns = tables['CustomAction'][0][0].split('\t')
+    ca.extend({**dict.fromkeys(columns, ''), **r} for r in actions)
+    idts = []
+    for name, (header, rows) in tables.items():
+        path = work / (name + '.idt'); _write_idt(path, header, rows); idts.append(cross.path(path))
     if cross.provider == 'host':
-        _run(cross, 'import external MSI tables', ['msibuild', cross.path(output), '-i', *idts],
-             cwd=work, timeout=1200)
+        _run(cross, 'author small MSI transaction tables', ['msibuild', cross.path(msi), '-i', *idts], cwd=work)
     else:
-        # libmsi writes the OLE database on guest-native storage; copy back
-        # only after successful table import and inspection.
-        script = ('set -eu\n'
-                  'scratch=$(mktemp -d /tmp/cinterforge-msi.XXXXXXXX)\n'
-                  "trap 'rm -rf \"$scratch\"' EXIT\n"
-                  'output=$1; shift\n'
-                  'cp "$output" "$scratch/installer.msi"\n'
-                  'msibuild "$scratch/installer.msi" -i "$@"\n'
-                  'msiinfo tables "$scratch/installer.msi" >/dev/null\n'
-                  'cp "$scratch/installer.msi" "$output"\n'
-                  'sync "$output"\n'
-                  'cmp "$scratch/installer.msi" "$output"\n')
-        _run(cross, 'import external MSI tables', ['sh','-c',script,'cinterforge-msi',cross.path(output),*idts],
-             cwd=work, timeout=1200, owned_container=True)
-    # Exact round trip, including paths, sizes, sequence, hash and ownership.
-    # Do not accept successful process exit as proof of successful import.
-    for name in names:
-        header, actual = _msi_idt(cross, output, cwd=work, name=name)
+        script = ('set -eu; scratch=$(mktemp -d /tmp/cinterforge-msi.XXXXXXXX); '
+                  'trap \'rm -rf "$scratch"\' EXIT; output=$1; shift; '
+                  'cp "$output" "$scratch/installer.msi"; msibuild "$scratch/installer.msi" -i "$@"; '
+                  'msiinfo tables "$scratch/installer.msi" >/dev/null; cp "$scratch/installer.msi" "$output"; '
+                  'sync "$output"; cmp "$scratch/installer.msi" "$output"')
+        _run(cross, 'author small MSI transaction tables', ['sh','-c',script,'cinterforge-msi',cross.path(msi),*idts], cwd=work, owned_container=True)
+    for name, (header, expected) in tables.items():
+        actual_header, actual = _msi_idt(cross, msi, cwd=work, name=name)
         fields = header[0].split('\t')
-        expected = Counter(tuple(row[k] for k in fields) for row in rows[name])
-        observed = Counter(tuple(row[k] for k in fields) for row in actual)
-        if header != tables[name][0] or expected != observed:
-            raise RuntimeError(f'External MSI {name} table import differs: '
-                               f'{sum((expected-observed).values())} missing/changed, '
-                               f'{sum((observed-expected).values())} unexpected/changed')
-    return output
-
-
-def _compiled_media(cross, msi: Path, *, cwd: Path, sources: dict[str, Path],
-                    hashes: dict[str, str], media: dict[str, int]) -> dict[str, list]:
-    """Use the actual compiler sequence; reject omissions, collisions and misassigned media."""
-    rows = _msi_table(cross, msi, cwd=cwd, name='File')
-    expected = {file_id(name): name for name in sources}
-    if len(rows) != len(expected) or {row['File'] for row in rows} != set(expected):
-        actual_ids = {row['File'] for row in rows}
-        raise RuntimeError('Compiled Windows MSI File inventory differs from Build: '
-                           f'{len(rows)} compiled, {len(expected)} expected; '
-                           f'missing={sorted(set(expected)-actual_ids)[:8]}, '
-                           f'unexpected={sorted(actual_ids-set(expected))[:8]}')
-    rows.sort(key=lambda row: int(row['Sequence']))
-    if any(int(row['Sequence']) != i for i, row in enumerate(rows, 1)):
-        raise RuntimeError('Compiled Windows MSI has missing/duplicate File sequences')
-    media_rows = _msi_table(cross, msi, cwd=cwd, name='Media')
-    media_rows.sort(key=lambda row: int(row['DiskId']))
-    if [int(row['DiskId']) for row in media_rows] != sorted(set(media.values())):
-        raise RuntimeError('Compiled Windows MSI media inventory differs from plan')
-    groups = {}; start = 0
-    for row in media_rows:
-        disk = int(row['DiskId']); last = int(row['LastSequence']); name = cabinet_name(disk)
-        if row['Cabinet'] != name or not start < last <= len(rows):
-            raise RuntimeError('Compiled Windows MSI media is missing/embedded/invalid: ' + name)
-        items = []
-        for entry in rows[start:last]:
-            ident = entry['File']; rel = expected[ident]; source = sources[rel]; size = source.stat().st_size
-            if (media[rel] != disk or int(entry['FileSize']) != size or
-                    entry['FileName'].split('|')[-1] != Path(rel).name or
-                    entry['Component_'] != 'C' + ident[1:]):
-                raise RuntimeError('Compiled Windows MSI File mismatch: ' + rel)
-            items.append((ident, source, size, hashes[rel]))
-        groups[name] = items; start = last
-    if start != len(rows):
-        raise RuntimeError('Compiled Windows MSI media omits files')
-    components = _msi_table(cross, msi, cwd=cwd, name='FeatureComponents')
-    counts = {}; assigned = set()
-    for row in components:
-        feature = row['Feature_']; component = row['Component_']
-        if component in assigned:
-            raise RuntimeError('Compiled Windows MSI duplicates component ownership: ' + component)
-        assigned.add(component); counts[feature] = counts.get(feature, 0) + 1
-    if assigned != {'C' + ident[1:] for ident in expected} or any(n > FEATURE_COMPONENTS for n in counts.values()):
-        raise RuntimeError('Compiled Windows MSI feature/component coverage is invalid')
-    return groups
-
-
-def _test_external_media(builds: Path, cross) -> bool:
-    """Exercise the actual producer, including branded MSI tables and extraction."""
-    root = builds / 'Intermediates/CinterForgeTerminal/WindowsMSI'
-    root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='ExternalSmoke-', dir=root) as name:
-        work = Path(name)
-        payload = {'README.md': b'CinterForge MSI preflight external media\n',
-                   'Terminal.cmd': b'@echo off\r\n',
-                   'CinterForge Terminal.exe': b'CinterForge MSI template fixture',
-                   'Nested/Second.bin': bytes(range(256)) * 300,
-                   'Nested/Third.bin': b'third disk payload'}
-        sources = {}
-        for index, (key, body) in enumerate(payload.items()):
-            path = work / f'input-{index}.bin'; path.write_bytes(body); sources[key] = path
-        hashes = {key: _sha(path) for key, path in sources.items()}
-        media = plan_media({key: path.stat().st_size for key, path in sources.items()}, max_files=1)
-        msi = _compile(builds, cross, work=work, sources=sources, release='2026.11.0',
-                       smoke=False, media=media, expected_hashes=hashes)
-        groups = _compiled_media(cross, msi, cwd=work, sources=sources, hashes=hashes, media=media)
-        for cabinet, files in groups.items():
-            write_cabinet(work / cabinet, files)
-        _verify_msi(cross, msi, cwd=work, smoke=False, smoke_file='README.md')
-        extracted_root = work / 'Extracted'
-        for key, digest in hashes.items():
-            extracted = [path for path in extracted_root.rglob(Path(key).name)
-                         if path.relative_to(extracted_root).as_posix().endswith('/' + key)]
-            if len(extracted) != 1 or _sha(extracted[0]) != digest:
-                raise RuntimeError('External MSI preflight extraction mismatch: ' + key)
-        if sum(path.is_file() for path in extracted_root.rglob('*')) != len(payload):
-            raise RuntimeError('External MSI preflight extracted unexpected files')
-    print('[WINDOWS MSI TEST] PASS branded multi-cabinet MSI compiled and extracted byte-for-byte', flush=True)
-    return True
+        as_rows = lambda rows: sorted(tuple(row[k] for k in fields) for row in rows)
+        if actual_header != header or as_rows(actual) != as_rows(expected):
+            raise RuntimeError('Compiled MSI transaction table differs: ' + name)
 
 
 def _verify_registration(cross, msi: Path, *, cwd: Path, smoke: bool) -> dict:
@@ -914,22 +822,49 @@ def _verify_registration(cross, msi: Path, *, cwd: Path, smoke: bool) -> dict:
 
 
 def _verify_msi(cross, msi: Path, *, cwd: Path, smoke_file: str | None = None,
-                smoke: bool = False) -> dict:
+                smoke: bool = False, payload: dict | None = None) -> dict:
     # Real MSI table + cabinet inspection; not an in-memory authoring assertion.
     # This does NOT certify native Windows Add/Remove Programs registration.
     tables = _run(cross, 'inspect tables', ['msiinfo', 'tables', cross.path(msi)], cwd=cwd)
     required = {'Property', 'File', 'Component', 'Feature', 'Upgrade', 'Media', 'Directory',
                 'InstallExecuteSequence'}
     if not smoke:
-        required.update({'Shortcut', 'CustomAction', 'Icon', 'Dialog', 'Control', 'ControlEvent'})
+        required.update({'Shortcut', 'CustomAction', 'Binary', 'Icon', 'Dialog', 'Control', 'ControlEvent', 'LaunchCondition'})
     missing = required - set(tables.split())
     if missing:
         raise RuntimeError('MSI missing Windows Installer tables: ' + str(sorted(missing)))
     registration = _verify_registration(cross, msi, cwd=cwd, smoke=smoke)
+    if not smoke:
+        if not any(r.get('Condition') == 'NOT RollbackDisabled' for r in _msi_table(cross, msi, cwd=cwd, name='LaunchCondition')):
+            raise RuntimeError('MSI must require rollback')
+        if payload is None:
+            raise RuntimeError('Missing expected installer ZIP receipt')
+        actions = {r['Action']:r for r in _msi_table(cross, msi, cwd=cwd, name='CustomAction')}
+        seq = {r['Action']:int(r['Sequence']) for r in _msi_table(cross, msi, cwd=cwd, name='InstallExecuteSequence')}
+        expected, scheduled = _action_rows(payload, seq)
+        for r in expected:
+            if any(actions.get(r['Action'], {}).get(k) != v for k,v in r.items()):
+                raise RuntimeError('Compiled MSI missing ZIP transaction action: ' + r['Action'])
+        for r in scheduled:
+            if seq.get(r['Action']) != int(r['Sequence']):
+                raise RuntimeError('Compiled MSI ZIP transaction order is incorrect: ' + r['Action'])
+        files = _msi_table(cross, msi, cwd=cwd, name='File')
+        components = _msi_table(cross, msi, cwd=cwd, name='Component')
+        if len(files) != 1 or len(components) != 1 or files[0]['FileName'].split('|')[-1] != 'README.md':
+            raise RuntimeError('Windows application payload must never be expanded into MSI File/Component records')
+        if any(not r.get('Cabinet', '').startswith('#') for r in _msi_table(cross, msi, cwd=cwd, name='Media')):
+            raise RuntimeError('Unexpected external MSI cabinet')
+        shortcut = _msi_table(cross, msi, cwd=cwd, name='Shortcut')
+        if shortcut[0].get('Target') != '[INSTALLDIR]CinterForge Terminal.exe':
+            raise RuntimeError('MSI shortcut does not target the extracted executable')
+        if not seq['InstallValidate'] < seq['CFValidateDestination'] < seq['InstallInitialize'] < seq['RemoveExistingProducts'] < seq['CFRollbackRemove'] < seq['RemoveFiles'] < seq['InstallFiles'] < seq['CFRollbackInstall'] < seq['CFApplyPayload'] < seq['CFCommitPayload'] < seq['InstallFinalize']:
+            raise RuntimeError('MSI payload actions are outside the installation transaction')
+        registration['payload_transaction_verified'] = True
     if smoke_file:
         extracted = cwd / 'Extracted'
         if extracted.exists():
-            shutil.rmtree(extracted)
+            from host.lifecycle.server_sdk import import_member
+            import_member('Common.Hosting.filesystem').remove_generated_tree(extracted)
         extracted.mkdir()
         _run(cross, 'extract preflight MSI', ['msiextract', '-C', cross.path(extracted), cross.path(msi)],
              cwd=cwd, timeout=180)
@@ -966,7 +901,7 @@ def setup(builds: Path) -> dict:
 
 
 def test(builds: Path) -> dict:
-    """Test-only native compiler + real MSI table/cabinet acceptance.
+    """Test-only native compiler + real small MSI and transaction table acceptance.
 
     All OCI/compiler dependencies must already have been provisioned by Setup.
     A missing image is a hard error here, never an invitation to download.
@@ -991,34 +926,23 @@ def test(builds: Path) -> dict:
         output = _compile(builds, cross, work=work,
                           sources={'README.txt': readme}, release='2026.11.0', smoke=True)
         checks = _verify_msi(cross, output, cwd=work, smoke_file='README.txt', smoke=True)
-        # Test the MSI schema with actual launcher filenames against the
-        # pre-provisioned compiler before Publish.
+        # Compile the real ZIP-backed MSI template and inspect its native
+        # actions with the pre-provisioned compiler before Publish.
         template_work = builds / 'Intermediates/CinterForgeTerminal/WindowsMSI/TemplateSmoke'
         template_work.mkdir(parents=True, exist_ok=True)
-        sample_cmd = template_work / 'Terminal.cmd'
-        sample_exe = template_work / 'CinterForge Terminal.exe'
-        sample_cmd.write_text('@echo off\r\necho CinterForge MSI template preflight\r\n',
-                              encoding='utf-8')
-        sample_exe.write_bytes(b'CinterForge MSI template fixture (not executable)')
-        template_readme = template_work / 'README.md'
-        shutil.copyfile(_authored_readme(), template_readme)
+        helper = _build_helper(builds, cross)
+        payload = _test_payload(template_work)
         template = _compile(builds, cross, work=template_work,
-                            sources={'Terminal.cmd': sample_cmd,
-                                     'CinterForge Terminal.exe': sample_exe,
-                                     'README.md': template_readme},
-                            release='2026.11.0', smoke=False)
-        template_checks = _verify_msi(cross, template, cwd=template_work)
-        # Native Windows ARP visibility/uninstall cannot be inferred from Wine.
-        # The compiled MSI's property, action, sequence and shortcut tables are
-        # the Test gate. Native Windows install/uninstall is separate acceptance.
-        # Native macOS arm64 wixl must pass the identical MSI smoke and
-        # registration checks before Test marks the MSI path accepted.
-        native_acceptance = _test_mac_native(builds)
+                            sources={'README.md': _authored_readme()},
+                            release=payload['release'], smoke=False, helper=helper, payload=payload)
+        template_checks = _verify_msi(cross, template, cwd=template_work, payload=payload)
+        native_acceptance = _test_mac_native(builds, payload)
         report.update(status='passed', smoke_sha256=checks['sha256'],
                       smoke_file=str(output), checks=checks,
                       template_sha256=template_checks['sha256'],
                       template_file=str(template), template_checks=template_checks,
-                      external_media_verified=_test_external_media(builds, cross),
+                      payload_verified=True, helper_sha256=_sha(helper),
+                      helper_source_sha256=_helper_source_fingerprint(),
                       execution='native-linux-wixl-x64')
         if native_acceptance is not None:
             report['mac_native'] = native_acceptance
@@ -1061,62 +985,37 @@ def _publish_lock(builds: Path):
                 if old.is_symlink():
                     raise RuntimeError('Unsafe symlinked MSI candidate: ' + str(old))
                 if old.is_dir():
-                    shutil.rmtree(old)
+                    from host.lifecycle.server_sdk import import_member
+                    import_member('Common.Hosting.filesystem').remove_generated_tree(old)
             yield directory
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _input_fingerprint(release: str, entries: dict[str, dict]) -> str:
-    """Identify verified Build bytes, not timestamps or volume metadata.
-
-    Every member has already passed _source(..., verify=True); a new Build
-    receipt with identical file hashes must reuse the same verified MSI.
-    """
-    from host.lifecycle.universal_package import APP_ROOTS
-    prefix = APP_ROOTS['win'] + '/'
-    payload = {}
-    for name, detail in sorted(entries.items()):
-        if not name.startswith(prefix):
-            raise RuntimeError('Unexpected Windows Build member: ' + name)
-        payload[name] = detail['sha256']
-    # Source branding and installer README are Publish inputs too: changing
-    # artwork or instructions must invalidate the cached distribution MSI.
-    payload['(install-readme)'] = hashlib.sha256(_windows_readme().encode('utf-8')).hexdigest()
-    payload['(installer-ui.wxs)'] = _sha(_authored_ui())
-    payload['(installer-license.rtf)'] = _sha(_authored_license())
-    for kind, path in sorted(_installer_artwork().items()):
-        payload['(msi-' + kind + ')'] = _sha(path)
-    record = {'recipe': PUBLISH_RECIPE, 'release': release,
-              'wixl': '0.106', 'files': payload}
-    return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+def _input_fingerprint(release: str, payload: dict, helper: Path) -> str:
+    inputs = {'recipe':PUBLISH_RECIPE, 'release':release, 'payload':payload,
+              'helper':_sha(helper), 'readme':_sha(_authored_readme()),
+              'ui':_sha(_authored_ui()), 'license':_sha(_authored_license()),
+              'artwork':{k:_sha(v) for k,v in _installer_artwork().items()}}
+    return hashlib.sha256(json.dumps(inputs,sort_keys=True).encode()).hexdigest()
 
 
-def _reuse_installer(builds: Path, *, release: str, fingerprint: str) -> dict | None:
-    """Use a prior MSI only when its recorded inputs and final bytes agree."""
+def _reuse_installer(builds: Path, *, release: str, fingerprint: str, payload: dict) -> dict | None:
     root = builds / 'Applications/CinterForgeTerminal/Distribution'
-    receipt_path = root / 'windows-msi.json'
-    destination = root / 'CinterForgeTerminal-win.msi'
+    receipt_path = root / 'windows-msi.json'; destination = root / 'CinterForgeTerminal-win.msi'
     if receipt_path.is_symlink() or destination.is_symlink() or not destination.is_file():
         return None
     try:
         record = json.loads(receipt_path.read_text('utf-8'))
-        if (record.get('schema') != 'cinterforge.terminal.windows-msi.v1' or
-                record.get('release') != release or
-                record.get('input_fingerprint') != fingerprint or
-                record.get('filename') != destination.name or
-                record.get('format') != 'msi' or
-                record.get('bytes', 0) < 1024 or
-                record.get('bytes') != destination.stat().st_size or
-                record.get('sha256') != _sha(destination) or not record.get('cabinets')):
+        if (record.get('schema') != 'cinterforge.terminal.windows-msi.v2' or
+                record.get('release') != release or record.get('input_fingerprint') != fingerprint or
+                record.get('payload') != payload or record.get('filename') != destination.name or
+                record.get('bytes') != destination.stat().st_size or record.get('sha256') != _sha(destination)):
             return None
         from host.lifecycle.target_publish import MSI_ZIP_NAME, _zip_contains_msi
         bundle = root / MSI_ZIP_NAME
-        if (not bundle.is_file() or bundle.is_symlink() or
-                bundle.stat().st_size != record.get('bundle_bytes') or
-                _sha(bundle) != record.get('bundle_sha256') or
-                not _zip_contains_msi(bundle, sha256=record['sha256'], size=record['bytes'],
-                                      cabinets=record['cabinets'])):
+        if (not bundle.is_file() or bundle.is_symlink() or bundle.stat().st_size != record.get('bundle_bytes') or
+                _sha(bundle) != record.get('bundle_sha256') or not _zip_contains_msi(bundle, sha256=record['sha256'], size=record['bytes'], payload=payload)):
             return None
     except (OSError, ValueError, TypeError, KeyError):
         return None
@@ -1137,152 +1036,97 @@ def _atomic_json(path: Path, value: dict) -> None:
         Path(name).unlink(missing_ok=True)
 
 
-def preflight_media(entries: dict[str, dict]) -> dict[str, int]:
-    """Cheap inventory check before unrelated release artifacts are packaged."""
-    from host.lifecycle.universal_package import APP_ROOTS
-    prefix = APP_ROOTS['win'] + '/'
-    sizes = {}
+def preflight_payload(entries: dict[str, dict]) -> None:
+    """Reject unsafe/ambiguous Windows paths without imposing CAB size limits."""
+    prefix = 'CinterForge Terminal/'
+    aliases = {}; names = set(entries)
+    reserved = {'CON','PRN','AUX','NUL', *(f'COM{i}' for i in range(1,10)), *(f'LPT{i}' for i in range(1,10))}
+    if not entries:
+        raise RuntimeError('Empty Windows release inventory')
     for name, detail in entries.items():
         if not name.startswith(prefix):
             raise RuntimeError('Unexpected Windows Build member: ' + name)
-        sizes[name[len(prefix):]] = detail['stat'][0]
-    sizes['README.md'] = _authored_readme().stat().st_size
-    media = plan_media(sizes)
-    print(f'[WINDOWS MSI PREFLIGHT] {len(media)} files, {len(set(media.values()))} external cabinets', flush=True)
-    return media
+        parts = name.split('/')
+        if len(parts) < 2 or any(not part or part in ('.','..') or part.rstrip(' .') != part or
+               any(c in part for c in '\\:*?"<>|') or any(ord(c)<32 for c in part) or
+               part.split('.')[0].upper() in reserved for part in parts):
+            raise RuntimeError('Unsafe Windows ZIP member: ' + name)
+        for i in range(1,len(parts)+1):
+            path = '/'.join(parts[:i]); key = path.casefold()
+            if (i < len(parts) and path in names) or aliases.setdefault(key,path) != path:
+                raise RuntimeError('Ambiguous Windows ZIP path: ' + path)
+        if type(detail.get('bytes')) is not int or detail['bytes'] < 0:
+            raise RuntimeError('Invalid Windows ZIP member size: ' + name)
 
 
-def publish(builds: Path, *, release: str, entries: dict[str, dict]) -> dict:
-    """Publish compiles only if the existing MSI isn't verified for these inputs."""
+def _test_payload(work: Path) -> dict:
+    # Real small ZIP64 fixture, used only for compiler/template acceptance.
+    from host.lifecycle.universal_package import _write_release_zip, APP_ROOTS, WINDOWS_SHELL_PREFIX, WINDOWS_SHELL_REQUIRED, _windows_discovery_member
+    release = '2026.11.0'
+    files = {WINDOWS_SHELL_PREFIX + name: b'MZfixture' for name in WINDOWS_SHELL_REQUIRED}
+    files[_windows_discovery_member(release)] = b'MZfixture'
+    files[APP_ROOTS['win'] + '/CinterForge Terminal.exe'] = b'MZfixture'
+    files[APP_ROOTS['win'] + '/Terminal.cmd'] = b'@echo off\r\n'
+    path = work / PAYLOAD_NAME
+    receipt = _write_release_zip(path, files, target='win', release=release, root=APP_ROOTS['win'])
+    return {**receipt, 'release':release}
+
+
+def publish(builds: Path, *, release: str, entries: dict[str, dict], payload: dict) -> dict:
+    """Package one tiny MSI around the existing hash-verified Windows ZIP."""
     builds = _builds(builds)
-    from host.lifecycle.unpacked_release import _source
-    from host.lifecycle.universal_package import APP_ROOTS
+    root = builds / 'Applications/CinterForgeTerminal/Distribution'
+    path = root / PAYLOAD_NAME
+    preflight_payload(entries)
+    from host.lifecycle.universal_package import _verify_release_zip
+    if (payload.get('filename') != PAYLOAD_NAME or payload.get('files') != len(entries) or
+            not path.is_file() or path.is_symlink() or path.stat().st_size != payload.get('bytes') or
+            _sha(path) != payload.get('sha256')):
+        raise RuntimeError('Canonical Windows product ZIP missing or changed; refusing installer')
+    manifest = _verify_release_zip(path, target='win', release=release, hash_files=True)
+    if set(manifest['files']) != set(entries) or any(
+            row['sha256'] != entries[name]['sha256'] or row['bytes'] != entries[name]['bytes']
+            for name,row in manifest['files'].items()):
+        raise RuntimeError('Windows ZIP does not match the current Build manifest')
+    payload = {k:payload[k] for k in ('filename','bytes','sha256','files')}
+    payload['release'] = release
     with _publish_lock(builds) as work:
-        _check_tools(builds)  # Setup acceptance only; no downloads or Docker boot
-        prefix = APP_ROOTS['win'] + '/'
-        sources = {}; hashes = {}
-        # Verify the immutable Build inputs even on cache hits. A metadata-only
-        # shortcut would allow a changed binary to retain an old MSI.
-        for name, detail in sorted(entries.items()):
-            if not name.startswith(prefix):
-                raise RuntimeError('Unexpected Windows Build member: ' + name)
-            rel = name[len(prefix):]
-            sources[rel] = _source(builds, name, detail, 'win', verify=True)
-            hashes[rel] = detail['sha256']
-        if any(item not in sources for item in ('Terminal.cmd', 'CinterForge Terminal.exe')):
-            raise RuntimeError('Windows Build receipt lacks launchers required for MSI')
-        from host.lifecycle.universal_package import _windows_discovery_member
-        discovery = _windows_discovery_member(release).removeprefix(prefix)
-        if discovery not in sources:
-            raise RuntimeError('Windows MSI Build inputs lack the native Bonjour-compatible Host DLL: ' +
-                               discovery)
-        with sources[discovery].open('rb') as dll_stream:
-            if dll_stream.read(2) != b'MZ':
-                raise RuntimeError('Windows MSI Build input is not a PE DLL: ' + discovery)
-        if any(name.startswith('DevTools/') for name in sources):
-            raise RuntimeError('Windows MSI accidentally includes the optional DevTools bundle')
-        readme = work / 'README.md'
-        shutil.copyfile(_authored_readme(), readme)
-        sources['README.md'] = readme
-        hashes['README.md'] = _sha(readme)
-        media = plan_media({name: path.stat().st_size for name, path in sources.items()})
-        print(f'[WINDOWS MSI] {len(sources)} files in {len(set(media.values()))} bounded offline cabinets', flush=True)
-        fingerprint = _input_fingerprint(release, entries)
-        cached = _reuse_installer(builds, release=release, fingerprint=fingerprint)
+        _check_tools(builds)
+        helper = _helper_path(builds)
+        fingerprint = _input_fingerprint(release, payload, helper)
+        cached = _reuse_installer(builds, release=release, fingerprint=fingerprint, payload=payload)
         if cached is not None:
-            print('[TERMINAL PUBLISH] Reusing verified Windows MSI (unchanged Build inputs; no Docker)',
-                  flush=True)
+            print('[WINDOWS MSI] Reusing verified ZIP64 installer; no compression or CAB generation', flush=True)
             return cached
         native = _native_compiler(builds)
         if native is not None:
-            print('[TERMINAL PUBLISH] Building MSI with Setup-verified native ARM64 wixl '
-                  '(no Docker/QEMU)', flush=True)
-            try:
-                return _publish_with_backend(builds, release=release, sources=sources,
-                                             fingerprint=fingerprint, work=work, cross=native, hashes=hashes, media=media)
-            except (OSError, RuntimeError) as error:
-                print('[TERMINAL PUBLISH] Native MSI compiler failed; retaining prior installer '
-                      'and trying provisioned AMD64 Docker fallback: ' + str(error)[-1500:], flush=True)
-        # Old Setup receipts, non-Apple Silicon, or native failures retain the
-        # existing provisioned t guest and Linux wixl. Never download in Publish.
+            return _publish_with_backend(builds, release=release, payload=payload, fingerprint=fingerprint, work=work, cross=native)
         from host.lifecycle.amd64_backend import managed_amd64_backend
         with managed_amd64_backend(builds, setup=False):
-            return _publish_with_backend(builds, release=release, sources=sources,
-                                         fingerprint=fingerprint, work=work, hashes=hashes, media=media)
+            return _publish_with_backend(builds, release=release, payload=payload, fingerprint=fingerprint, work=work, cross=_cross(builds, setup=False))
 
 
-def _publish_with_backend(builds: Path, *, release: str,
-                          sources: dict[str, Path], fingerprint: str, work: Path,
-                          hashes: dict[str, str], media: dict[str, int], cross=None) -> dict:
-    """Compile into fresh scratch, verify, then atomically promote."""
-    cross = cross if cross is not None else _cross(builds, setup=False)
-    # Native wixl creates its OLE database on the actual Mac system disk,
-    # not on the external /Volumes/Builds mount; it is verified before copy.
-    # The Docker producer retains its guest /tmp scratch implementation.
-    native = cross.provider == 'host'
-    with tempfile.TemporaryDirectory(prefix='Candidate-', dir=work) as candidate:
-        candidate_dir = Path(candidate)
-        if native:
-            with tempfile.TemporaryDirectory(prefix='NativeMSI-') as scratch:
-                compiled = _compile(builds, cross, work=Path(scratch), sources=sources,
-                                    release=release, smoke=False, native_scratch=True, media=media,
-                                    expected_hashes=hashes)
-                built = candidate_dir / compiled.name
-                shutil.copyfile(compiled, built)
-                if _sha(compiled) != _sha(built):
-                    raise RuntimeError('Windows MSI native database changed during copy')
-        else:
-            built = _compile(builds, cross, work=candidate_dir, sources=sources,
-                             release=release, smoke=False, native_scratch=True, media=media,
-                             expected_hashes=hashes)
-        evidence = _verify_msi(cross, built, cwd=candidate_dir)
-        # Verify the compiled MSI File table, not just the authored WiX XML.
-        # The File Id encodes the entire expected installed path.
-        from host.lifecycle.universal_package import _windows_discovery_member, APP_ROOTS
-        discovery = _windows_discovery_member(release).removeprefix(APP_ROOTS['win'] + '/')
-        file_id = 'F' + hashlib.sha1(discovery.lower().encode()).hexdigest()[:28]
-        matches = [row for row in _msi_table(cross, built, cwd=candidate_dir, name='File')
-                   if row.get('File') == file_id and
-                   row.get('FileName', '').split('|')[-1] == 'CinterForgePythonHost.dll' and
-                   row.get('FileSize') == str(sources[discovery].stat().st_size)]
-        if len(matches) != 1:
-            raise RuntimeError('Compiled Windows MSI is missing the runtime Bonjour-compatible Host DLL')
-        groups = _compiled_media(cross, built, cwd=candidate_dir, sources=sources,
-                                 hashes=hashes, media=media)
-        cabinets = {}
-        for index, (name, files) in enumerate(groups.items(), 1):
-            with progress_step(f'cabinet {index}/{len(groups)} {name} ({len(files)} files)',
-                               prefix='[WINDOWS MSI]'):
-                cabinets[name] = write_cabinet(candidate_dir / name, files)
-        destination = builds / 'Applications/CinterForgeTerminal/Distribution/CinterForgeTerminal-win.msi'
-        destination.parent.mkdir(parents=True, exist_ok=True)
+def _publish_with_backend(builds: Path, *, release: str, payload: dict, fingerprint: str, work: Path, cross) -> dict:
+    root = builds / 'Applications/CinterForgeTerminal/Distribution'
+    from host.lifecycle.server_sdk import import_member
+    with import_member('Common.Hosting.filesystem').generated_scratch(prefix='Candidate-', dir=work) as directory:
+        candidate = Path(directory)
+        built = _compile(builds, cross, work=candidate, sources={'README.md':_authored_readme()},
+                         release=release, smoke=False, native_scratch=True,
+                         payload=payload, helper=_helper_path(builds))
+        evidence = _verify_msi(cross, built, cwd=candidate, payload=payload)
+        receipt = {'schema':'cinterforge.terminal.windows-msi.v2','release':release,
+                   'filename':built.name, 'sha256':evidence['sha256'], 'bytes':evidence['bytes'],
+                   'format':'msi', 'payload':payload, 'msi_version':_msi_version(release),
+                   'upgrade_code':UPGRADE_CODE, 'file_count':payload['files'], 'component_count':1,
+                   'registration':evidence['registration'], 'input_fingerprint':fingerprint,
+                   'execution':'native-macos-arm64-wixl-x64' if cross.provider == 'host' else 'native-linux-wixl-x64'}
         from host.lifecycle.target_publish import seal_msi_bundle
-        receipt = {'schema': 'cinterforge.terminal.windows-msi.v1', 'release': release,
-                   'filename': destination.name, 'sha256': evidence['sha256'],
-                   'bytes': evidence['bytes'], 'format': 'msi', 'cabinets': cabinets,
-                   'msi_version': _msi_version(release), 'upgrade_code': UPGRADE_CODE,
-                   'file_count': len(sources), 'execution': ('native-macos-arm64-wixl-x64' if native
-                                                           else 'native-linux-wixl-x64'),
-                   'registration': evidence['registration'],
-                   'input_fingerprint': fingerprint}
-        bundle = seal_msi_bundle(destination.parent, built, receipt)
+        bundle = seal_msi_bundle(root, built, receipt)
         receipt.update(bundle_sha256=bundle['sha256'], bundle_bytes=bundle['bytes'])
-        # The sealed installer ZIP is the only distributable MSI artifact.
-        # Keep the small MSI database for inspection, but no loose CAB copies.
-        fd, temp_name = tempfile.mkstemp(prefix='CinterForgeTerminal-win-',
-                                         suffix='.msi.partial', dir=destination.parent)
-        temp = Path(temp_name)
-        try:
-            with os.fdopen(fd, 'wb') as output, built.open('rb') as source:
-                shutil.copyfileobj(source, output, length=4 * 1024 * 1024)
-                output.flush(); os.fsync(output.fileno())
-            if temp.stat().st_size != evidence['bytes'] or _sha(temp) != evidence['sha256']:
-                raise RuntimeError('Windows MSI database changed during promotion')
-            temp.replace(destination)
-        finally:
-            temp.unlink(missing_ok=True)
-    _atomic_json(destination.parent / 'windows-msi.json', receipt)
-    print('[TERMINAL PUBLISH] Windows offline MSI and cabinets verified: ' + str(destination.parent), flush=True)
+        built.replace(root / built.name)
+        _atomic_json(root / 'windows-msi.json', receipt)
+    print('[WINDOWS MSI] Small MSI + existing application ZIP verified; native Windows acceptance remains required', flush=True)
     return receipt
 
 

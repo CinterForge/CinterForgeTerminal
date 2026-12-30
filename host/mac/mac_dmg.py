@@ -37,6 +37,8 @@ import subprocess
 import sys
 import tempfile
 
+from host.lifecycle.server_sdk import import_member
+
 
 # The authored installer README is shared by the Mac DMG and Windows MSI.
 # Do not regenerate or embed a stale alternate copy in the Python producer.
@@ -374,7 +376,8 @@ def offline_payload(volume: Path, builds: Path, *, app_name: str, public: bool =
         raise RuntimeError('Offline DMG installer or README is missing or redirected')
     scratch = builds / 'Intermediates/CinterForgeTerminal/DMG'
     scratch.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='Inspect-', dir=scratch) as directory:
+    with import_member('Common.Hosting.filesystem').generated_scratch(
+            prefix='Inspect-', dir=scratch) as directory:
         expanded = Path(directory) / 'Package'
         _run(['/usr/sbin/pkgutil', '--expand-full', str(pkg), str(expanded)])
         app = expanded / 'Payload/Applications' / app_name
@@ -416,7 +419,8 @@ def _accept_offline_payload(volume: Path, builds: Path, app: Path, raw: bytes) -
     root.mkdir(parents=True, exist_ok=True)
     if root.is_symlink() or not root.resolve().is_relative_to(application_root()):
         raise RuntimeError(f'Unsafe native release acceptance root: {root}')
-    with tempfile.TemporaryDirectory(prefix='User-', dir=root) as directory:
+    with import_member('Common.Hosting.filesystem').generated_scratch(
+            prefix='User-', dir=root) as directory:
         user_root = Path(directory)
         install_local(volume / 'Catalog', raw, user_root)
         print('[MAC RELEASE] Running actual split installer application with isolated native data', flush=True)
@@ -482,7 +486,8 @@ def create_offline_dmg(app: Path, output: Path, builds: Path, *,
     output.parent.mkdir(parents=True, exist_ok=True)
     scratch = builds / 'Intermediates/CinterForgeTerminal/DMG'
     scratch.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='OfflinePublish-', dir=scratch) as directory:
+    with import_member('Common.Hosting.filesystem').generated_scratch(
+            prefix='OfflinePublish-', dir=scratch) as directory:
         root = Path(directory)
         content = root / 'Content'
         payload = root / 'Payload'

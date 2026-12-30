@@ -1,7 +1,7 @@
 """One-platform release publisher; never reads or modifies four-artifacts.json.
 
-Windows publishes the verified WiX MSI inside a second installer-only ZIP.
-The canonical Windows product ZIP remains unchanged. This is Publish-only.
+Windows publishes the verified small MSI alongside the canonical product ZIP
+inside an offline download bundle. The application ZIP is stored, not recompressed.
 """
 # CINTERFORGE SOURCE HEADER — host/lifecycle/target_publish.py
 # PURPOSE: Selects validated distribution destinations/channels and verifies their release inputs.
@@ -35,6 +35,7 @@ SCHEMA = 'cinterforge.terminal.scoped-distribution.v1'
 TARGETS = ('mac', 'linux', 'win', '68k', 'devtools')
 MSI_NAME = 'CinterForgeTerminal-win.msi'
 MSI_ZIP_NAME = 'CinterForgeTerminal-win-msi.zip'
+WINDOWS_PAYLOAD_NAME = 'CinterForgeTerminal-win.zip'
 
 
 def _sha(path: Path) -> str:
@@ -45,11 +46,15 @@ def _sha(path: Path) -> str:
     return h.hexdigest()
 
 
-def _installer_members(*, sha256: str, size: int, cabinets: dict | None = None) -> dict:
-    """Legacy embedded MSI or complete external-media offline installer."""
+def _installer_members(*, sha256: str, size: int, cabinets: dict | None = None, payload: dict | None = None) -> dict:
+    """Current ZIP-backed installer, with read-only legacy receipt verification."""
     if cabinets is not None and not isinstance(cabinets, dict):
         raise ValueError('Invalid Windows cabinet inventory')
     members = {MSI_NAME: {'sha256': sha256, 'bytes': size}}
+    if payload is not None:
+        if cabinets or not isinstance(payload, dict) or payload.get('filename') != WINDOWS_PAYLOAD_NAME:
+            raise ValueError('Invalid canonical Windows installer payload receipt')
+        members[WINDOWS_PAYLOAD_NAME] = payload
     for name, detail in (cabinets or {}).items():
         if not re.fullmatch(r'cf[0-9]{6}\.cab', name):
             raise ValueError('Unsafe Windows cabinet filename: ' + str(name))
@@ -63,12 +68,12 @@ def _installer_members(*, sha256: str, size: int, cabinets: dict | None = None) 
 
 
 def _zip_contains_msi(archive: Path, *, sha256: str, size: int,
-                      cabinets: dict | None = None) -> bool:
-    """Verify every installer member, including external CABs, byte for byte."""
+                      cabinets: dict | None = None, payload: dict | None = None) -> bool:
+    """Verify the MSI and exact canonical ZIP bytes (or a historical receipt)."""
     if not archive.is_file() or archive.is_symlink():
         return False
     try:
-        expected = _installer_members(sha256=sha256, size=size, cabinets=cabinets)
+        expected = _installer_members(sha256=sha256, size=size, cabinets=cabinets, payload=payload)
         with ZipFile(archive, 'r') as bundle:
             if len(bundle.namelist()) != len(expected) or set(bundle.namelist()) != set(expected):
                 return False
@@ -89,11 +94,11 @@ def _zip_contains_msi(archive: Path, *, sha256: str, size: int,
 def seal_msi_bundle(root: Path, msi: Path, installer: dict) -> dict:
     """Promote a complete, verified installer ZIP from one candidate directory."""
     expected = _installer_members(sha256=installer['sha256'], size=installer['bytes'],
-                                  cabinets=installer.get('cabinets'))
+                                  payload=installer['payload'])
     root.mkdir(parents=True, exist_ok=True)
     destination = root / MSI_ZIP_NAME
     for name, detail in expected.items():
-        source = msi if name == MSI_NAME else msi.parent / name
+        source = msi if name == MSI_NAME else root / name
         if (not source.is_file() or source.is_symlink() or
                 source.stat().st_size != detail['bytes'] or _sha(source) != detail['sha256']):
             raise RuntimeError('Windows installer member changed: ' + name)
@@ -102,9 +107,9 @@ def seal_msi_bundle(root: Path, msi: Path, installer: dict) -> dict:
     try:
         with ZipFile(pending, 'w', compression=ZIP_STORED, allowZip64=True) as bundle:
             for name in expected:
-                bundle.write(msi if name == MSI_NAME else msi.parent / name, arcname=name)
+                bundle.write(msi if name == MSI_NAME else root / name, arcname=name)
         if not _zip_contains_msi(pending, sha256=installer['sha256'], size=installer['bytes'],
-                                 cabinets=installer.get('cabinets')):
+                                 payload=installer['payload']):
             raise RuntimeError('New offline Windows installer ZIP failed verification')
         os.replace(pending, destination)
     finally:
@@ -113,31 +118,25 @@ def seal_msi_bundle(root: Path, msi: Path, installer: dict) -> dict:
 
 
 def package_msi_zip(builds: Path, installer: dict) -> dict:
-    """Return the verified offline MSI ZIP, or wrap a legacy embedded MSI."""
+    """Return the verified offline MSI and canonical ZIP bundle."""
     if installer.get('filename') != MSI_NAME or not installer.get('release'):
         raise RuntimeError('Expected a verified Windows MSI packaging receipt')
     root = builds / 'Applications/CinterForgeTerminal/Distribution'
     source = root / MSI_NAME; destination = root / MSI_ZIP_NAME
     expected_sha = installer.get('sha256'); expected_size = installer.get('bytes')
-    cabinets = installer.get('cabinets')
-    _installer_members(sha256=expected_sha, size=expected_size, cabinets=cabinets)
+    payload = installer['payload']
+    _installer_members(sha256=expected_sha, size=expected_size, payload=payload)
     if (not source.is_file() or source.is_symlink() or
             source.stat().st_size != expected_size or _sha(source) != expected_sha):
         raise RuntimeError('Windows MSI changed after compiler verification; refusing ZIP')
-    if cabinets:
-        if (not destination.is_file() or destination.is_symlink() or
-                destination.stat().st_size != installer.get('bundle_bytes') or
-                _sha(destination) != installer.get('bundle_sha256') or
-                not _zip_contains_msi(destination, sha256=expected_sha, size=expected_size, cabinets=cabinets)):
-            raise RuntimeError('Complete offline Windows installer ZIP missing or changed')
-    elif not _zip_contains_msi(destination, sha256=expected_sha, size=expected_size):
-        seal_msi_bundle(root, source, installer)
-    result = {'filename': MSI_ZIP_NAME, 'release': installer['release'],
-              'bytes': destination.stat().st_size, 'sha256': _sha(destination),
-              'msi_sha256': expected_sha}
-    if cabinets:
-        result['cabinets'] = cabinets
-    return result
+    if (not destination.is_file() or destination.is_symlink() or
+            destination.stat().st_size != installer.get('bundle_bytes') or
+            _sha(destination) != installer.get('bundle_sha256') or
+            not _zip_contains_msi(destination, sha256=expected_sha, size=expected_size, payload=payload)):
+        raise RuntimeError('Complete offline Windows installer ZIP missing or changed')
+    return {'filename': MSI_ZIP_NAME, 'release': installer['release'],
+            'bytes': destination.stat().st_size, 'sha256': installer['bundle_sha256'],
+            'msi_sha256': expected_sha, 'payload': payload}
 
 
 def _reusable(cfg: dict, prefix: str, remote: dict, manifest: str,
@@ -286,8 +285,7 @@ def publish(builds: Path, *, target: str, channel: str = 'dryrun',
         artifacts[installer_name] = {
             'sha256': installer['sha256'], 'bytes': installer['bytes'],
             'contains': MSI_NAME, 'msi_sha256': installer['msi_sha256'],
-            **({'cabinets': installer['cabinets'], 'msi_bytes': installer['msi_bytes']}
-               if installer.get('cabinets') else {})}
+            'payload': installer['payload'], 'msi_bytes': installer['msi_bytes']}
     return _publish_files(builds, channel=channel, target=target, files=files,
                           document={'release': release, 'target': target,
                                     'artifacts': artifacts}, config=config)

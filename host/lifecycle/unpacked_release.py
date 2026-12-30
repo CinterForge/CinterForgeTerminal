@@ -754,8 +754,8 @@ def prepare_publish_packages(builds: Path, *, release: str | None = None,
         raise RuntimeError('Public Mac Publish requires a Developer ID Application signing identity '
                            'with its paired private key; configure BUILDER Keychain before Publish')
     if 'win' in selected:
-        from host.windows.msi_installer import preflight_media
-        preflight_media(record['targets']['win']['files'])
+        from host.windows.msi_installer import preflight_payload
+        preflight_payload(record['targets']['win']['files'])
     root = builds / 'Applications/CinterForgeTerminal/Distribution'
     try:
         previous = json.loads((root / receipt_name).read_text())
@@ -860,14 +860,14 @@ def prepare_publish_packages(builds: Path, *, release: str | None = None,
             artifact['archive_identity'] = up._release_archive_identity(path)
         artifacts[target] = artifact
         remember(target, artifact)
-    # Publish produces the MSI from already-built Windows inputs, wraps it in
-    # its own ZIP, and records it separately from the four standard artifacts.
+    # Publish creates a small MSI referencing the already-verified Windows ZIP.
+    # Keep the existing offline download filename and raw ZIP Setup contract.
     installers = {}
     if 'win' in selected:
         from host.windows.msi_installer import publish as publish_msi
         from host.lifecycle.target_publish import package_msi_zip
         win_info = record['targets']['win']
-        installer = publish_msi(builds, release=release, entries=win_info['files'])
+        installer = publish_msi(builds, release=release, entries=win_info['files'], payload=artifacts['win'])
         zip_info = package_msi_zip(builds, installer)
         installers['win-msi'] = {**zip_info, 'msi_bytes': installer['bytes']}
     receipt = {'schema': up.FOUR_SCHEMA, 'release': release, 'artifacts': artifacts,

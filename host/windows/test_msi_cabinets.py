@@ -1,21 +1,19 @@
-"""Offline MSI media and publication regression tests (no native tools required)."""
-import ctypes
-import ctypes.util
+"""Windows ZIP-backed MSI regression tests; no obsolete external CAB producer."""
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
-import struct
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
-from zipfile import ZipFile
+from zipfile import ZipFile, ZIP_STORED
 
-from host.windows import msi_cabinets as cab, msi_installer as msi, windows_environment as env
+from host.windows import msi_installer as msi, windows_environment as env
 from host.lifecycle import target_publish as tp, unpacked_release as release
 
 
@@ -23,144 +21,60 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-class OfflineMediaTests(unittest.TestCase):
-    def test_release_scale_media_plan(self):
-        sizes = {f'Builds/Runtime/{i//1000:03}/{i:06}.bin': 132087 for i in range(84878)}
-        plan = cab.plan_media(sizes)
-        groups = {}
-        for name, disk in plan.items():
-            count, total = groups.get(disk, (0, 0))
-            groups[disk] = count + 1, total + sizes[name]
-        self.assertEqual(len(plan), 84878)
-        self.assertGreater(len(groups), 20)
-        self.assertTrue(all(n <= cab.CAB_FILES and b <= cab.CAB_BYTES for n,b in groups.values()))
+class ZIPInstallerTests(unittest.TestCase):
+    def test_large_inventory_no_msi_component_or_cab_limit(self):
+        files = {f'CinterForge Terminal/Builds/Runtime/{i//1000:03}/{i:06}.bin': {'bytes': 132087} for i in range(85113)}
+        msi.preflight_payload(files)
+        msi.preflight_payload({'CinterForge Terminal/large.bin': {'bytes': 6 * 1024**3}})
+        artwork = dict.fromkeys(('icon','banner','dialog'),Path('/fixture/artwork'))
+        payload = {'sha256':'a'*64,'bytes':5430000000,'files':len(files),'release':'2026.11.23'}
+        root=ET.fromstring(msi._document({'README.md': Path('/fixture/README.md')},release=payload['release'],artwork=artwork,helper=Path('/fixture/Payload.dll'),payload=payload))
+        ns={'w':msi.NS}
+        self.assertEqual(len(root.findall('.//w:Component',ns)),1)
+        self.assertEqual(len(root.findall('.//w:File',ns)),1)
+        self.assertEqual(len(root.findall('.//w:MediaTemplate',ns)),1)
+        self.assertNotEqual(msi._product_code(payload['release'],payload_sha='a'*64),msi._product_code(payload['release'],payload_sha='b'*64))
 
     def test_reject_ambiguous_paths(self):
-        for names in [('a/b', 'A/c'), ('a', 'a/b'), ('../a',), ('a/CON.txt',), ('a/x.',)]:
-            with self.subTest(names=names), self.assertRaises(RuntimeError):
-                cab.plan_media(dict.fromkeys(names, 1))
+        for names in [('a/b','A/c'),('a','a/b'),('../a',),('a/CON.txt',),('a/x.',),('a/x:stream',)]:
+            with self.subTest(names=names),self.assertRaises(RuntimeError):
+                msi.preflight_payload({'CinterForge Terminal/'+n:{'bytes':1} for n in names})
 
-    def test_feature_and_disk_partition(self):
-        names = {f'dir/f{i:04}.txt': Path(f'/source/{i}.txt') for i in range(2501)}
-        media = cab.plan_media(dict.fromkeys(names, 10), max_files=700)
-        root = ET.fromstring(msi._document(names, release='2026.11.0', smoke=True, media=media))
-        ns = {'w': msi.NS}
-        self.assertEqual(len(root.findall('.//w:Media', ns)), 4)
-        features = root.findall('.//w:Feature', ns)
-        self.assertEqual([len(f.findall('w:ComponentRef', ns)) for f in features], [1000,1000,501])
-        actual = {f.attrib['Id']: int(f.attrib['DiskId']) for f in root.findall('.//w:File', ns)}
-        self.assertEqual(actual, {cab.file_id(k): v for k,v in media.items()})
-
-    def _fixture(self, root):
-        data = {'a.txt': b'hello' * 15000, 'b.bin': os.urandom(70001), 'c.txt': b'', 'd.txt': b'bye'*900}
-        entries = []
-        for name, body in data.items():
-            source = root / name; source.write_bytes(body)
-            entries.append((cab.file_id(name), source, len(body), sha(body)))
-        return data, entries
-
-    def test_roundtrip_and_corruption(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d); data, entries = self._fixture(root); path = root/'test.cab'
-            receipt = cab.write_cabinet(path, entries)
-            self.assertEqual(receipt['sha256'], sha(path.read_bytes()))
-            cab.verify_cabinet(path, entries)
-            raw = bytearray(path.read_bytes()); raw[-2] ^= 128; path.write_bytes(raw)
-            with self.assertRaises(Exception): cab.verify_cabinet(path, entries)
-
-    def test_cfdata_checksum_known_vectors(self):
-        # LE 32-bit words, with the last 1–3 bytes packed MSB-first.
-        # Include both size fields in every expected value.
-        for data, expected in [(b'\x01\x02\x03\x04', 0x04030201),
-                               (b'\x01\x02\x03\x04\x05', 0x04030204),
-                               (b'\x01\x02\x03\x04\x05\x06', 0x04030707),
-                               (b'\x01\x02\x03\x04\x05\x06\x07', 0x04060406)]:
-            with self.subTest(data=data):
-                self.assertEqual(cab._block_checksum(data, 0x1234),
-                                 expected ^ (0x1234 << 16) ^ len(data))
-
-    def test_written_cfdata_matches_independent_checksum_and_rejects_zero(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d); _, entries = self._fixture(root); path = root/'test.cab'
-            cab.write_cabinet(path, entries)
-            raw = bytearray(path.read_bytes())
-            start, blocks, _ = cab.FOLDER.unpack_from(raw, cab.HEADER.size)
-            pos = start
-            self.assertGreater(blocks, 1)
-            for _ in range(blocks):
-                checksum, compressed, size = struct.unpack_from('<IHH', raw, pos)
-                data = raw[pos+8:pos+8+compressed]
-                # Independent byte-wise reference, not the producer helper.
-                parity = compressed ^ (size << 16)
-                for index in range(0, len(data), 4):
-                    chunk = data[index:index+4]
-                    parity ^= int.from_bytes(chunk, 'little' if len(chunk) == 4 else 'big')
-                self.assertEqual(checksum, parity)
-                pos += 8 + compressed
-            self.assertEqual(pos, len(raw))
-            # Reproduce Increment 9's zero-checksum CAB without changing payload.
-            self.assertNotEqual(struct.unpack_from('<I', raw, start)[0], 0)
-            struct.pack_into('<I', raw, start, 0)
-            path.write_bytes(raw)
-            with self.assertRaisesRegex(RuntimeError, 'CFDATA checksum mismatch'):
-                cab.verify_cabinet(path, entries)
-
-    def test_changed_source_rejected(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d); _, entries = self._fixture(root); path = root/'test.cab'
-            entries[0][1].write_bytes(b'changed')
-            with self.assertRaisesRegex(RuntimeError, 'changed after Build'):
-                cab.write_cabinet(path, entries)
-            self.assertFalse(path.exists())
-
-    @unittest.skipUnless(ctypes.util.find_library('archive'), 'independent libarchive not installed')
-    def test_independent_cab_extraction(self):
-        lib = ctypes.CDLL(ctypes.util.find_library('archive'))
-        P = ctypes.c_void_p
-        for name, result, args in [('archive_read_new', P, []), ('archive_read_support_format_cab', ctypes.c_int,[P]), ('archive_read_open_filename',ctypes.c_int,[P,ctypes.c_char_p,ctypes.c_size_t]), ('archive_read_next_header',ctypes.c_int,[P,ctypes.POINTER(P)]),('archive_entry_pathname',ctypes.c_char_p,[P]),('archive_read_data',ctypes.c_ssize_t,[P,P,ctypes.c_size_t]),('archive_read_free',ctypes.c_int,[P]),('archive_error_string',ctypes.c_char_p,[P])]:
-            fn=getattr(lib,name);fn.restype=result;fn.argtypes=args
-        with tempfile.TemporaryDirectory() as d:
-            root=Path(d); data,entries=self._fixture(root); path=root/'test.cab'; cab.write_cabinet(path,entries)
-            reader=lib.archive_read_new(); found={}
-            try:
-                self.assertEqual(lib.archive_read_support_format_cab(reader),0)
-                self.assertEqual(lib.archive_read_open_filename(reader,os.fsencode(path),10240),0)
-                entry=P();buf=ctypes.create_string_buffer(65536)
-                while True:
-                    rc=lib.archive_read_next_header(reader,ctypes.byref(entry))
-                    if rc==1: break
-                    self.assertEqual(rc,0,lib.archive_error_string(reader))
-                    name=lib.archive_entry_pathname(entry).decode(); body=bytearray()
-                    while True:
-                        n=lib.archive_read_data(reader,buf,len(buf))
-                        self.assertGreaterEqual(n,0,lib.archive_error_string(reader))
-                        if not n: break
-                        body.extend(buf.raw[:n])
-                    found[name]=bytes(body)
-                self.assertEqual(found,{cab.file_id(k):v for k,v in data.items()})
-            finally: lib.archive_read_free(reader)
-
-    def test_compiled_media_order_and_coverage(self):
-        with tempfile.TemporaryDirectory() as d:
-            root=Path(d); sources={k:root/k for k in ('a','b','c')}
-            for k,p in sources.items(): p.write_bytes(k.encode())
-            rows=[{'File':cab.file_id(k),'Sequence':str(i),'FileSize':'1','FileName':k,'Component_':'C'+cab.file_id(k)[1:]} for i,k in enumerate(('b','a','c'),1)]
-            tables={'File':rows[::-1], 'Media':[{'DiskId':'1','LastSequence':'2','Cabinet':'cf000001.cab'},{'DiskId':'2','LastSequence':'3','Cabinet':'cf000002.cab'}], 'FeatureComponents':[{'Feature_':'MainFeature','Component_':row['Component_']} for row in rows]}
-            with patch.object(msi,'_msi_table',side_effect=lambda *a,name,**kw:tables[name]):
-                groups=msi._compiled_media(None,root/'test.msi',cwd=root,sources=sources,hashes={k:sha(k.encode()) for k in sources},media={'a':1,'b':1,'c':2})
-                self.assertEqual([x[1].name for x in groups['cf000001.cab']],['b','a'])
-                tables['Media'][0]['LastSequence']='1'
-                with self.assertRaises(RuntimeError): msi._compiled_media(None,root/'test.msi',cwd=root,sources=sources,hashes={k:sha(k.encode()) for k in sources},media={'a':1,'b':1,'c':2})
+    def test_transaction_order_and_64_bit_metadata(self):
+        payload={'sha256':'a'*64,'bytes':5430000000,'files':85113,'release':'2026.11.23'}
+        rows,schedule=msi._action_rows(payload,{'InstallValidate':1400,'InstallFiles':4000,'RemoveFiles':3500})
+        actions={r['Action']:r for r in rows};seq={r['Action']:int(r['Sequence']) for r in schedule}
+        self.assertEqual(actions['CFApplyPayload']['Type'],'3073')
+        self.assertEqual(actions['CFRollbackInstall']['Type'],'3329')
+        self.assertEqual(actions['CFCommitPayload']['Type'],'3585')
+        self.assertIn('5430000000|85113',actions['SetCFApplyPayload']['Target'])
+        self.assertLess(seq['CFRollbackRemove'],seq['CFRemovePayload'])
+        self.assertLess(seq['CFRemovePayload'],3500)
+        self.assertGreater(seq['CFRollbackInstall'],4000)
+        self.assertLess(seq['CFRollbackInstall'],seq['CFApplyPayload'])
+        self.assertLess(seq['CFApplyPayload'],seq['CFCommitPayload'])
+        self.assertIn('NOT UPGRADINGPRODUCTCODE',msi.REMOVE_CONDITION)
 
     def test_complete_bundle_and_tamper(self):
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d); db=root/tp.MSI_NAME;db.write_bytes(b'database'); media=root/'cf000001.cab';media.write_bytes(b'cabinet')
-            rec={'sha256':sha(db.read_bytes()),'bytes':db.stat().st_size,'cabinets':{media.name:{'sha256':sha(media.read_bytes()),'bytes':media.stat().st_size}}}
-            dest=root/'output'; tp.seal_msi_bundle(dest,db,rec)
-            bundle=dest/tp.MSI_ZIP_NAME
-            self.assertTrue(tp._zip_contains_msi(bundle,sha256=rec['sha256'],size=rec['bytes'],cabinets=rec['cabinets']))
+            root=Path(d);db=root/tp.MSI_NAME;db.write_bytes(b'database')
+            raw=root/tp.WINDOWS_PAYLOAD_NAME
+            with ZipFile(raw,'w') as z:z.writestr('a','application')
+            payload={'filename':raw.name,'sha256':sha(raw.read_bytes()),'bytes':raw.stat().st_size}
+            rec={'sha256':sha(db.read_bytes()),'bytes':db.stat().st_size,'payload':payload}
+            tp.seal_msi_bundle(root,db,rec)
+            bundle=root/tp.MSI_ZIP_NAME
+            self.assertTrue(tp._zip_contains_msi(bundle,sha256=rec['sha256'],size=rec['bytes'],payload=payload))
+            with ZipFile(bundle) as z:
+                self.assertEqual(z.read(raw.name),raw.read_bytes());self.assertEqual(z.getinfo(raw.name).compress_type,ZIP_STORED)
             with ZipFile(bundle,'a') as z:z.writestr('extra','x')
-            self.assertFalse(tp._zip_contains_msi(bundle,sha256=rec['sha256'],size=rec['bytes'],cabinets=rec['cabinets']))
+            self.assertFalse(tp._zip_contains_msi(bundle,sha256=rec['sha256'],size=rec['bytes'],payload=payload))
+
+    def test_atomic_receipt(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'receipt.json';msi._atomic_json(path,{'value':1})
+            msi._atomic_json(path,{'value':2});self.assertEqual(json.loads(path.read_text()),{'value':2})
+            self.assertEqual(list(Path(d).iterdir()),[path])
 
     def test_full_idt_output(self):
         result=env._run([sys.executable,'-c',"print('header'); print('x'*2200000)"],quiet=True,full_output=True)
@@ -197,18 +111,17 @@ class OfflineMediaTests(unittest.TestCase):
             def create_msi(*args, **kwargs):
                 db = root / tp.MSI_NAME
                 db.write_bytes(b'database fixture')
-                media = root / 'cf000001.cab'
-                media.write_bytes(b'cabinet fixture')
+                payload = {k:kwargs['payload'][k] for k in ('filename','bytes','sha256','files')}
+                payload['release'] = version
                 rec = {'filename': db.name, 'release': version, 'sha256': sha(db.read_bytes()),
-                       'bytes': db.stat().st_size, 'cabinets': {
-                           media.name: {'sha256': sha(media.read_bytes()), 'bytes': media.stat().st_size}}}
+                       'bytes': db.stat().st_size, 'payload': payload}
                 bundle = tp.seal_msi_bundle(root, db, rec)
                 return {**rec, 'bundle_bytes': bundle['bytes'], 'bundle_sha256': bundle['sha256']}
             # Prepare via the actual producer and use real Linux/Windows ZIP
             # and installer bundle verification; native compiler/DMG and R2 are doubles.
             with patch.object(release, '_load', return_value={'targets': entries}), \
                  patch.object(release, '_check_mac_topology'), \
-                 patch.object(msi, 'preflight_media'), patch.object(msi, 'publish', side_effect=create_msi), \
+                 patch.object(msi, 'preflight_payload'), patch.object(msi, 'publish', side_effect=create_msi), \
                  patch.object(mac_dmg, 'create_offline_dmg', side_effect=create_mac), \
                  patch.object(mac_dmg, 'verify_dmg'), \
                  patch.object(up, '_cloudflare_config', return_value={'bucket': 'fixture'}), \
@@ -247,7 +160,7 @@ class OfflineMediaTests(unittest.TestCase):
                 calls.append(kw['target']);path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(b'archive');return {'bytes':7,'sha256':sha(b'archive'),'format':'zip'}
             up._write_release_zip=write
             receipt={'targets':{k:{'fingerprint':k,'files':{}} for k in ('linux','win')}}
-            with patch.object(release,'_up',return_value=up),patch.object(release,'_load',return_value=receipt),patch.object(msi,'preflight_media'),patch.object(msi,'publish',side_effect=RuntimeError('compiler failed')):
+            with patch.object(release,'_up',return_value=up),patch.object(release,'_load',return_value=receipt),patch.object(msi,'preflight_payload'),patch.object(msi,'publish',side_effect=RuntimeError('compiler failed')):
                 for _ in range(2):
                     with self.assertRaisesRegex(RuntimeError,'compiler failed'):release.prepare_publish_packages(builds)
                 self.assertEqual(calls,['linux','win'])
@@ -257,112 +170,88 @@ class OfflineMediaTests(unittest.TestCase):
 
 
 
-def _metadata_seed():
-    # The columns match the exported wixl 0.106 seed database; no native tools
-    # are needed to test the metadata planner. Real database import/extraction
-    # is a separate Test lifecycle gate on both pinned backends.
-    return {
-        'Directory': [{'Directory':'INSTALLDIR','Directory_Parent':'CinterForgeDir','DefaultDir':'CinterForge Terminal'}],
-        'Component': [{'Component':'Seed','ComponentId':'{seed}','Directory_':'INSTALLDIR',
-                       'Attributes':'256','Condition':'','KeyPath':'SeedFile'}],
-        'Feature': [{'Feature':'MainFeature','Feature_Parent':'','Title':'CinterForge Terminal',
-                     'Description':'','Display':'2','Level':'1','Directory_':'','Attributes':'0'}],
-        'FeatureComponents': [{'Feature_':'MainFeature','Component_':'Seed'}],
-        'File': [{'File':'SeedFile','Component_':'Seed','FileName':'Seed.bin','FileSize':'1',
-                  'Version':'','Language':'','Attributes':'512','Sequence':'1'}],
-        'Media': [{'DiskId':'1','LastSequence':'1','DiskPrompt':'','Cabinet':'cf000001.cab','VolumeLabel':'','Source':''}],
-        'MsiFileHash': [{'File_':'SeedFile','Options':'0','HashPart1':'1','HashPart2':'2','HashPart3':'3','HashPart4':'4'}],
-        'Shortcut': [{'Shortcut':'CinterForgeTerminalStartMenu','Directory_':'ProgramMenuFolder',
-                      'Component_':'C'+cab.file_id('CinterForge Terminal.exe')[1:], 'Target':'MainFeature'}],
-    }
+class NativeReferencePayloadTests(unittest.TestCase):
+    """Actual shared extraction/transaction implementation on Linux, not MSI acceptance."""
+    @classmethod
+    def setUpClass(cls):
+        if sys.platform != 'linux' or not shutil.which('g++') or not Path('/usr/include/archive.h').is_file() or not Path('/usr/include/openssl/evp.h').is_file():
+            raise unittest.SkipTest('Linux libarchive/OpenSSL reference toolchain unavailable; native Windows acceptance is separate')
+        parent=Path(__file__).resolve().parents[3]/'Builds/Intermediates/CinterForgeTerminal/WindowsMSI/Reference'
+        parent.mkdir(parents=True,exist_ok=True)
+        cls.temp=tempfile.TemporaryDirectory(dir=parent);cls.addClassCleanup(cls.temp.cleanup)
+        cls.base=Path(cls.temp.name);cls.runner=cls.base/'InstallerPayloadReference'
+        subprocess.run(['g++','-std=c++17','-O2','-Wall','-Wextra','-Werror','-I',str(msi._rapidjson_headers()),str(msi.HELPER_SOURCE),'-larchive','-lcrypto','-o',str(cls.runner)],check=True)
 
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory(dir=self.base);self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name);self.app=self.root/'CinterForge'/'CinterForge Terminal'
+        self.work=self.app.parent/'CinterForge Terminal Installer Transaction'
 
-class MSIExternalTableTests(unittest.TestCase):
-    def test_release_scale_metadata_keeps_all_84878_files_and_wide_sequences(self):
-        from collections import Counter
-        names = {f'Builds/Runtime/{i//1000:03}/{i:06}.bin': Path('not-read') for i in range(84875)}
-        names.update({name: Path('not-read') for name in ('CinterForge Terminal.exe','README.md','Terminal.cmd')})
-        plan = cab.plan_media(dict.fromkeys(names, 132087))
-        rows = msi._payload_metadata(names, media=plan, smoke=False, seed=_metadata_seed(),
-                                     describe=lambda rel, path: (132087,(1,-2,3,-4)))
-        self.assertEqual(len(rows['File']), 84878)
-        self.assertEqual({row['File'] for row in rows['File']}, {cab.file_id(k) for k in names})
-        self.assertEqual(len(rows['Component']), 84878)
-        self.assertEqual(len(rows['MsiFileHash']), 84878)
-        self.assertEqual(rows['File'][-1]['Sequence'], '84878')
-        self.assertEqual(rows['Media'][-1]['LastSequence'], '84878')
-        counts = Counter(row['Feature_'] for row in rows['FeatureComponents'])
-        self.assertEqual(sum(counts.values()), 84878)
-        self.assertLessEqual(max(counts.values()), cab.FEATURE_COMPONENTS)
-        self.assertTrue(all(row['Attributes']=='2' for row in rows['Feature'][1:]))
-        owner = next(row['Feature_'] for row in rows['FeatureComponents']
-                     if row['Component_'] == 'C'+cab.file_id('CinterForge Terminal.exe')[1:])
-        self.assertEqual(rows['Shortcut'][0]['Target'], owner)
-        self.assertNotEqual(owner, 'MainFeature')
-        self.assertTrue(all(len(row['Cabinet'].split('.')[0]) == 8 for row in rows['Media']))
+    def make_payload(self, body=b'new', extra=None, corrupt=False):
+        from host.lifecycle import universal_package as up
+        files={'CinterForge Terminal/CinterForge Terminal.exe':body,'CinterForge Terminal/Terminal.cmd':b'@echo off'}
+        if extra: files.update(extra)
+        raw=self.root/tp.WINDOWS_PAYLOAD_NAME
+        manifest={'schema':up.FOUR_SCHEMA,'target':'win','release':'2026.11.23','root':'CinterForge Terminal','files':{n:{'bytes':len(v),'sha256':sha(v),'mode':420} for n,v in files.items()}}
+        if corrupt: manifest['files']['CinterForge Terminal/CinterForge Terminal.exe']['sha256']='0'*64
+        with ZipFile(raw,'w',allowZip64=True) as z:
+            for n,v in files.items():
+                with z.open(n,'w',force_zip64=True) as out:out.write(v)
+            z.writestr('release-manifest.json',json.dumps(manifest))
+        return (raw,sha(raw.read_bytes()),'2026.11.23',raw.stat().st_size,len(files))
 
-    def test_metadata_hash_uses_real_input_and_rejects_changed_sha(self):
-        import struct
-        with tempfile.TemporaryDirectory() as d:
-            p=Path(d)/'a'; p.write_bytes(b'original payload')
-            size, words=msi._describe_msi_file(p,sha(p.read_bytes()))
-            self.assertEqual(size,len(b'original payload'))
-            self.assertEqual(words,struct.unpack('<4i',hashlib.md5(p.read_bytes()).digest()))
-            with self.assertRaisesRegex(RuntimeError,'changed after Build'):
-                msi._describe_msi_file(p,'0'*64)
+    def invoke(self,operation,*args,ok=True):
+        proc=subprocess.run([str(self.runner),operation,str(self.app),*map(str,args)],capture_output=True,text=True)
+        self.assertEqual(proc.returncode==0,ok,proc.stderr)
+        return proc
 
-    def test_multi_disk_wixl_invocation_is_rejected(self):
-        with tempfile.TemporaryDirectory() as d:
-            root=Path(d)
-            with self.assertRaisesRegex(RuntimeError,'accepts only disk 1'):
-                msi._compile(root,None,work=root,sources={'a':root/'a','b':root/'b'},
-                             release='2026.11.0',smoke=True,media={'a':1,'b':2},_seed_only=True)
+    def old(self):
+        self.app.mkdir(parents=True);(self.app/'CinterForge Terminal.exe').write_bytes(b'old');(self.app/'Terminal.cmd').write_bytes(b'old')
 
-    def test_imports_all_tables_and_rejects_missing_roundtrip_rows(self):
-        with tempfile.TemporaryDirectory() as d:
-            root=Path(d); sources={k:root/k for k in ('a.txt','b.bin')}
-            for k,p in sources.items():p.write_bytes(k.encode())
-            hashes={k:sha(p.read_bytes()) for k,p in sources.items()}; media={'a.txt':1,'b.bin':2}
-            seed=_metadata_seed(); seed.pop('Shortcut'); headers={}
-            for n,rows in seed.items():
-                fields=list(rows[0]); keys=fields[:2] if n=='FeatureComponents' else fields[:1]
-                types=['i4' if k in ('Sequence','LastSequence') else 'S72' for k in fields]
-                headers[n]=('\t'.join(fields),'\t'.join(types),'\t'.join([n,*keys]))
-            imported={}; truncate=False
-            def compile_seed(*args,**kwargs):
-                self.assertTrue(kwargs['_seed_only']); self.assertEqual(set(kwargs['media'].values()),{1})
-                self.assertEqual(len(kwargs['sources']),1)
-                msi_path=root/'InstallerSmoke.msi'; msi_path.write_bytes(b'seed'); return msi_path
-            def read_table(*args,name,**kwargs):
-                rows=imported.get(name,seed[name])
-                if truncate and name=='File' and name in imported:rows=rows[:-1]
-                return headers[name],rows
-            def import_tables(cross,name,command,**kwargs):
-                self.assertEqual(command[0],'msibuild'); self.assertEqual(command[2],'-i')
-                for path in map(Path,command[3:]):
-                    lines=path.read_text().splitlines(); fields=lines[0].split('\t')
-                    imported[path.stem]=[dict(zip(fields,line.split('\t'))) for line in lines[3:]]
-            cross=SimpleNamespace(provider='host',path=str)
-            with patch.object(msi,'_compile',side_effect=compile_seed),patch.object(msi,'_msi_idt',side_effect=read_table),patch.object(msi,'_run',side_effect=import_tables):
-                msi._compile_external(root,cross,work=root,sources=sources,release='2026.11.0',smoke=True,
-                                      media=media,expected_hashes=hashes)
-                self.assertEqual(len(imported['File']),2); self.assertEqual(len(imported['Media']),2)
-                self.assertEqual(set(imported),set(seed)); imported.clear(); truncate=True
-                with self.assertRaisesRegex(RuntimeError,'File table import differs'):
-                    msi._compile_external(root,cross,work=root,sources=sources,release='2026.11.0',smoke=True,
-                                          media=media,expected_hashes=hashes)
+    def test_install_repair_uninstall_rollback(self):
+        self.old();payload=self.make_payload()
+        self.invoke('install',*payload);self.assertEqual((self.app/'CinterForge Terminal.exe').read_bytes(),b'new')
+        self.invoke('rollback');self.assertEqual((self.app/'CinterForge Terminal.exe').read_bytes(),b'old');self.assertFalse(self.work.exists())
+        self.invoke('install',*payload);self.invoke('commit');self.assertFalse(self.work.exists())
+        self.invoke('remove');self.assertFalse(self.app.exists());self.invoke('rollback');self.assertTrue(self.app.exists())
+        self.invoke('remove');self.invoke('commit');self.assertFalse(self.app.exists());self.assertFalse(self.work.exists())
 
-    def test_idt_preserves_trailing_null_columns_and_rejects_invalid_values(self):
-        header=('File\tFileSize\tLanguage','s72\ti4\tS20','File\tFile')
-        rows=[{'File':'F000','FileSize':'5','Language':''}]
-        with tempfile.TemporaryDirectory() as d:
-            p=Path(d)/'File.idt';msi._write_idt(p,header,rows)
-            self.assertTrue(p.read_bytes().endswith(b'F000\t5\t\r\n'))
-            with patch.object(msi,'_run',return_value=p.read_text()):
-                self.assertEqual(msi._msi_idt(SimpleNamespace(path=str),p,cwd=p.parent,name='File'),(header,rows))
-            rows[0]['Language']='bad\tvalue'
-            with self.assertRaisesRegex(RuntimeError,'control character'):
-                msi._write_idt(p,header,rows)
+    def test_wrong_hash_and_corrupt_manifest_preserve_old(self):
+        self.old();payload=self.make_payload();wrong=(payload[0],'0'*64,*payload[2:])
+        self.invoke('install',*wrong,ok=False);self.invoke('rollback')
+        self.assertEqual((self.app/'CinterForge Terminal.exe').read_bytes(),b'old')
+        self.invoke('install',*self.make_payload(corrupt=True),ok=False);self.invoke('rollback')
+        self.assertEqual((self.app/'CinterForge Terminal.exe').read_bytes(),b'old');self.assertFalse(self.work.exists())
+
+    def test_interrupted_candidate_recovery(self):
+        self.old();self.invoke('install',*self.make_payload(b'interrupted'))
+        # No commit/rollback: next operation must restore the old version first.
+        self.invoke('install',*self.make_payload(b'next'));self.invoke('rollback')
+        self.assertEqual((self.app/'CinterForge Terminal.exe').read_bytes(),b'old');self.assertFalse(self.work.exists())
+
+    def test_path_traversal_and_symlink_rejected(self):
+        self.old();self.invoke('install',*self.make_payload(extra={'CinterForge Terminal/../escape':b'x'}),ok=False);self.invoke('rollback')
+        outside=self.root/'outside';outside.write_bytes(b'keep');(self.app/'symlink').symlink_to(outside)
+        self.invoke('remove',ok=False);self.assertEqual(outside.read_bytes(),b'keep')
+
+    def test_cancel_mid_extraction_and_restore(self):
+        self.old()
+        payload=self.make_payload(extra={f'CinterForge Terminal/Data/{i}.txt':b'x' for i in range(256)})
+        self.invoke('cancel',*payload,ok=False)
+        self.invoke('rollback');self.assertEqual((self.app/'CinterForge Terminal.exe').read_bytes(),b'old');self.assertFalse(self.work.exists())
+
+    def test_unicode_names(self):
+        payload=self.make_payload(extra={'CinterForge Terminal/Data/Café-雪.txt':b'content'})
+        self.invoke('install',*payload);self.invoke('commit')
+        self.assertEqual((self.app/'Data'/'Café-雪.txt').read_bytes(),b'content')
+
+    def test_zip64_file_count(self):
+        # A real ZIP64 central directory with the same file count as the failing real MSI.
+        extra={f'CinterForge Terminal/Builds/{i//1000:03}/{i:06}.txt':b'' for i in range(85111)}
+        payload=self.make_payload(extra=extra)
+        self.invoke('install',*payload);self.invoke('commit')
+        self.assertEqual(sum(p.is_file() for p in self.app.rglob('*')),85113)
+        self.assertFalse(self.work.exists())
 
 
 class AbandonedMSIRecoveryTests(unittest.TestCase):

@@ -6487,9 +6487,11 @@ def test_mac_offline_catalog_preinstall_checks_real_files(tmp_path, offline_cata
     contract.verify(destination, raw)
 
 
-def test_mac_offline_dmg_only_notarizes_installer(tmp_path, monkeypatch, offline_catalog_fixture):
-    from host.mac import mac_dmg, xcode_signing
-    from webapp.runtime import CinterForgeOfflineCatalog as contract
+@pytest.mark.parametrize('cleanup', ['normal', 'root-race', 'nested-race', 'persistent', 'permission'])
+def test_mac_offline_dmg_only_notarizes_installer(tmp_path, monkeypatch, offline_catalog_fixture, capsys, cleanup):
+    from host.mac import mac_app, mac_dmg, xcode_signing
+    from webapp.runtime import CinterForgeOfflineCatalog as contract, CinterForgePaths
+    import errno
     from contextlib import contextmanager
     import plistlib
     import shutil
@@ -6515,6 +6517,37 @@ def test_mac_offline_dmg_only_notarizes_installer(tmp_path, monkeypatch, offline
     monkeypatch.setattr(mac_dmg, '_seal_offline_app', lambda app, public: calls.append('outer seal'))
     monkeypatch.setattr(mac_dmg, '_verify_installer', lambda pkg, team: validated.append(pkg.name))
     monkeypatch.setattr(mac_dmg, '_notarize_container', lambda pkg, profile: submits.append((pkg.name, profile)))
+    # Native execution is a fixture boundary here, not Mac application acceptance.
+    # Run the real Catalog installation and verify that the exact extracted
+    # executable and isolated user data reach the existing native UI test owner.
+    accepted = []
+    user_data = builds / 'Intermediates/FixtureUserData'
+    user_data.mkdir(parents=True)
+    monkeypatch.setattr(CinterForgePaths, 'application_root', lambda **_: user_data)
+    monkeypatch.setattr(mac_app, 'require_native_ui_port_free', lambda: None)
+
+    def accept(builds_arg, *, launcher, install_root):
+        assert builds_arg == builds
+        assert launcher.read_bytes() == b'fixture-native-code'
+        assert install_root.is_relative_to(user_data)
+        accepted.append(install_root)
+
+    monkeypatch.setattr(mac_app, 'accept_native_ui', accept)
+    real_rmdir = os.rmdir
+    attempts = []
+
+    def rmdir(path, *args, **kwargs):
+        name = Path(path).name
+        # Inject only after the verified artifact has been promoted, never
+        # during the earlier package inspections or native acceptance.
+        target = name == 'Content' if cleanup == 'nested-race' else name.startswith('OfflinePublish-')
+        if output.is_file() and target and cleanup != 'normal' and (not attempts or cleanup in ('persistent', 'permission')):
+            attempts.append(path)
+            code = errno.EACCES if cleanup == 'permission' else errno.ENOTEMPTY
+            raise OSError(code, os.strerror(code), str(path))
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'rmdir', rmdir)
 
     def run(command, **kwargs):
         if command[0] == '/usr/bin/pkgbuild':
@@ -6552,13 +6585,27 @@ def test_mac_offline_dmg_only_notarizes_installer(tmp_path, monkeypatch, offline
     monkeypatch.setattr(mac_dmg.subprocess, 'run', run)
     monkeypatch.setattr(mac_dmg, '_run', native)
     monkeypatch.setattr(mac_dmg, 'mounted_dmg', mount)
-    receipt = mac_dmg.create_offline_dmg(app, output, builds, public=True, notary_profile='fixture')
+    scratch = builds / 'Intermediates/CinterForgeTerminal/DMG'
+    if cleanup in ('persistent', 'permission'):
+        with pytest.raises(OSError) as error:
+            mac_dmg.create_offline_dmg(app, output, builds, public=True, notary_profile='fixture')
+        assert error.value.errno == (errno.ENOTEMPTY if cleanup == 'persistent' else errno.EACCES)
+        assert len(attempts) == (4 if cleanup == 'persistent' else 1)
+        assert len(list(scratch.glob('OfflinePublish-*'))) == 1
+    else:
+        receipt = mac_dmg.create_offline_dmg(app, output, builds, public=True, notary_profile='fixture')
+        assert receipt['notarized'] and not receipt['dmg_notarized']
+        assert receipt['notary_upload_bytes'] == len(b'installer-pkg')
+        assert receipt['catalog_bytes_excluded'] == sum(r['bytes'] for r in contract.records(raw).values())
+        assert receipt['sha256'] == hashlib.sha256(b'final-dmg').hexdigest()
+        assert not list(scratch.iterdir())
+        assert len(attempts) == (0 if cleanup == 'normal' else 1)
+        if cleanup != 'normal':
+            assert 'Reconciled transient cleanup' in capsys.readouterr().out
     assert calls == ['outer seal']
     assert submits == [(mac_dmg.OFFLINE_INSTALLER, 'fixture')]
     assert validated == [mac_dmg.OFFLINE_INSTALLER, mac_dmg.OFFLINE_INSTALLER]
-    assert receipt['notarized'] and not receipt['dmg_notarized']
-    assert receipt['notary_upload_bytes'] == len(b'installer-pkg')
-    assert receipt['catalog_bytes_excluded'] == sum(r['bytes'] for r in contract.records(raw).values())
+    assert len(accepted) == 1 and not accepted[0].exists()
     assert output.read_bytes() == b'final-dmg'
     contract.verify(service / 'Catalog', raw)  # original signed Build not touched
 
