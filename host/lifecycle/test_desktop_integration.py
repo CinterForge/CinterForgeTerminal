@@ -1618,7 +1618,8 @@ async def verify():
                 assert response.status == 200, result
                 assert result["app_mode"] == "Desktop" and result["default_workspace"] == "Terminal"
                 assert result["entitlements"] == [] and result["account_authenticated"] is False
-                assert result.get("entitlement_policy") != "developer"
+                assert result["entitlement_policy"] == "account"
+                assert result["account_mode"] is True and result["workspace_access"] == "Account"
                 assert result["steam_id_hashed"] == "" and result["next_control_card_uci"] == ""
                 local_id = result["cinterforge_id"]
                 assert len(local_id) == 6 and local_id[0].isalpha()
@@ -1633,7 +1634,7 @@ async def verify():
                 result = await response.json()
                 assert response.status == 200, result
                 assert result["entitlement_policy"] == "developer"
-                assert result["workspace_access"] == "Full"
+                assert result["workspace_access"] == "Account" and result["account_mode"] is True
                 assert result["cinterforge_id"] == local_id
             os.environ["CINTERFORGE_BUILD_MODE"] = "Release"
             storage = Path(os.environ["CINTERFORGE_INSTALL_STORAGE_ROOT"])
@@ -5938,8 +5939,10 @@ def test_development_entitlement_grants(monkeypatch):
     monkeypatch.syspath_prepend(str(REPO / 'webapp'))
     from runtime.CinterForgeCapabilities import DevelopmentEntitlements, test_entitlement_required
     state = DevelopmentEntitlements(True)
-    assert state.permits('code') and not state.snapshot()['test_mode']
-    assert not state.terminal_play_only()
+    assert not state.permits('code') and not state.snapshot()['test_mode']
+    assert state.snapshot()['account_mode'] is True
+    assert state.snapshot()['workspace_access'] == 'Account'
+    assert state.terminal_play_only()
     assert DevelopmentEntitlements(False).terminal_play_only()
     state.apply('account')
     assert state.terminal_play_only()
@@ -6060,6 +6063,15 @@ def test_development_entitlement_real_listener(tmp_path, monkeypatch, capsys, in
                 response=conn.getresponse(); return response.status,json.loads(response.read())
             finally: conn.close()
         assert publisher_rights()[0] == 403
+        status, initial = request(headers=native_headers)
+        assert status == 200 and initial['account_mode'] is True and initial['workspace_access'] == 'Account'
+        assert request(headers={**native_headers, **cli_headers}, route='/api/status')[1]['terminal_play_only'] is True
+        # No real hosted account in this listener fixture. Verify that startup
+        # does not acquire Publisher by virtue of running a development build.
+        from runtime import CinterForgeAccountTransport as account_transport
+        monkeypatch.setattr(account_transport, 'verified_account_rights', lambda handler: ())
+        assert publisher_rights(server.native_grant) == (200,{'allowed':False})
+        assert run_cli('full')['workspace_access'] == 'Full'
         assert publisher_rights(server.native_grant) == (200,{'allowed':True})
         assert run_cli('reset')['test_mode'] is True
         assert publisher_rights(server.native_grant) == (200,{'allowed':False})

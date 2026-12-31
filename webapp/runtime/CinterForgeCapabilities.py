@@ -60,7 +60,7 @@ def detect() -> dict[str, bool]:
 
 
 # Test grants are held by the existing native HTTP owner, never by the cart,
-# a hosted account or the user's installed Packs. Restart restores full dev.
+# a hosted account or the user's installed Packs. Restart restores account access.
 _TEST_PRODUCTS = {
     'code': {'code'}, 'publisher': {'publisher'}, 'voxel': {'voxel'},
     'media': {'media'}, 'identifire': {'identifire'}, 'vault': {'vault'},
@@ -74,7 +74,7 @@ class DevelopmentEntitlements:
     def __init__(self, enabled: bool):
         self.enabled = enabled
         self._testing = False
-        self._account = False
+        self._account = True  # Real account grants are the default, even in development.
         self._grants = set()
         self._revision = 0
         self._lock = threading.RLock()

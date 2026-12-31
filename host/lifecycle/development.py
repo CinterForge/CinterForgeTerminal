@@ -544,8 +544,17 @@ def integrated_webapp_inputs(web, builds, hugo, catalog):
     workspace = web.parent
     terminal = workspace / 'CinterForgeTerminal/webapp'
     plugins = workspace / 'CinterForgePlugins/Assistants'
+    server = workspace / 'CinterForgeServer'
+    sys.path.insert(0, str(server))
+    try:
+        from cf.hosted.store_catalog import catalog_path, load_catalog
+        path = catalog_path()
+        load_catalog(path)
+    finally:
+        sys.path.pop(0)
     return [web / name for name in ('config', 'content', 'layouts', 'static', 'Assets',
                                     'data', 'themes', 'archetypes', 'tools', 'runtime')] + [
+        path, server / 'cf/hosted/store_catalog.py', server / 'cf/hosted/accounts.py',
         builds / 'CreativeSuite/Built/cfconverter/web/2026',
         workspace / 'cinterforge-craftmaster/terrain/studio',
         builds / 'Intermediates/Plugins/FAQ/Approved', catalog,
