@@ -48,7 +48,7 @@ from .adapters import run_process
 
 CODEOSS_REPOSITORY = "https://github.com/CinterForge/CinterForgeCode.git"
 CODEOSS_REF = "cinterforge/cinterforge"
-CODEOSS_SCHEMA = "cinterforge.codeoss-web.v46"
+CODEOSS_SCHEMA = "cinterforge.codeoss-web.v48"
 CODEOSS_TEST_WEB_VERSION = "0.0.81"
 
 
@@ -1113,6 +1113,8 @@ def _build_web(source: Path) -> None:
     next_builder = source / "build" / "next" / "index.ts"
     if not next_builder.is_file():
         raise RuntimeError(f"Pinned Code - OSS checkout is missing server-web builder: {next_builder}")
+    # The static worker/RPC adapter patches the readable compiled output.
+    # Compact the staged ESM bundles only after those patches have succeeded.
     _run_checked(
         [str(node), str(next_builder), "bundle", "--nls", "--target", "server-web", "--out", "out-vscode-reh-web"],
         cwd=source, timeout=3600, env=env, label="Code-OSS server-web bundle",
@@ -2128,26 +2130,84 @@ def _render_static_workbench(web: Path) -> None:
     _refresh_extension_host_csp_hash(web)
     _log(f"rendered static Code - OSS workbench builtins={len(builtin_extension_paths)} proposal_grants={len(extension_api_proposals)} file_worker_patches={worker_patches}")
 
-def _refresh_static_workbench(source: Path, web: Path) -> None:
-    """Refresh CinterForge-owned workbench bootstrap without rebuilding Code - OSS.
+# These two ESM bundles are the compiled worker/RPC compatibility patch inputs.
+# Other resources (including vendor assets, HTML CSP and NLS) retain their
+# existing bytes. The staged product is shared by native and hosted consumers.
+_WORKBENCH_BUNDLES = (
+    "out/vs/code/browser/workbench/workbench.js",
+    "out/vs/workbench/api/worker/extensionHostWorkerMain.js",
+)
 
-    The staged workbench is a rendered derivative of the pinned upstream template.
-    Integration changes (extension filtering, proposal grants, runtime-origin wiring)
-    must therefore be reapplied even when the upstream commit itself is unchanged.
-    Always restore the pristine compiled template first so rendering is idempotent.
+
+def _compact_workbench_bundles(source: Path, web: Path) -> None:
+    """Minify the patched ESM bundles with the fork's Setup-pinned esbuild.
+
+    Use transform, not another bundling pass: module exports, dynamic import
+    paths and the relative static resource layout must remain intact.
     """
-    source_workbench = (
-        source / "out-vscode-reh-web" / "vs" / "code" / "browser" / "workbench" / "workbench.html"
-    )
-    staged_workbench = (
-        web / "out" / "vs" / "code" / "browser" / "workbench" / "workbench.html"
-    )
-    if not source_workbench.is_file():
-        raise RuntimeError(f"Code - OSS compiled workbench template is missing: {source_workbench}")
-    if not staged_workbench.parent.is_dir():
-        raise RuntimeError(f"Code - OSS staged workbench directory is missing: {staged_workbench.parent}")
-    shutil.copy2(source_workbench, staged_workbench)
+    bundles = [web / relative for relative in _WORKBENCH_BUNDLES]
+    for path in bundles:
+        if not path.is_file():
+            raise RuntimeError(f"Code - OSS compiled browser bundle missing: {path}")
+    node, _, env, _ = _code_tools(source)
+    env["npm_config_offline"] = "true"
+    env["pnpm_config_offline"] = "true"
+    # The build workspace already owns esbuild (build/package.json + the
+    # fork's pnpm lock). No downloads or independent minifier installation.
+    script = r"""
+const fs = require('node:fs');
+const esbuild = require('esbuild');
+const expected = require('./package.json').devDependencies.esbuild;
+if (esbuild.version !== expected) {
+  throw new Error(`Code - OSS esbuild version mismatch: ${esbuild.version}, expected ${expected}`);
+}
+(async () => {
+  for (const filename of process.argv.slice(1)) {
+    const before = fs.readFileSync(filename, 'utf8');
+    const result = await esbuild.transform(before, {
+      loader: 'js', format: 'esm', target: 'es2024', minify: true,
+      charset: 'ascii', legalComments: 'inline', sourcefile: filename,
+    });
+    if (!result.code.trim()) throw new Error(`Empty minified bundle: ${filename}`);
+    fs.writeFileSync(filename, result.code, 'utf8');
+    console.log(`${filename}: ${Buffer.byteLength(before)} -> ${Buffer.byteLength(result.code)} bytes`);
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    _run_checked([str(node), "-e", script, "--", *(str(p.resolve()) for p in bundles)],
+                 cwd=source / "build", env=env, timeout=600,
+                 label="Code-OSS patched browser bundle minification")
+    # These property names are the cross-bundle RPC contract, not local
+    # identifiers. Minification must preserve both sides of the bridge.
+    for path in bundles:
+        text = path.read_text(encoding="utf-8")
+        if "$readExtensionFile" not in text:
+            raise RuntimeError(f"Code - OSS compacted bundle lost file-extension RPC: {path}")
+
+
+def _finalize_static_workbench(source: Path, web: Path) -> None:
+    # All strict anchor checks run before identifier/whitespace minification.
     _render_static_workbench(web)
+    _compact_workbench_bundles(source, web)
+    validate_codeoss_web(web)
+
+
+def _refresh_static_workbench(source: Path, web: Path) -> None:
+    """Refresh from the pristine compiled inputs, never patch compacted JS."""
+    relative_paths = (
+        "out/vs/code/browser/workbench/workbench.html",
+        "out/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html",
+        *_WORKBENCH_BUNDLES,
+    )
+    output = source / "out-vscode-reh-web"
+    for relative in relative_paths:
+        original = output / Path(relative).relative_to("out")
+        target = web / relative
+        if not original.is_file() or not target.parent.is_dir():
+            raise RuntimeError(f"Code - OSS compiled workbench refresh input missing: {original}")
+        shutil.copy2(original, target)
+    _strip_dangling_source_map_references(web)
+    _finalize_static_workbench(source, web)
 
 
 def _validate_required_browser_runtime(web: Path) -> None:
@@ -2275,8 +2335,7 @@ def _stage_web(source: Path, web: Path) -> None:
             _log(f"staged empty localization catalogs for extensions count={nls_created}")
         _validate_required_browser_extensions(staging)
         _audit_staged_web_extensions(staging)
-        _render_static_workbench(staging)
-        validate_codeoss_web(staging)
+        _finalize_static_workbench(source, staging)
         _log("static Code - OSS consumer validation passed")
         if web.exists():
             shutil.rmtree(web)
