@@ -304,6 +304,9 @@ class CinterForgeHTTPRoutes:
         from runtime.CinterForgeAccountTransport import serve_account
         if serve_account(self, 'GET'):
             return
+        from runtime.CinterForgeDistribution import serve_distribution
+        if serve_distribution(self, 'GET'):
+            return
         if path == '/api/dev/entitlements':
             self._entitlement_test('GET')
             return
@@ -1052,6 +1055,9 @@ class CinterForgeHTTPRoutes:
             return
         from runtime.CinterForgeAccountTransport import serve_account
         if serve_account(self, 'POST'):
+            return
+        from runtime.CinterForgeDistribution import serve_distribution
+        if serve_distribution(self, 'POST'):
             return
         if route == '/api/dev/entitlements':
             self._entitlement_test('POST')

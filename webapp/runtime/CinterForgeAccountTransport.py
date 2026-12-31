@@ -1,10 +1,10 @@
-"""Native development transport for the single Server UCReg account authority.
+"""Native transport for the selected Server UCReg account authority.
 
 No account database, auth implementation, HTML or entitlement ledger lives here.
-Production hosted authentication is intentionally not enabled by this adapter.
+Hosted accounts use HTTPS; only explicit development uses local workerd.
 """
 from concurrent.futures import Future, TimeoutError
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection, HTTPSConnection, HTTPException
 from http.cookies import SimpleCookie, CookieError
 import os
 import hashlib
@@ -30,6 +30,53 @@ ROUTES = {
     '/api/v1/auth/start': 'POST', '/api/v1/auth/native/claim': 'POST',
     '/api/v1/admin/recovery': 'POST',
 }
+
+
+HOSTS = {'production': 'ucreg.io', 'staging': 'staging.ucreg.io'}
+
+
+def account_environment(owner):
+    if hasattr(owner, 'account_environment_name'):
+        return owner.account_environment_name
+    explicit = os.environ.get('CINTERFORGE_CONFIG_JSON') or os.environ.get('CINTERFORGE_CONFIG')
+    candidates = [Path(explicit).expanduser()] if explicit else [Path.home()/'dev/config.json', Path.home()/'cfdev/config.json']
+    selected = 'production'
+    for path in candidates:
+        if not path.exists():
+            if explicit: raise RuntimeError('Explicit CinterForge config.json is missing')
+            continue
+        if not path.is_file() or path.stat().st_size > 2*1024*1024:
+            raise RuntimeError('Invalid CinterForge config.json')
+        config = json.loads(path.read_text(encoding='utf-8'))
+        selected = config.get('accounts', {}).get('environment', 'production')
+        break
+    if selected not in ('development', 'staging', 'production'):
+        raise RuntimeError('Invalid accounts.environment in CinterForge config.json')
+    owner.account_environment_name = selected
+    return selected
+
+
+def account_cookie(environment):
+    return COOKIE if environment == 'development' else COOKIE + '_' + environment
+
+
+def hosted_request(environment, method, path, body, headers):
+    host = HOSTS[environment]
+    if path == '/api/v1/auth/start':
+        path = '/api/v1/auth/native/start'
+        value = json.loads(body)
+        value['client'] = 'desktop'
+        body = json.dumps(value).encode('utf-8')
+    conn = HTTPSConnection(host, 443, timeout=120)
+    try:
+        headers = {k:v for k,v in headers.items() if k in ('Cookie','Content-Type','X-CSRF-Token')}
+        conn.request(method, path, body=body, headers={**headers, 'Origin':'https://'+host})
+        with conn.getresponse() as response:
+            payload = response.read(2*1024*1024+1)
+            if len(payload)>2*1024*1024: raise RuntimeError('Account response too large')
+            return response.status,payload,response.getheader('Set-Cookie')
+    finally:
+        conn.close()
 
 
 class LocalAccountOwner:
@@ -227,10 +274,11 @@ def serve_account(handler, method):
         handler._json(405, {'error':'Unsupported account request'})
         return True
     owner = handler.server
-    if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'developer' or owner.mutable_builds.name != 'Builds':
-        handler._json(503, {'error':'Production account transport is not configured. Local development only.'})
-        return True
     try:
+        environment = account_environment(owner)
+        if environment == 'development' and (os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'developer' or owner.mutable_builds.name != 'Builds'):
+            handler._json(503, {'error':'Development account authority requires the native development runtime.'})
+            return True
         headers = {}
         body = None
         if method == 'POST':
@@ -247,13 +295,16 @@ def serve_account(handler, method):
         if federation:
             # CardService already owns the registered localhost:20380 browser
             # callback. Never open a new service or navigate the native WebView.
-            if route.path == '/api/v1/auth/start':
+            if route.path == '/api/v1/auth/start' and environment == 'development':
                 service = getattr(owner,'card_service',None)
                 if service is None:
                     handler._json(503, {'error':'Local Card service is not ready for browser sign-in'})
                     return True
                 service.check_running()
             headers['X-Cinter-Native-Federation'] = 'client'
+        if route.path == '/api/v1/accounts/minecraft/java/confirm' and environment != 'development':
+            handler._json(403, {'error':'Local Java observation is not supported by hosted accounts.'})
+            return True
         if route.path == '/api/v1/accounts/minecraft/java/confirm':
             status,payload,cookie=confirm_java_profile(handler,json.loads(body),headers.get('X-CSRF-Token',''))
         else:
@@ -271,8 +322,10 @@ def serve_account(handler, method):
                 owner.java_profile_offer=None
         if status == 200 and route.path == '/api/v1/accounts/me':
             snapshot = json.loads(payload)
+            snapshot['account_environment'] = environment
+            payload=json.dumps(snapshot,ensure_ascii=False).encode('utf-8')
             try:
-                observe_java_profile(handler,snapshot)
+                if environment == 'development': observe_java_profile(handler,snapshot)
                 payload=json.dumps(snapshot,ensure_ascii=False).encode('utf-8')
             except (OSError,RuntimeError,ValueError,TypeError,KeyError,HTTPException,TimeoutError) as exc:
                 handler.log_message('WARN: Local Java profile observation unavailable: %s',type(exc).__name__)
@@ -283,7 +336,7 @@ def serve_account(handler, method):
                               and re.fullmatch(r'[0-9]{17}', identity['reference'])]
                 subjects = list(dict.fromkeys(identity['reference'] for identity in identities))
                 service = getattr(owner, 'card_service', None)
-                if subjects and service is not None:
+                if environment == 'development' and subjects and service is not None:
                     # The native host cannot import the isolated Server runtime.
                     # Reuse the existing authenticated CardService connection.
                     profiles = {}
@@ -319,7 +372,7 @@ def serve_account(handler, method):
             result = json.loads(payload)
             launch = urlsplit(result['url'])
             ticket = parse_qs(launch.query)
-            if (launch.scheme != 'http' or launch.netloc != 'localhost:20380'
+            if ((launch.scheme,launch.netloc) != (('http','localhost:20380') if environment == 'development' else ('https',HOSTS[environment]))
                     or launch.path != '/api/v1/auth/native/launch' or launch.fragment
                     or set(ticket) != {'ticket'} or len(ticket['ticket']) != 1
                     or not re.fullmatch('[A-Za-z0-9_-]{64}',ticket['ticket'][0])
@@ -330,8 +383,8 @@ def serve_account(handler, method):
                 return True
             # Only the native WebView receives the claim, not the browser URL.
             payload = json.dumps({'success':True,'claim':result['claim']}).encode()
-    except (OSError, ValueError, RuntimeError, TimeoutError, HTTPException, CookieError, KeyError, TypeError, webbrowser.Error):
-        handler._json(503, {'error':'Local UCReg account service unavailable. Check the Server UCReg service.'})
+    except (OSError, ValueError, RuntimeError, TimeoutError, HTTPException, CookieError, KeyError, TypeError, AttributeError, webbrowser.Error):
+        handler._json(503, {'error':'Selected UCReg account service unavailable. Check accounts.environment and the account service.'})
         return True
     handler.send_response(status)
     handler.send_header('Content-Type', 'application/json; charset=utf-8')
@@ -341,8 +394,16 @@ def serve_account(handler, method):
     if cookie:
         parsed = SimpleCookie(cookie)
         if COOKIE in parsed and '\r' not in cookie and '\n' not in cookie:
-            parsed[COOKIE]['samesite'] = 'Strict'
-            handler.send_header('Set-Cookie', parsed[COOKIE].OutputString())
+            session = parsed[COOKIE]
+            if session.value == '' or re.fullmatch('[0-9a-f]{64}',session.value):
+                local = SimpleCookie()
+                name = account_cookie(environment)
+                local[name] = session.value
+                local[name]['path'] = '/'
+                local[name]['httponly'] = True
+                local[name]['samesite'] = 'Strict'
+                if session['max-age']: local[name]['max-age'] = session['max-age']
+                handler.send_header('Set-Cookie', local[name].OutputString())
     handler.end_headers()
     handler.wfile.write(payload)
     return True
@@ -351,9 +412,14 @@ def serve_account(handler, method):
 def account_request(handler, method, path, body, headers):
     """Forward only the authenticated account cookie to the private owner."""
     owner = handler.server
+    environment = account_environment(owner)
     cookies = SimpleCookie(handler.headers.get('Cookie',''))
-    if COOKIE in cookies and re.fullmatch('[0-9a-f]{64}', cookies[COOKIE].value):
-        headers['Cookie'] = COOKIE + '=' + cookies[COOKIE].value
+    name = account_cookie(environment)
+    headers = dict(headers)
+    if name in cookies and re.fullmatch('[0-9a-f]{64}', cookies[name].value):
+        headers['Cookie'] = COOKIE + '=' + cookies[name].value
+    if environment != 'development':
+        return hosted_request(environment,method,path,body,headers)
     with owner.account_service_lock:
         if getattr(owner, '_stopping', False):
             raise RuntimeError('Terminal is shutting down')
@@ -382,15 +448,15 @@ def account_rights(handler):
 
 def verified_account_rights(handler):
     """Call only after authenticating the native owner or its private controller peer."""
-    if os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'developer':
-        return ()
     try:
+        if account_environment(handler.server) == 'development' and os.environ.get('CINTER_TERMINAL_RUNTIME_MODE') != 'developer':
+            return ()
         status, body, _ = account_request(handler, 'GET', '/api/v1/accounts/me', None, {})
         if status == 200:
             import json
             result = json.loads(body)
             if isinstance(result.get('entitlements'), list):
                 return tuple(result['entitlements'])
-    except (OSError, ValueError, RuntimeError, TimeoutError, HTTPException, CookieError):
+    except (OSError, ValueError, RuntimeError, TimeoutError, HTTPException, CookieError, AttributeError, TypeError):
         pass
     return ()

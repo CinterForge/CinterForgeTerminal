@@ -276,6 +276,8 @@ def publish(builds: Path, *, target: str, channel: str = 'dryrun',
         up._require_notarized_mac_release(output, builds)
     artifacts = {filename: {'sha256': entry['sha256'], 'bytes': entry['bytes'],
                             'build_fingerprint': entry['build_fingerprint']}}
+    if entry.get('build_created_ms'):
+        artifacts[filename]['build_created_ms'] = entry['build_created_ms']
     if target == 'win':
         # The separately verified MSI ZIP is an additional published artifact.
         # Never upload the bare .msi; preserve the normal Windows product ZIP.

@@ -40,6 +40,8 @@ import re
 import shutil
 import stat
 import tempfile
+import time
+import plistlib
 from pathlib import Path
 from typing import Any
 
@@ -229,7 +231,8 @@ def build_four(builds: Path, *, release: str | None = None,
             up._require_windows_discovery(assets, release)
         identity = _fingerprint(_input_identity(assets, target))
         old = previous.get('targets', {}).get(target, {})
-        if old.get('input_identity') == identity and old.get('files'):
+        if (old.get('input_identity') == identity and old.get('files') and
+                (target == 'devtools' or old.get('build_created_ms'))):
             try:
                 for name, detail in old['files'].items():
                     _source(builds, name, detail, target)
@@ -241,6 +244,7 @@ def build_four(builds: Path, *, release: str | None = None,
                 continue
             except (OSError, RuntimeError, ValueError, KeyError):
                 pass
+        build_created_ms = time.time_ns() // 1_000_000
         if target == 'mac':
             if not assets or not all(isinstance(value, Path) for value in assets.values()):
                 raise RuntimeError('Mac Build requires a complete staged application file inventory')
@@ -248,7 +252,16 @@ def build_four(builds: Path, *, release: str | None = None,
             # or Publish; Stage uses the verified seal verbatim.
             signed_root = builds / 'Applications/CinterForgeTerminal/Prepared/MacSigned'
             signed_root.mkdir(parents=True, exist_ok=True)
+            plist_name = up.APP_ROOTS['mac'] + '/Contents/Info.plist'
+            plist = plistlib.loads(assets[plist_name].read_bytes())
+            plist['CinterForgeBuildCreatedMS'] = build_created_ms
+            assets[plist_name] = plistlib.dumps(plist)
             assets = up._signed_mac_zip_assets(assets, signed_root, notarize=False)
+        elif target != 'devtools':
+            manifest_name = up.APP_ROOTS[target] + '/InstallManifest.json'
+            manifest = json.loads(assets[manifest_name])
+            manifest['build_created_ms'] = build_created_ms
+            assets[manifest_name] = (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode()
         entries: dict[str, dict] = {}
         for name, value in sorted(assets.items()):
             if isinstance(value, Path) and (value.resolve(strict=True).is_relative_to(builds) or
@@ -271,6 +284,8 @@ def build_four(builds: Path, *, release: str | None = None,
         target_records[target] = {'input_identity': identity, 'fingerprint': fingerprint,
                            'bytes': sum(item['bytes'] for item in entries.values()),
                            'file_count': len(entries), 'files': entries}
+        if target != 'devtools':
+            target_records[target]['build_created_ms'] = build_created_ms
         if target == 'mac':
             target_records[target]['framework_links'] = topology
         print(f'[TERMINAL BUILD] {target}: {len(entries)} unpacked files; '
@@ -818,6 +833,8 @@ def prepare_publish_packages(builds: Path, *, release: str | None = None,
                 verify_dmg(path, builds, app_name=up.APP_ROOTS['mac'],
                            public=notarize, native_acceptance=True)
             artifacts[target] = old.copy()
+            if info.get('build_created_ms'):
+                artifacts[target]['build_created_ms'] = info['build_created_ms']
             if target == 'devtools':
                 artifacts[target]['archive_identity'] = up._release_archive_identity(path)
             remember(target, artifacts[target])
@@ -856,6 +873,8 @@ def prepare_publish_packages(builds: Path, *, release: str | None = None,
             artifact = up._write_release_zip(path, inputs, target=target, release=release,
                                              root=up.APP_ROOTS[target])
         artifact['build_fingerprint'] = package_fingerprint
+        if info.get('build_created_ms'):
+            artifact['build_created_ms'] = info['build_created_ms']
         if target == 'devtools':
             artifact['archive_identity'] = up._release_archive_identity(path)
         artifacts[target] = artifact
